@@ -57,24 +57,24 @@ const entry = (ui: ReturnType<typeof open>) => ui.queryByRole('button', { name: 
 describe('"Sua conta" — seção Organização', () => {
   it('não existe para quem não é admin', () => {
     const ui = open({ people: everyone, onOpenAdmin: () => {} })
-    expect(ui.queryByText(copy.people.orgSection)).toBeNull()
+    expect(ui.queryByText(copy.admin.entry)).toBeNull()
     expect(entry(ui)).toBeNull()
   })
 
   it('não existe sem a Admin ligada', () => {
     const ui = open({ orgAdmin: true, people: everyone })
-    expect(ui.queryByText(copy.people.orgSection)).toBeNull()
+    expect(ui.queryByText(copy.admin.entry)).toBeNull()
   })
 
-  it('admin: "Administrar organização" com o resumo de pessoas e convidados, com divisor antes e depois', () => {
+  it('admin: "Administrar organização", the last row of the "Sua conta" list, com o resumo de pessoas e convidados', () => {
     const ui = open({ orgAdmin: true, people: everyone, onOpenAdmin: () => {} })
-    const section = ui.getByText(copy.people.orgSection).closest('section')!
-    expect(section.querySelector('.account-settings__access-entry-label')?.textContent).toBe(copy.admin.entry)
-    expect(section.querySelector('.account-settings__access-entry-summary')?.textContent).toBe(
+    const item = entry(ui)!.closest('[role="listitem"]')!
+    expect(item.querySelector('.account-settings__access-entry-label')?.textContent).toBe(copy.admin.entry)
+    expect(item.querySelector('.account-settings__access-entry-summary')?.textContent).toBe(
       `${fill(copy.people.summaryPeople.other, { n: 4 })} · ${fill(copy.people.summaryGuests.one, { n: 1 })}`,
     )
-    expect(section.previousElementSibling?.tagName).toBe('HR')
-    expect(section.nextElementSibling?.tagName).toBe('HR')
+    expect(item.nextElementSibling).toBeNull()
+    expect(item.parentElement!.getAttribute('role')).toBe('list')
     expect(ui.queryByRole('button', { name: new RegExp(`^${copy.people.title}`) })).toBeNull()
     expect(findProtocolLeaksInText(ui.container.innerHTML)).toEqual([])
   })

@@ -23,6 +23,12 @@ import {
   PROFILE,
   PEOPLE,
   ADMIN,
+  ADMIN_AGENTS,
+  ADMIN_AGENTS_PAGE,
+  OWN_AGENTS,
+  AGENT_EXIT,
+  OWN_AGENT_EDIT,
+  OWN_AGENT_NARROW,
   AGENTS,
   APPROVAL,
   AWAITING,
@@ -94,7 +100,6 @@ describe('e2e labels mirror the catalog (ADR-080 D5)', () => {
     expect(PEOPLE.cancelInviteOf('Ana')).toBe(fill(copy.people.cancelInviteTitle, { name: 'Ana' }))
     const { remove: _r, cancelInviteOf: _c, ...people } = PEOPLE
     expect(people).toEqual({
-      section: copy.people.orgSection,
       title: copy.people.title,
       filter: copy.people.filter,
       invite: copy.people.invite,
@@ -109,6 +114,81 @@ describe('e2e labels mirror the catalog (ADR-080 D5)', () => {
       copyInstructions: copy.people.copyInstructions,
       removeConfirm: copy.people.remove,
       cancelInvite: copy.people.cancelInvite,
+    })
+  })
+
+  it('admin: agents (2a-2)', () => {
+    expect(ADMIN_AGENTS.transferTitle('Ana')).toBe(fill(copy.admin.transferTitle, { name: 'Ana' }))
+    expect(ADMIN_AGENTS.countsOne(2, 'Ana', 1)).toBe(fill(copy.admin.transferCountsOne, { n: 2, name: 'Ana', m: 1 }))
+    const { transferTitle: _t, countsOne: _c, ...rest } = ADMIN_AGENTS
+    expect(rest).toEqual({
+      transfer: copy.admin.transfer,
+      transferTo: copy.admin.transferTo,
+      transferPeople: copy.admin.transferPeople,
+      removeAlong: copy.admin.removeAlong,
+      transferAlong: copy.admin.transferAlong,
+      removeAndTransfer: copy.admin.removeAndTransfer,
+    })
+  })
+
+  it('admin: the Agents page and the Operator field (2b-2)', () => {
+    expect(ADMIN_AGENTS_PAGE.inConversations(1)).toBe(fill(copy.admin.inConversations.one, { n: 1 }))
+    expect(ADMIN_AGENTS_PAGE.inConversations(3)).toBe(fill(copy.admin.inConversations.other, { n: 3 }))
+    expect(ADMIN_AGENTS_PAGE.operatorSelf('Ana')).toBe(fill(copy.agent.operatorSelf, { name: 'Ana' }))
+    const { inConversations: _i, operatorSelf: _o, ...rest } = ADMIN_AGENTS_PAGE
+    expect(rest).toEqual({
+      nav: copy.admin.agents,
+      policy: copy.admin.policyLabel,
+      policyOn: copy.admin.policyOn,
+      policyOff: copy.admin.policyOff,
+      fieldOperator: copy.agent.fieldOperator,
+    })
+  })
+
+  it('own agents and the agent exit (2a-3)', () => {
+    expect(OWN_AGENTS).toEqual({
+      entry: copy.account.agents,
+      create: copy.account.agentsCreate,
+      createOnComputer: copy.dataExport.desktopOnly,
+      creationOff: copy.account.agentsCreationOff,
+      needsCredential: copy.account.agentNeedsCredential,
+      generate: copy.account.agentGenerate,
+      generateOnComputer: copy.account.agentGenerateOnComputer,
+      generatedTitle: copy.agent.generatedTitle,
+      generatedIntro: copy.agent.generatedIntro,
+    })
+    expect(AGENT_EXIT.transfer('A', 'P')).toBe(fill(copy.timeline.agentExit.transfer, { agent: 'A', person: 'P' }))
+    expect(AGENT_EXIT.transferNoName('A')).toBe(fill(copy.timeline.agentExit.transferNoName, { agent: 'A' }))
+    expect(AGENT_EXIT.removal('A')).toBe(fill(copy.timeline.agentExit.removal, { agent: 'A' }))
+    expect(AGENT_EXIT.operator('A', 'P')).toBe(fill(copy.timeline.agentExit.operator, { agent: 'A', person: 'P' }))
+    expect(AGENT_EXIT.operatorByYou('A')).toBe(fill(copy.timeline.agentExit.operatorByYou, { agent: 'A' }))
+  })
+
+  it("the operator's edit (2c-2)", () => {
+    expect(OWN_AGENT_EDIT.count(1)).toBe(fill(copy.account.agentConversations.one, { n: 1 }))
+    expect(OWN_AGENT_EDIT.count(0)).toBe(fill(copy.account.agentConversations.other, { n: 0 }))
+    const { count: _count, ...rest } = OWN_AGENT_EDIT
+    expect({ ...rest, takeOutTitle: OWN_AGENT_EDIT.takeOutTitle('A', 'C'), removeTitle: OWN_AGENT_EDIT.removeTitle('A') }).toEqual({
+      conversations: copy.agent.conversations,
+      takeOut: copy.agent.takeOut,
+      takeOutTitle: fill(copy.agent.takeOutTitle, { agent: 'A', conversation: 'C' }),
+      takeOutConfirm: copy.agent.takeOutConfirm,
+      removeAgent: copy.agent.removeAgent,
+      removeTitle: fill(copy.agent.removeTitle, { name: 'A' }),
+      cancel: copy.agent.cancel,
+      empty: copy.agent.conversationsEmpty,
+      colorMalva: copy.agent.colors.malva,
+    })
+  })
+
+  it('the `agente` screen of the narrow window (2c-3)', () => {
+    expect(OWN_AGENT_NARROW).toEqual({
+      screen: copy.agent.label,
+      youOperate: copy.agent.youOperate,
+      nameColorCredential: copy.agent.nameColorCredential,
+      desktopOnly: copy.dataExport.desktopOnly,
+      takeOut: copy.agent.takeOutConfirm,
+      removeConfirm: copy.agent.remove,
     })
   })
 
@@ -284,8 +364,10 @@ describe('e2e labels mirror the catalog (ADR-080 D5)', () => {
     expect(APPROVAL.answered('Ana', '09:05')).toBe(fill(copy.approval.answered, { name: 'Ana', time: '09:05' }))
     expect(APPROVAL.needs(2)).toBe(fill(copy.approval.needs, { n: 2 }))
     expect(APPROVAL.progress(1, 2)).toBe(fill(copy.approval.progress, { k: 1, n: 2 }))
-    const { answered: _a, needs: _nd, progress: _pg, ...approval } = APPROVAL
-    expect(approval).toEqual({ title: copy.approval.title, closed: copy.approval.closed, you: copy.timeline.you })
+    expect(APPROVAL.whoOne('Ana')).toBe(fill(copy.approval.whoOne, { name: 'Ana' }))
+    expect(APPROVAL.whoMany('você e Ana')).toBe(fill(copy.approval.whoMany, { names: 'você e Ana' }))
+    const { answered: _a, needs: _nd, progress: _pg, whoOne: _wo, whoMany: _wm, ...approval } = APPROVAL
+    expect(approval).toEqual({ title: copy.approval.title, closed: copy.approval.closed, you: copy.timeline.you, whoSelf: copy.approval.whoSelf })
     expect(AWAITING.title).toBe(copy.awaiting.title)
     expect(AWAITING.summary(1, 'Ana')).toBe(fill(copy.awaiting.summary.one, { n: 1, agents: 'Ana' }))
     expect(AWAITING.summary(2, 'Ana')).toBe(fill(copy.awaiting.summary.other, { n: 2, agents: 'Ana' }))
@@ -371,12 +453,9 @@ describe('e2e labels mirror the catalog (ADR-080 D5)', () => {
       resetBannerTitle: copy.account.resetBannerTitle,
     })
     expect(DEVICE_NOTIFICATIONS).toEqual({
-      section: copy.account.notifications,
-      device: copy.account.notificationsDevice,
+      title: copy.account.notificationsTitle,
       off: copy.account.notificationsOff,
       on: copy.account.notificationsOn,
-      turnOn: copy.account.notificationsTurnOn,
-      turnOff: copy.account.notificationsTurnOff,
     })
     expect(PROFILE_EDITOR).toEqual({
       dialog: copy.profile.editTitle,

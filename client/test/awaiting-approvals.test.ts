@@ -853,6 +853,37 @@ describe('answering from the list', () => {
   })
 })
 
+// ADR-121 dec. 10: a card that names who may answer it waits only for the people it names.
+describe('a card that names who may answer it', () => {
+  it('in the list when it names the reader; out when it names others; a card with no list as always', async () => {
+    const h = harness()
+    h.inIndex(cardRaw('$named', 1000, { answerers: [BOB, ME] }))
+    h.inIndex(cardRaw('$others', 2000, { answerers: [BOB, CAROL] }))
+    h.inWindow(cardRaw('$plain', 3000))
+    await watched(h)
+    expect(h.listed()).toEqual(['$plain', '$named'])
+  })
+
+  it('a card of several answers: in when it names the reader, out when it does not', async () => {
+    const h = harness()
+    h.inIndex(cardRaw('$named', 1000, { needed: 2, answerers: [ME, BOB] }))
+    h.inIndex(cardRaw('$others', 2000, { needed: 2, answerers: [BOB, CAROL] }))
+    await watched(h)
+    expect(h.listed()).toEqual(['$named'])
+  })
+
+  it('live: a card that names others never enters; one that names the reader does', async () => {
+    const h = harness()
+    await watched(h)
+    h.live(cardRaw('$others', 2000, { answerers: [BOB, CAROL] }))
+    await flush()
+    expect(h.listed() ?? []).toEqual([])
+    h.live(cardRaw('$named', 3000, { answerers: [CAROL, ME] }))
+    await flush()
+    expect(h.listed()).toEqual(['$named'])
+  })
+})
+
 describe('SearchIndex.approvals', () => {
   it('only the approval entries', () => {
     const h = harness()

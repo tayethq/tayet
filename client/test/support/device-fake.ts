@@ -28,5 +28,11 @@ export function fakeDevice(initial: { narrow?: boolean; coarse?: boolean; standa
         for (const fn of [...listeners]) fn()
       })
     },
+    setCoarse(on: boolean) {
+      act(() => {
+        state.coarse = on
+        for (const fn of [...listeners]) fn()
+      })
+    },
   }
 }

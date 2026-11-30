@@ -14,15 +14,20 @@ const ME = '@alice:tayet.local'
 const ORG = '!all:tayet.local'
 
 type Membership = 'join' | 'invite' | 'leave'
+// A member with its own profile in the room's member event (name and avatar); a bare membership has neither.
+type Profiled = { membership: Membership; name?: string; avatar?: string }
 
-function fakeRoom(roomId: string, members: Record<string, Membership>, events: Array<[string, unknown]> = []) {
-  const member = (userId: string) =>
-    members[userId] === undefined
-      ? null
-      : { userId, membership: members[userId], rawDisplayName: userId, getMxcAvatarUrl: () => null }
+function fakeRoom(roomId: string, members: Record<string, Membership | Profiled>, events: Array<[string, unknown]> = []) {
+  const member = (userId: string) => {
+    const raw = members[userId]
+    if (raw === undefined) return null
+    const m: Profiled = typeof raw === 'string' ? { membership: raw } : raw
+    return { userId, membership: m.membership, rawDisplayName: m.name ?? userId, getMxcAvatarUrl: () => m.avatar ?? null }
+  }
+  const mine = members[ME]
   return {
     roomId,
-    getMyMembership: () => members[ME] ?? 'leave',
+    getMyMembership: () => (typeof mine === 'string' ? mine : (mine?.membership ?? 'leave')),
     getCanonicalAlias: () => (roomId === ORG ? '#all:tayet.local' : null),
     getMember: member,
     currentState: {
@@ -105,6 +110,68 @@ describe('listPeople', () => {
 
   it('fora de #all a lista é vazia', () => {
     expect(gatewayWith([fakeRoom(ORG, { [ME]: 'invite' }), shared]).listPeople()).toEqual([])
+  })
+
+  // PLANO-ADMIN §8.20: o nome e o avatar vivos são só os de um membro em `join` — o `leave` guarda o perfil de antes
+  // da saída, e a ordem de getRooms muda entre sessões. Sem membro em join, a linha cai no name de io.tayet.member.
+  describe('nome e avatar só de um membro em join (§8.20)', () => {
+    const agent = '@a-abcdefgh2345:tayet.local'
+    const ivo = '@u-ivoabcdefg2:tayet.local'
+    const all = (members: Record<string, Membership | Profiled> = {}) =>
+      fakeRoom(ORG, { [ME]: 'join', ...members }, [
+        ['alice:tayet.local', { kind: 'member', name: 'Alice' }],
+        ['bia:tayet.local', { kind: 'member', name: 'Bia gravada' }],
+        ['a-abcdefgh2345:tayet.local', { kind: 'agent', name: 'Relatórios', operator: 'alice' }],
+        ['u-ivoabcdefg2:tayet.local', { kind: 'guest', name: 'Ivo gravado' }],
+      ])
+    const line = (gateway: MatrixGateway, id: string) => gateway.listPeople().find((p) => p.user.id === (id as unknown as UserId))
+    const mxcOf = (gateway: MatrixGateway, ref: unknown) =>
+      (gateway as unknown as { mediaByToken: Map<string, { mxc: string }> }).mediaByToken.get(ref as string)?.mxc
+
+    it('agente com leave numa sala que vem antes de um join em outra: nome e avatar do join', () => {
+      const gateway = gatewayWith([
+        all(),
+        fakeRoom('!antes:tayet.local', { [ME]: 'join', [agent]: { membership: 'leave', name: 'Nome antigo', avatar: 'mxc://x/antigo' } }),
+        fakeRoom('!depois:tayet.local', { [ME]: 'join', [agent]: { membership: 'join', name: 'Agenda viva', avatar: 'mxc://x/vivo' } }),
+      ])
+      const row = line(gateway, agent)
+      expect(row?.user.displayName).toBe('Agenda viva')
+      expect(mxcOf(gateway, row?.user.avatar)).toBe('mxc://x/vivo')
+    })
+
+    it('agente só com leave: o name gravado, sem avatar', () => {
+      const gateway = gatewayWith([
+        all(),
+        fakeRoom('!sala:tayet.local', { [ME]: 'join', [agent]: { membership: 'leave', name: 'Nome antigo', avatar: 'mxc://x/antigo' } }),
+      ])
+      expect(line(gateway, agent)?.user).toMatchObject({ displayName: 'Relatórios', avatar: undefined })
+    })
+
+    it('convidado só com leave: o name gravado', () => {
+      const gateway = gatewayWith([
+        all(),
+        fakeRoom('!sala:tayet.local', { [ME]: 'join', [ivo]: { membership: 'leave', name: 'Ivo antigo', avatar: 'mxc://x/ivo' } }),
+      ])
+      expect(line(gateway, ivo)?.user).toMatchObject({ displayName: 'Ivo gravado', avatar: undefined })
+    })
+
+    it('convidado pendente (só invite): o name gravado, e segue pendente', () => {
+      const gateway = gatewayWith([
+        all(),
+        fakeRoom('!sala:tayet.local', { [ME]: 'join', [ivo]: { membership: 'invite', name: 'Ivo do perfil', avatar: 'mxc://x/ivo' } }),
+      ])
+      expect(line(gateway, ivo)).toMatchObject({ pending: true, user: { displayName: 'Ivo gravado', avatar: undefined } })
+    })
+
+    it('membro em join em #all (controle): o nome vivo do membro de #all', () => {
+      const gateway = gatewayWith([
+        all({ '@bia:tayet.local': { membership: 'join', name: 'Bia viva', avatar: 'mxc://x/bia' } }),
+        fakeRoom('!sala:tayet.local', { [ME]: 'join', '@bia:tayet.local': { membership: 'leave', name: 'Bia antiga' } }),
+      ])
+      const row = line(gateway, '@bia:tayet.local')
+      expect(row).toMatchObject({ pending: false, user: { displayName: 'Bia viva' } })
+      expect(mxcOf(gateway, row?.user.avatar)).toBe('mxc://x/bia')
+    })
   })
 })
 

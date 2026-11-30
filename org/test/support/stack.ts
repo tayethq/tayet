@@ -1,7 +1,7 @@
 // Stack harness of the org package's integration tests. Own copy: this package imports nothing from
 // the others (cross-import gate). Skips without a homeserver or the router; TAYET_REQUIRE_STACK=1 makes a
 // missing stack fatal. NEVER logs token material.
-import { execSync } from 'node:child_process'
+import { execFileSync, execSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 
 export const HS_URL = process.env.TAYET_HS_URL ?? 'http://localhost:8008'
@@ -166,4 +166,106 @@ export async function mintOidcSession(username: string, password: string): Promi
     throw new Error(`mint: token exchange failed (${tok.error ?? tokRes.status})`)
   }
   return { accessToken: tok.access_token, refreshToken: tok.refresh_token, deviceId }
+}
+
+// ── Agents in the admin (ADR-120, slice 2a-1) ─────────────────────────────────────────────
+
+// A MAS compatibility token for the client API (rooms, sync). The org API introspects OIDC tokens:
+// use mintOidcSession for it.
+export function compatToken(username: string): string {
+  const out = execSync(`docker exec ${MAS_CONTAINER} mas-cli manage issue-compatibility-token -c ${MAS_CONFIG} ${username} 2>&1`, {
+    encoding: 'utf8',
+  })
+  const m = /mct_[A-Za-z0-9_]+/.exec(out)
+  if (m === null) throw new Error(`compat token: none for ${username}`)
+  return m[0]
+}
+
+// Client API call, waiting out 429. Returns status and body.
+export async function hs<T = Record<string, unknown>>(
+  token: string,
+  method: string,
+  path: string,
+  body?: unknown,
+): Promise<{ status: number; body: T }> {
+  for (;;) {
+    const res = await fetch(`${HS_URL}/_matrix/client/v3${path}`, {
+      method,
+      headers: { Authorization: `Bearer ${token}`, ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    })
+    const parsed = (await res.json().catch(() => ({}))) as T & { retry_after_ms?: number }
+    if (res.status !== 429) return { status: res.status, body: parsed }
+    await new Promise((r) => setTimeout(r, (parsed.retry_after_ms ?? 1000) + 250))
+  }
+}
+
+let systemToken: string | undefined
+export async function orgRoom(): Promise<string> {
+  const res = await fetch(`${HS_URL}/_matrix/client/v3/directory/room/${encodeURIComponent('#all:tayet.local')}`)
+  return ((await res.json()) as { room_id: string }).room_id
+}
+
+// What the provisioner does for a member, from the test side: `system` writes the record and invites;
+// the person joins #all with their own token. `join: false` leaves the person pending (invited only).
+export async function admitMember(
+  username: string,
+  token: string,
+  opts: { kind?: 'member' | 'guest'; join?: boolean } = {},
+): Promise<void> {
+  systemToken ??= compatToken('system')
+  const room = await orgRoom()
+  const mxid = `@${username}:tayet.local`
+  const put = await hs(systemToken, 'PUT', `/rooms/${encodeURIComponent(room)}/state/io.tayet.member/${encodeURIComponent(mxid.slice(1))}`, {
+    kind: opts.kind ?? 'member',
+    name: username,
+  })
+  if (put.status !== 200) throw new Error(`admit: record ${put.status}`)
+  const invited = await hs(systemToken, 'POST', `/rooms/${encodeURIComponent(room)}/invite`, { user_id: mxid })
+  if (invited.status !== 200) throw new Error(`admit: invite ${invited.status}`)
+  if (opts.join === false) return
+  await joinOrgRoom(token)
+}
+
+// Joins #all with the account's own token. Idempotent: an account already in `join` there gets no write
+// and no new event. The dev-stack invites the directory's people at `up` and they join only when a
+// client of theirs connects; whoever creates an agent for themself has to have joined #all (ADR-120
+// dec. 1), so every suite that creates one calls this first.
+export async function joinOrgRoom(token: string): Promise<void> {
+  const room = encodeURIComponent(await orgRoom())
+  const me = (await hs<{ user_id: string }>(token, 'GET', '/account/whoami')).body.user_id
+  const own = await hs<{ membership?: unknown }>(token, 'GET', `/rooms/${room}/state/m.room.member/${encodeURIComponent(me)}`)
+  if (own.status === 200 && own.body.membership === 'join') return
+  const joined = await hs(token, 'POST', `/rooms/${room}/join`, {})
+  if (joined.status !== 200) throw new Error(`join #all: ${joined.status}`)
+}
+
+// The state of an account in the MAS admin API, read through the org container and its own client.
+export function masUser(username: string): { deactivated_at: string | null } {
+  const script = `
+    const { ORG_MAS_ADMIN_CLIENT_ID: id, ORG_MAS_ADMIN_CLIENT_SECRET: secret } = process.env
+    const auth = Buffer.from(id + ':' + secret).toString('base64')
+    const { access_token } = await (await fetch('http://mas:8080/oauth2/token', {
+      method: 'POST',
+      headers: { authorization: 'Basic ' + auth, 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ grant_type: 'client_credentials', scope: 'urn:mas:admin' }),
+    })).json()
+    const res = await fetch('http://mas:8081/api/admin/v1/users/by-username/${username}', {
+      headers: { authorization: 'Bearer ' + access_token },
+    })
+    console.log(JSON.stringify((await res.json()).data.attributes))`
+  const container = MAS_CONTAINER.replace('-mas-', '-org-')
+  const out = execFileSync('docker', ['exec', container, 'node', '--input-type=module', '-e', script], { encoding: 'utf8' })
+  return JSON.parse(out) as { deactivated_at: string | null }
+}
+
+// Polls until `probe` returns a value, with a ceiling.
+export async function until<T>(probe: () => Promise<T | undefined>, capMs: number, what: string): Promise<T> {
+  const started = Date.now()
+  for (;;) {
+    const v = await probe()
+    if (v !== undefined) return v
+    if (Date.now() - started > capMs) throw new Error(`until: ${what} not within ${capMs} ms`)
+    await new Promise((r) => setTimeout(r, 250))
+  }
 }

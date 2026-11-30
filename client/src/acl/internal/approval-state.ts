@@ -320,11 +320,12 @@ export class ApprovalAggregator {
   }
 
   // A card that declares how many answers it asks for has its own rule; the others resolve on one answer.
+  // Either way, on a card that names who may answer, only their answers count.
   private resolve(entry: Entry): ApprovalState {
-    const { options, needed } = entry.facts
+    const { options, needed, answerers } = entry.facts
     const answers = [...entry.paged, ...entry.live]
-    if (needed !== undefined) return resolveMultiApproval(options, answers, this.closeOf(entry), this.ports.accounts(), needed)
-    return resolveApproval(options, answers, this.closeOf(entry), this.ports.accounts())
+    if (needed !== undefined) return resolveMultiApproval(options, answers, this.closeOf(entry), this.ports.accounts(), needed, answerers)
+    return resolveApproval(options, answers, this.closeOf(entry), this.ports.accounts(), answerers)
   }
 
   // After a change: read on when the rule needs more, and re-emit the card when what it shows moved.

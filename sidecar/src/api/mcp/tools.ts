@@ -15,8 +15,8 @@ import { z } from 'zod'
 import { parseCompose } from '@tayet/shared'
 import { PAGE_MAX, ReadError, type ReadFacade } from '../../core/read'
 import { WriteError, type WriteFacade } from '../../core/write'
-import { APPROVAL_MAX_OPTIONS } from '../../core/approval-limits'
-import { approvalOptionsOf, type ApprovalFacade } from '../../core/approvals'
+import { APPROVAL_ANSWERERS_MAX, APPROVAL_MAX_OPTIONS } from '../../core/approval-limits'
+import { answerersOf, approvalOptionsOf, type ApprovalFacade } from '../../core/approvals'
 import { PANEL_TEXT_MAX, type PanelFacade } from '../../core/panels'
 import { validateCommands, type CommandsFacade } from '../../core/commands'
 import type { ApiApprovalStatus, ApiMessage, ApiRefused } from '../contract'
@@ -145,7 +145,8 @@ export const TOOL_SPECS = {
     description:
       'Ask the people of a conversation to choose one of 1–25 options (an approval card). Answers the card; its `id` (ts) is what wait_for_approval and close_approval take. ' +
       'Only a person (member or guest) can answer, and only the first valid answer counts; the card then closes by itself. ' +
-      'With `needed` (2–10) the card asks for that many answers, one per person: it closes by itself once they are all in, and the answer carries `approval.needed`.',
+      'With `needed` (2–10) the card asks for that many answers, one per person: it closes by itself once they are all in, and the answer carries `approval.needed`. ' +
+      'With `answerers` only the people named can answer (with `needed`, a quorum among them): an answer from anyone else does not count, and the answer carries `approval.answerers`.',
     inputSchema: z.object({
       conversation,
       text: z.string().describe('The request, rendered as Markdown unless markdown is false (at most 32 KiB).'),
@@ -164,6 +165,14 @@ export const TOOL_SPECS = {
       mentions: z.array(z.string().min(1)).max(MENTIONS_MAX).optional().describe('People to mention (U… ids), at most 100.'),
       markdown: z.boolean().optional().describe('Render text as Markdown (default true). Set false to send the text literally.'),
       needed: z.number().int().min(2).max(10).optional().describe('How many answers the card asks for, 2 to 10, one per person (absent: the first valid answer decides).'),
+      answerers: z
+        .array(z.string().min(1))
+        .min(1)
+        .max(APPROVAL_ANSWERERS_MAX)
+        .optional()
+        .describe(
+          'The only people (U… ids) whose answer counts, 1 to 25, each a person in the conversation now; they are mentioned. Anyone else’s answer is ignored. With `needed`, at least that many.',
+        ),
     }),
   },
   wait_for_approval: {
@@ -373,6 +382,7 @@ export function registerTools(server: McpServer, deps: ToolDeps): void {
         ...(a.thread !== undefined && { thread: a.thread }),
         ...(a.mentions !== undefined && { mentions: a.mentions }),
         ...(a.needed !== undefined && { needed: a.needed }),
+        ...(a.answerers !== undefined && { answerers: answerersOf(a.answerers, a.needed) }),
       })
     }),
   )

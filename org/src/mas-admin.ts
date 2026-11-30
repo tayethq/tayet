@@ -72,6 +72,9 @@ export interface AgentAdmin {
   // PLANO-PESSOAS §0). Mesma exceção escopada do mint: só conta `a-` ativa. O chamador revoga ESTA
   // sessão pelo id ao fim; o TTL fecha o que sobrar. Nunca toca a credencial em uso do agente.
   mintAgentProfileSession(actorUserId: string, expiresIn: number): Promise<SystemSession>
+  // Se o agente tem credencial viva (ADR-120 dec. 7): alguma personal session ativa com device no
+  // escopo e sem expiração. A sessão curta não tem device nem é longeva, e não conta.
+  hasAgentCredential(actorUserId: string): Promise<boolean>
 }
 
 interface UserRow {
@@ -378,6 +381,13 @@ export function masAdmin(opts: {
     listActiveOAuth2SessionUsers: () => sessionUsers('oauth2-sessions', 'user_id'),
     listActiveCompatSessionUsers: () => sessionUsers('compat-sessions', 'user_id'),
     listActivePersonalSessionActors: () => sessionUsers('personal-sessions', 'actor_user_id'),
+
+    async hasAgentCredential(actorUserId) {
+      const rows = await listAll<{ id: string; attributes: { scope?: unknown; expires_at?: unknown } }>(
+        `/api/admin/v1/personal-sessions?filter[actor_user]=${encodeURIComponent(actorUserId)}&filter[status]=active&page[first]=${PAGE_SIZE}`,
+      )
+      return rows.some((row) => deviceOfScope(row.attributes.scope) !== null && row.attributes.expires_at == null)
+    },
 
     async revokeAgentSessions(actorUserId, opts) {
       const rows = (

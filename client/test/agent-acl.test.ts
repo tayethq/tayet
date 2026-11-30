@@ -176,8 +176,10 @@ describe('verbos de agente sobre o escrow (shape no fio)', () => {
     expect(made).toEqual({ userId: brandUserId(AGENT), token: 'mpt_x' })
   })
 
-  it('createAgent: 409 → NameInUseError; 502 → PeopleUnavailableError; sem escrow → indisponível', async () => {
-    await expect(withPeople(gatewayWith([]).gateway, answering(409).client).createAgent('R', 'areia')).rejects.toBeInstanceOf(NameInUseError)
+  it('createAgent: 409 name_taken → NameInUseError; 502 → PeopleUnavailableError; sem escrow → indisponível', async () => {
+    await expect(
+      withPeople(gatewayWith([]).gateway, answering(409, { reason: 'name_taken' }).client).createAgent('R', 'areia'),
+    ).rejects.toBeInstanceOf(NameInUseError)
     await expect(withPeople(gatewayWith([]).gateway, answering(502).client).createAgent('R', 'areia')).rejects.toBeInstanceOf(
       PeopleUnavailableError,
     )

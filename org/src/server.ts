@@ -19,7 +19,9 @@ import { errorReason, jsonlAudit, type AuditLog } from './audit.ts'
 import { masAdmin } from './mas-admin.ts'
 import { adminLock, createAdmins, type Admins } from './admins.ts'
 import { createAgents, DEFAULT_AGENT_COLOR, isAgentColor, type AgentColor, type AgentPatch, type Agents } from './agents.ts'
-import { createPeople, randomLocalpart, systemWriter, type InviteRequest, type People } from './people.ts'
+import { exitWorker } from './exits.ts'
+import { isAgentPolicy, type AgentPolicy } from './policy.ts'
+import { createPeople, randomLocalpart, systemWriter, type AgentChoice, type InviteRequest, type People } from './people.ts'
 import { homeserver } from './synapse.ts'
 
 export const MAX_BODY_BYTES = 1024
@@ -79,9 +81,10 @@ function parseInvite(raw: Buffer): InviteRequest | null {
   return { email: email.toLowerCase(), name: name.trim(), kind }
 }
 
-// Shape { name, color? }. O nome é o display name do agente e o `name` do evento em #all; a cor é
-// uma das 10 (ausente → `areia`; desconhecida → 400).
-function parseAgent(raw: Buffer): { name: string; color: AgentColor } | null {
+// Shape { name, color?, operator? }. O nome é o display name do agente e o `name` do evento em #all; a
+// cor é uma das 10 (ausente → `areia`; desconhecida → 400); `operator` é o mxid de quem vai operar,
+// como o `to` da transferência (ADR-120 dec. 1).
+function parseAgent(raw: Buffer): { name: string; color: AgentColor; operator?: string } | null {
   let parsed: unknown
   try {
     parsed = JSON.parse(raw.toString('utf8'))
@@ -90,11 +93,25 @@ function parseAgent(raw: Buffer): { name: string; color: AgentColor } | null {
   }
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null
   const keys = Object.keys(parsed)
-  if (!keys.includes('name') || keys.some((k) => k !== 'name' && k !== 'color')) return null
-  const { name, color } = parsed as { name: unknown; color?: unknown }
+  if (!keys.includes('name') || keys.some((k) => k !== 'name' && k !== 'color' && k !== 'operator')) return null
+  const { name, color, operator } = parsed as { name: unknown; color?: unknown; operator?: unknown }
   if (typeof name !== 'string' || name.trim().length === 0) return null
   if (color !== undefined && !isAgentColor(color)) return null
-  return { name: name.trim(), color: color ?? DEFAULT_AGENT_COLOR }
+  if (operator !== undefined && (typeof operator !== 'string' || operator.length === 0)) return null
+  return { name: name.trim(), color: color ?? DEFAULT_AGENT_COLOR, ...(operator !== undefined ? { operator } : {}) }
+}
+
+// PUT /v1/org/policy: exactly { agents: 'members' | 'admins' } (ADR-120 dec. 2).
+function parsePolicy(raw: Buffer): AgentPolicy | null {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw.toString('utf8'))
+  } catch {
+    return null
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null
+  const { agents } = parsed as { agents?: unknown }
+  return Object.keys(parsed).join(',') === 'agents' && isAgentPolicy(agents) ? agents : null
 }
 
 // PATCH: { name?, color? }, pelo menos um; nada além (kind e operator não são editáveis).
@@ -112,6 +129,35 @@ function parseAgentPatch(raw: Buffer): AgentPatch | null {
   if (name !== undefined && (typeof name !== 'string' || name.trim().length === 0)) return null
   if (color !== undefined && !isAgentColor(color)) return null
   return { ...(name !== undefined ? { name: name.trim() } : {}), ...(color !== undefined ? { color } : {}) }
+}
+
+// DELETE /v1/people: { agents: 'remove' } or { agents: 'transfer', to }, nothing else (ADR-120 dec. 4).
+function parseChoice(raw: Buffer): AgentChoice | null {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw.toString('utf8'))
+  } catch {
+    return null
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null
+  const keys = Object.keys(parsed).sort().join(',')
+  const { agents, to } = parsed as { agents?: unknown; to?: unknown }
+  if (keys === 'agents' && agents === 'remove') return { agents: 'remove' }
+  if (keys === 'agents,to' && agents === 'transfer' && typeof to === 'string' && to.length > 0) return { agents: 'transfer', to }
+  return null
+}
+
+// POST /v1/agents/:userId/transfer: { to }, the new operator's user id.
+function parseTransfer(raw: Buffer): string | null {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw.toString('utf8'))
+  } catch {
+    return null
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null
+  const { to } = parsed as { to?: unknown }
+  return Object.keys(parsed).join(',') === 'to' && typeof to === 'string' && to.length > 0 ? to : null
 }
 
 function bearerToken(req: IncomingMessage): string | null {
@@ -136,7 +182,13 @@ export function createOrgServer(deps: OrgDeps): Server {
       | 'agents.create'
       | 'agents.remove'
       | 'agents.reissue'
-      | 'agents.update',
+      | 'agents.update'
+      | 'agents.transfer'
+      | 'org.agents'
+      | 'agents.mine'
+      | 'agents.conversations'
+      | 'agents.leave'
+      | 'org.policy',
     req: IncomingMessage,
     res: ServerResponse,
   ): Promise<{ sub: string; username: string } | null> {
@@ -188,12 +240,15 @@ export function createOrgServer(deps: OrgDeps): Server {
     }
     try {
       if (target !== null) {
+        // Empty body (as before), or the choice about the person's agents as JSON.
         const raw = await readBody(req)
-        if (raw === 'too_large' || raw.length > 0) {
+        const isJson = req.headers['content-type']?.split(';')[0]?.trim() === 'application/json'
+        const choice = raw === 'too_large' || raw.length === 0 || !isJson ? null : parseChoice(raw)
+        if (raw === 'too_large' || (raw.length > 0 && choice === null)) {
           await badRequest()
           return
         }
-        const result = await service.removePerson(target, actor)
+        const result = await service.removePerson(target, actor, choice ?? undefined)
         send(res, result.status, result.body)
         return
       }
@@ -298,7 +353,76 @@ export function createOrgServer(deps: OrgDeps): Server {
         await badRequest()
         return
       }
-      const result = await service.createAgent(agent.name, agent.color, actor)
+      const result = await service.createAgent(agent.name, agent.color, actor, agent.operator)
+      send(res, result.status, result.body)
+    } catch (err) {
+      await audit.record({ sub: actor.sub, actor: actor.username, verb, outcome: 'error', reason: errorReason(err) })
+      fail(res, 502, 'admin_unavailable')
+    }
+  }
+
+  // ── ADR-120: transfer (preview and verb), the two reads, and the operator's conversations of an agent
+  // (dec. 10: the list and the single exit, both with an empty body). Same regime as the other agent verbs.
+  async function handleAgentsAdmin(
+    route:
+      | { verb: 'org.agents' | 'agents.mine' }
+      | { verb: 'agents.transfer'; target: string; preview: string | null }
+      | { verb: 'agents.conversations'; target: string }
+      | { verb: 'agents.leave'; target: string; conversation: string },
+    req: IncomingMessage,
+    res: ServerResponse,
+  ): Promise<void> {
+    const { verb } = route
+    const actor = await peopleActor(verb, req, res)
+    if (actor === null) return
+    const badRequest = async (): Promise<void> => {
+      await audit.record({ sub: actor.sub, actor: actor.username, verb, outcome: 'error' })
+      fail(res, 400, 'bad_request')
+    }
+    try {
+      const raw = await readBody(req)
+      if (raw === 'too_large') return await badRequest()
+      let result
+      if (route.verb === 'agents.conversations' || route.verb === 'agents.leave') {
+        if (raw.length > 0) return await badRequest()
+        result =
+          route.verb === 'agents.conversations'
+            ? await agents.conversationsOf(route.target, actor)
+            : await agents.leaveConversation(route.target, route.conversation, actor)
+      } else if (route.verb !== 'agents.transfer') {
+        if (raw.length > 0) return await badRequest()
+        result = route.verb === 'org.agents' ? await agents.orgAgents(actor) : await agents.mine(actor)
+      } else if (req.method === 'GET') {
+        if (raw.length > 0 || route.preview === null || route.preview.length === 0) return await badRequest()
+        result = await agents.previewTransfer(route.target, route.preview, actor)
+      } else {
+        const isJson = req.headers['content-type']?.split(';')[0]?.trim() === 'application/json'
+        const to = isJson ? parseTransfer(raw) : null
+        if (to === null) return await badRequest()
+        result = await agents.transferAgent(route.target, to, actor)
+      }
+      send(res, result.status, result.body)
+    } catch (err) {
+      await audit.record({ sub: actor.sub, actor: actor.username, verb, outcome: 'error', reason: errorReason(err) })
+      fail(res, 502, 'admin_unavailable')
+    }
+  }
+
+  // ── ADR-120 dec. 2: PUT /v1/org/policy, admin only. Same regime; 502 when MAS or Synapse is down.
+  async function handlePolicy(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const verb = 'org.policy'
+    const actor = await peopleActor(verb, req, res)
+    if (actor === null) return
+    try {
+      const raw = await readBody(req)
+      const isJson = req.headers['content-type']?.split(';')[0]?.trim() === 'application/json'
+      const policy = raw === 'too_large' || !isJson ? null : parsePolicy(raw)
+      if (policy === null) {
+        await audit.record({ sub: actor.sub, actor: actor.username, verb, outcome: 'error' })
+        fail(res, 400, 'bad_request')
+        return
+      }
+      const result = await agents.updatePolicy(policy, actor)
       send(res, result.status, result.body)
     } catch (err) {
       await audit.record({ sub: actor.sub, actor: actor.username, verb, outcome: 'error', reason: errorReason(err) })
@@ -340,6 +464,37 @@ export function createOrgServer(deps: OrgDeps): Server {
       return
     }
 
+    if (req.method === 'PUT' && url.pathname === '/v1/org/policy') {
+      await handlePolicy(req, res)
+      return
+    }
+    if (req.method === 'GET' && url.pathname === '/v1/org/agents') {
+      await handleAgentsAdmin({ verb: 'org.agents' }, req, res)
+      return
+    }
+    if (req.method === 'GET' && url.pathname === '/v1/agents/mine') {
+      await handleAgentsAdmin({ verb: 'agents.mine' }, req, res)
+      return
+    }
+    const transfer = /^\/v1\/agents\/([^/]+)\/transfer$/.exec(url.pathname)
+    if (transfer && (req.method === 'GET' || req.method === 'POST')) {
+      const target = decodeURIComponent(transfer[1]!)
+      await handleAgentsAdmin({ verb: 'agents.transfer', target, preview: url.searchParams.get('to') }, req, res)
+      return
+    }
+    // Matched before /v1/agents/:userId; :conversation is the URL-encoded room id.
+    const conversations = /^\/v1\/agents\/([^/]+)\/conversations$/.exec(url.pathname)
+    if (req.method === 'GET' && conversations) {
+      await handleAgentsAdmin({ verb: 'agents.conversations', target: decodeURIComponent(conversations[1]!) }, req, res)
+      return
+    }
+    const conversation = /^\/v1\/agents\/([^/]+)\/conversations\/([^/]+)$/.exec(url.pathname)
+    if (req.method === 'DELETE' && conversation) {
+      const route = { verb: 'agents.leave' as const, target: decodeURIComponent(conversation[1]!), conversation: decodeURIComponent(conversation[2]!) }
+      await handleAgentsAdmin(route, req, res)
+      return
+    }
+
     if (req.method === 'POST' && url.pathname === '/v1/agents') {
       await handleAgents(agents, { verb: 'agents.create' }, req, res)
       return
@@ -373,7 +528,7 @@ export function createOrgServer(deps: OrgDeps): Server {
 }
 
 // ── Entry point: `node --experimental-strip-types src/server.ts` ──────────────────────
-// Env: ORG_PORT (0 = ephemeral port), ORG_BIND (default 127.0.0.1), ORG_STORE_DIR (only audit.jsonl),
+// Env: ORG_PORT (0 = ephemeral port), ORG_BIND (default 127.0.0.1), ORG_STORE_DIR (audit.jsonl and exits/),
 // ORG_INTROSPECTION_URL, ORG_CLIENT_ID, ORG_CLIENT_SECRET, ORG_MAS_ADMIN_URL,
 // ORG_MAS_ADMIN_CLIENT_ID, ORG_MAS_ADMIN_CLIENT_SECRET (MAS internal listener and admin client),
 // ORG_HS_URL, ORG_SERVER_NAME, ORG_PEOPLE_PROVIDER_ID (homeserver on the internal network, server_name
@@ -406,16 +561,19 @@ export function orgBackendFromEnv() {
   const synapse = homeserver({ url: envOrThrow('ORG_HS_URL') })
   const serverName = envOrThrow('ORG_SERVER_NAME')
   const org = { synapse, serverName, asSystem: systemWriter({ masAdmin: admin, synapse, serverName }) }
-  return { introspectionUrl, admin, audit, custodyUsername, org }
+  return { introspectionUrl, admin, audit, custodyUsername, org, storeDir }
 }
 
 const isMain =
   process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href
 
 if (isMain) {
-  const { introspectionUrl, admin, audit, custodyUsername, org } = orgBackendFromEnv()
+  const { introspectionUrl, admin, audit, custodyUsername, org, storeDir } = orgBackendFromEnv()
   // One lock for the verbs that can leave the organization without an admin.
   const serialize = adminLock()
+  // The exits job (ADR-120 dec. 5): one file per agent under <store>/exits, resumed below.
+  const exits = exitWorker({ dir: join(storeDir, 'exits'), masAdmin: admin, synapse: org.synapse })
+  const agents = createAgents({ masAdmin: admin, ...org, audit, exits, randomId: randomLocalpart })
   const server = createOrgServer({
     introspector: rfc7662Introspector({
       url: introspectionUrl,
@@ -431,9 +589,13 @@ if (isMain) {
       providerId: envOrThrow('ORG_PEOPLE_PROVIDER_ID'),
       custodyUsername,
       serialize,
+      agents: agents.cascade,
     }),
     admins: createAdmins({ masAdmin: admin, ...org, audit, serialize, custodyUsername }),
-    agents: createAgents({ masAdmin: admin, ...org, audit, randomId: randomLocalpart }),
+    agents,
+  })
+  agents.resumeExits().catch(() => {
+    console.error('org: exits not resumed')
   })
   // Best-effort e fora do caminho do listen: MAS ainda subindo não segura o boot, e a próxima
   // reinicialização recolhe o que sobrou.
@@ -449,8 +611,8 @@ if (isMain) {
   // SIGKILL at the end of the grace period (measured: exit 137). Here server.close() stops accepting
   // connections, closes the idle ones (Caddy's keep-alive) and waits for the requests in flight. Cap
   // SHUTDOWN_CAP_MS < stop_grace_period of the compose files (contract): past it,
-  // closeAllConnections() drops what is left and close() resolves. Exit 0 either way: the only state
-  // on disk is the audit, in O_APPEND.
+  // closeAllConnections() drops what is left and close() resolves. Exit 0 either way: the audit is in
+  // O_APPEND and an exits file is rewritten atomically, so a job cut short resumes on the next boot.
   const SHUTDOWN_CAP_MS = 5_000
   let shuttingDown = false
   function shutdown(signal: string): void {

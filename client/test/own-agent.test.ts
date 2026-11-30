@@ -97,6 +97,16 @@ describe('listOwnAgents (ADR-090 dec. 3)', () => {
     expect(own[1]).toMatchObject({ displayName: 'Relatórios', kind: 'agent', agentColor: 'ardosia', operatorName: 'Rae' })
   })
 
+  it('o nome vivo é só o de quem está em join: o agente tirado da conversa leva o nome de #all (§8.19)', () => {
+    const left = { ...member(MINE, 'Nome antigo'), membership: 'leave' }
+    const joined = member(MINE_2, 'Agenda viva')
+    const { gateway } = gatewayWith([
+      org({ ...ORG_STATE, 'a-abcdefgh2345:tayet.local': agentEvent('Relatórios semanal', 'u-operadorxyz2') }),
+      fakeRoom({ roomId: CHANNEL, members: [member(ME, 'Rae'), left as FakeMember, joined] }),
+    ])
+    expect(gateway.listOwnAgents().map((u) => u.displayName)).toEqual(['Agenda viva', 'Relatórios semanal'])
+  })
+
   it('agente de outro operador e pessoas: fora', () => {
     const ids = gatewayWith([org()]).gateway.listOwnAgents().map((u) => u.id)
     expect(ids).not.toContain(brandUserId(THEIRS))

@@ -1,6 +1,6 @@
-import { useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
-import type { ReactNode } from 'react'
-import type { DeviceId, MyProfile, Person, Presence, Timestamp } from '@tayet/client'
+import { useState, useEffect, useId, useLayoutEffect, useMemo, useRef } from 'react'
+import type { ReactNode, Ref } from 'react'
+import type { AgentColor, AgentPolicy, DeviceId, MyProfile, NewAgent, Person, Presence, Timestamp, User, UserId } from '@tayet/client'
 import { Avatar, Button, Dialog, Segmented, Sweep } from '../primitives'
 import { DataExportDialog } from './DataExportDialog'
 import type { DataExportVerb } from '../useDataExport'
@@ -9,6 +9,10 @@ import { AccountScreen, AccountSurface } from './AccountScreen'
 import { InstallSheet } from './InstallSheet'
 import { OpenOnPhoneDialog } from './OpenOnPhoneDialog'
 import { ResetSheet } from './ResetSheet'
+import { AgentAvatar, agentColorOf } from './AgentAvatar'
+import { AgentDialog } from './AgentDialog'
+import { OwnAgentScreen, type OwnAgentSheet } from './OwnAgentScreen'
+import type { OwnAgentLine, OwnAgentsRow } from '../useOwnAgents'
 import { useCanInstall } from '../install'
 import { useCoarsePointer } from '../narrow'
 import { useStackBack, useStackDialog } from '../stack'
@@ -86,7 +90,20 @@ function languageSubtitle(language: LanguageState): string {
   return t('account.languageDevice', { language: applied })
 }
 
-type View = 'main' | 'access' | 'confirm' | 'profile' | 'export' | 'phone' | 'install'
+type View =
+  | 'main'
+  | 'access'
+  | 'confirm'
+  | 'profile'
+  | 'export'
+  | 'phone'
+  | 'install'
+  | 'agents'
+  | 'credential'
+  | 'create'
+  | 'edit'
+  | 'agent'
+  | 'agentSheet'
 
 // What is under each view: one step back (PLANO-MOBILE M7 H1). On the narrow window "Sua conta" and each step
 // above it are one entry of the stack each.
@@ -97,10 +114,99 @@ const UNDER: Record<Exclude<View, 'main'>, View> = {
   export: 'main',
   phone: 'main',
   install: 'main',
+  agents: 'main',
+  credential: 'agents',
+  create: 'agents',
+  edit: 'agents',
+  agent: 'agents',
+  agentSheet: 'agent',
+}
+
+// How deep a view sits above "Sua conta", and the view under it at a given depth.
+const depthOf = (view: View): number => (view === 'main' ? 0 : 1 + depthOf(UNDER[view]))
+const ancestorOf = (view: View, depth: number): View => {
+  let at = view
+  while (at !== 'main' && depthOf(at) > depth) at = UNDER[at]
+  return at
 }
 
 // The views with no narrow screen: one already open when the window narrows stays a dialog until it closes (H2).
-const DIALOG_ONLY: readonly View[] = ['export', 'phone']
+const DIALOG_ONLY: readonly View[] = ['export', 'phone', 'credential', 'create', 'edit']
+
+// The verbs the credential step never offers.
+const notOffered = (): Promise<never> => Promise.reject(new Error('not offered here'))
+
+// One agent of "Seus agentes" (account-access.md §18.3 items 3 and 4, §18.5 item 2; PLANO-ADMIN §8.13 L2, P9). The
+// agent without a credential carries the mark and, where the wide window's tools are (`touch` false), "Gerar
+// credencial" (busy on the row while it runs; a failure leaves the row with the error under it, and the button
+// repeats); on the narrow window with a coarse pointer it points at the computer, with no action. The row of an agent
+// with a credential is a button with the chevron: it opens the operator's edit (X4, §8.19), or, on the narrow window
+// with a coarse pointer, the `agente` screen (Z1, §8.21). `narrow` only picks the chevron drawn.
+function OwnAgentRow({
+  line,
+  narrow,
+  touch,
+  busy,
+  failed,
+  onGenerate,
+  onEdit,
+  onOpen,
+}: {
+  line: OwnAgentLine
+  narrow: boolean
+  touch: boolean
+  busy: boolean
+  failed: boolean
+  onGenerate: () => void
+  onEdit: () => void
+  onOpen: () => void
+}) {
+  const { user, conversations, needsCredential } = line
+  if (!needsCredential) {
+    return (
+      <div role="listitem" className="account-list__item">
+        <button type="button" className="account-list__row" onClick={touch ? onOpen : onEdit}>
+          <AgentAvatar color={agentColorOf(user) ?? 'areia'} />
+          <span className="account-settings__access-entry-text">
+            <span className="account-settings__access-entry-label">{user.displayName}</span>
+            {conversations !== undefined && (
+              <span className="account-settings__access-entry-summary">
+                {t('account.agentConversations', { n: conversations })}
+              </span>
+            )}
+          </span>
+          <span className="account-settings__access-entry-chevron" aria-hidden="true">
+            {narrow ? <Chevron /> : GLYPH.chevron}
+          </span>
+        </button>
+      </div>
+    )
+  }
+  return (
+    <div role="listitem" className="account-list__item">
+      <div className="account-list__row account-list__row--static">
+        <AgentAvatar color={agentColorOf(user) ?? 'areia'} />
+        <span className="account-settings__access-entry-text">
+          <span className="account-settings__access-entry-label">{user.displayName}</span>
+          <span className="account-agents__need">
+            <span className="account-agents__flag">{t('account.agentNeedsCredential')}</span>
+            {touch && <span className="account-settings__access-entry-summary">{t('account.agentGenerateOnComputer')}</span>}
+          </span>
+        </span>
+        {!touch && (
+          <Button variant="secondary" aria-busy={busy || undefined} onClick={busy ? undefined : onGenerate}>
+            {t('account.agentGenerate')}
+          </Button>
+        )}
+      </div>
+      {failed && (
+        <p className="account-agents__error compose-dialog__error" role="alert">
+          {t('agent.failed')}
+        </p>
+      )}
+    </div>
+  )
+}
 
 // The language row sits in the appearance block, with no divider between the two. The control is the
 // system's own select, laid transparent over the closed field (value and chevron), so the list that
@@ -110,7 +216,7 @@ function LanguageRow({ language }: { language: LanguageState }) {
   return (
     <section className="account-settings__language" data-status={language.status}>
       <div className="account-settings__language-text">
-        <h3 className="account-settings__language-title">{t('account.language')}</h3>
+        <h4 className="account-settings__language-title">{t('account.language')}</h4>
         <p className="account-settings__language-subtitle">{languageSubtitle(language)}</p>
       </div>
       <span className="account-settings__language-control">
@@ -144,21 +250,20 @@ const NOTIFICATIONS_STATE = {
   blocked: 'account.notificationsBlocked',
 } as const satisfies Record<Exclude<DeviceNotificationsStatus, 'hidden'>, string>
 
-// "Notificações" (account-access.md §16): a section of its own between "Idioma" and "Acesso", in both widths. The
-// state sits under "Neste aparelho" (a live status), the button on the right, the help under the row. One button
-// element serves off, enabling, on and failed (R2: the focus stays on it when its label and action change); while
-// turning on it stays on screen faded and inert, like the language field while saving — the look is inline because
-// it keeps its focus (aria-disabled, not disabled). Blocked has no button: a focus that was on it goes to the state
-// line. Medium weight only on "Ativar", as the artboards draw.
-function NotificationsSection({ row }: { row: DeviceNotificationsRow }) {
+// "Notificações neste aparelho" (account-access.md §18.2, superseding §16.1 items 1 to 3): a row of "Preferências", in
+// both widths, with the state under the title (a live status), the switch on the right and the help under the row. The
+// click takes the same paths the "Ativar" and "Desativar" buttons took (S8). Turning on: on, busy and faded, the click
+// inert (it keeps its focus: not disabled). Blocked: off, aria-disabled and faded; a focus that was on the switch goes
+// to the state line, as it did when the button left. The switch is local markup (two uses, below the bar of ADR-036).
+function NotificationsRow({ row }: { row: DeviceNotificationsRow }) {
   const { status } = row
-  const rowRef = useRef<HTMLDivElement>(null)
+  const id = useId()
+  const switchRef = useRef<HTMLButtonElement>(null)
   const stateRef = useRef<HTMLParagraphElement>(null)
   const focusToState = useRef(false)
-  // Read while the outgoing button is still in the page: was it the focused element?
-  if (status === 'blocked' && !focusToState.current) {
-    const button = rowRef.current?.querySelector('button')
-    if (button && document.activeElement === button) focusToState.current = true
+  // Read while the switch still has its previous state: was it the focused element?
+  if (status === 'blocked' && !focusToState.current && switchRef.current && document.activeElement === switchRef.current) {
+    focusToState.current = true
   }
   useLayoutEffect(() => {
     if (status !== 'blocked' || !focusToState.current) return
@@ -166,41 +271,43 @@ function NotificationsSection({ row }: { row: DeviceNotificationsRow }) {
     stateRef.current?.focus()
   }, [status])
   if (status === 'hidden') return null
+  const on = status === 'on' || status === 'enabling'
   const enabling = status === 'enabling'
-  const turnOff = status === 'on'
+  const blocked = status === 'blocked'
   return (
-    <>
-      <hr className="account-settings__divider" />
-      <section className="account-settings__notifications" data-status={status}>
-        <h3 className="account-settings__section-title">{t('account.notifications')}</h3>
-        <div ref={rowRef} className="account-settings__notifications-row">
-          <div className="account-settings__notifications-text">
-            <h4 className="account-settings__notifications-title">{t('account.notificationsDevice')}</h4>
-            <p ref={stateRef} tabIndex={-1} className="account-settings__notifications-state" role="status">
-              {t(NOTIFICATIONS_STATE[status])}
-            </p>
-          </div>
-          {status !== 'blocked' && (
-            <Button
-              variant="secondary"
-              className={
-                turnOff
-                  ? 'account-settings__notifications-action'
-                  : 'account-settings__notifications-action account-settings__notifications-action--on'
-              }
-              aria-disabled={enabling || undefined}
-              style={enabling ? { opacity: 0.5, cursor: 'default' } : undefined}
-              onClick={enabling ? undefined : turnOff ? row.onDisable : row.onEnable}
-            >
-              {t(turnOff ? 'account.notificationsTurnOff' : 'account.notificationsTurnOn')}
-            </Button>
-          )}
+    <section className="account-settings__notifications" data-status={status}>
+      <div className="account-settings__notifications-row">
+        <div className="account-settings__notifications-text">
+          <h4 id={`${id}-title`} className="account-settings__notifications-title">
+            {t('account.notificationsTitle')}
+          </h4>
+          <p
+            id={`${id}-state`}
+            ref={stateRef}
+            tabIndex={-1}
+            className="account-settings__notifications-state"
+            role="status"
+          >
+            {t(NOTIFICATIONS_STATE[status])}
+          </p>
         </div>
-        <p className="account-settings__notifications-help">
-          {t(status === 'blocked' ? 'account.notificationsHelpBlocked' : 'account.notificationsHelp')}
-        </p>
-      </section>
-    </>
+        <button
+          ref={switchRef}
+          type="button"
+          role="switch"
+          className="account-switch"
+          aria-checked={on}
+          aria-busy={enabling || undefined}
+          aria-disabled={blocked || undefined}
+          aria-labelledby={`${id}-title`}
+          aria-describedby={`${id}-state`}
+          onClick={enabling || blocked ? undefined : on ? row.onDisable : row.onEnable}
+        />
+      </div>
+      <p className="account-settings__notifications-help">
+        {t(blocked ? 'account.notificationsHelpBlocked' : 'account.notificationsHelp')}
+      </p>
+    </section>
   )
 }
 
@@ -225,6 +332,9 @@ export function AccountSettings({
   onThemeChange,
   language,
   notifications,
+  agents,
+  agentPolicy = 'admins',
+  onCreateAgent,
   narrow = false,
   onClose,
 }: {
@@ -259,12 +369,24 @@ export function AccountSettings({
   language: LanguageState
   // ADR-117, addendum of 26/Nov/2026 (F1): the "Notificações" section. Absent, or hidden, it is not drawn.
   notifications?: DeviceNotificationsRow
+  // ADR-120 (Proposto): "Seus agentes". Without agents the row invites to create, or is not drawn when creating is
+  // off (§18.3 items 6 and 8; S10).
+  agents?: OwnAgentsRow
+  // "+ Criar agente" (§18.3 item 5; PLANO-ADMIN §8.17 S1, S3): the organization's policy, as the sync delivers it, and
+  // the verb, with no operator field: who creates operates. The admin always may create (S1); anyone else when the
+  // policy is `members`.
+  agentPolicy?: AgentPolicy
+  onCreateAgent?: (name: string, color: AgentColor) => Promise<NewAgent>
   // Below the width breakpoint: full screens of the stack and bottom sheets (account-access.md §13.2).
   narrow?: boolean
   onClose: () => void
 }) {
   const [view, setView] = useState<View>('main')
   const coarse = useCoarsePointer()
+  // The narrow window with a coarse pointer: where creating, the credential and the edit point at the computer, and the
+  // `agente` screen exists (PLANO-ADMIN §8.21 Z1 to Z3). With a fine pointer the narrow window opens the wide dialogs
+  // over the stack (fork 3 of §8.18; the export's pattern, §8.8 V8).
+  const touch = narrow && coarse
 
   // Foco-no-swap main→access: o subtítulo da sub-tela recebe o foco ao entrar nela (anúncio de
   // contexto em drill-in; alvo não-destrutivo). A view `confirm` ancora seu foco no Cancelar
@@ -301,6 +423,43 @@ export function AccountSettings({
     if (open) onOpenNotifications?.()
   }, [open, onOpenNotifications])
 
+  // "Seus agentes": read when "Sua conta" opens and on each people.changed while it is open.
+  const watchAgents = agents?.watch
+  useEffect(() => (open && watchAgents ? watchAgents() : undefined), [open, watchAgents])
+  const agentLines = agents?.agents ?? []
+  const canCreateAgent = orgAdmin || agentPolicy === 'members'
+  const [generating, setGenerating] = useState<UserId | undefined>(undefined)
+  const [generateFailed, setGenerateFailed] = useState<UserId | undefined>(undefined)
+  const [credential, setCredential] = useState<{ agent: User; token: string } | undefined>(undefined)
+  // The agent open in the operator's edit (X4).
+  const [editing, setEditing] = useState<User | undefined>(undefined)
+  // The edit is busy (its reissue among the rest, X8): the narrow stack's back holds too (a window that narrowed with it
+  // open keeps it a dialog, H2).
+  const [editBusy, setEditBusy] = useState(false)
+  // The agent open on the `agente` screen, the sheet over it, and its verb running (Z3, Z4).
+  const [agentOpen, setAgentOpen] = useState<User | undefined>(undefined)
+  const [agentSheet, setAgentSheet] = useState<OwnAgentSheet | undefined>(undefined)
+  const [agentBusy, setAgentBusy] = useState(false)
+  const onAgentScreen = view === 'agent' || view === 'agentSheet'
+  // While "Gerar credencial" runs, nothing closes "Sua conta" or leaves "Seus agentes" (T1, PLANO-ADMIN §8.14
+  // round 2): the reissue revokes the old credential, so the token that arrives is the only one, and it is always
+  // shown. The request has the org client's deadline; when it settles the paths work again.
+  const holding = generating !== undefined || (view === 'edit' && editBusy) || (onAgentScreen && agentBusy)
+  const generate = async (user: User) => {
+    if (!agents || generating) return
+    setGenerating(user.id)
+    setGenerateFailed(undefined)
+    try {
+      const { token } = await agents.onReissue(user.id)
+      setCredential({ agent: user, token })
+      setView('credential')
+    } catch {
+      setGenerateFailed(user.id)
+    } finally {
+      setGenerating(undefined)
+    }
+  }
+
   // A linha atual vem primeiro (manifesto §7.2); as demais mantêm a ordem da ACL (sort estável).
   const orderedAccesses = useMemo(
     () => [...accesses].sort((a, b) => Number(b.current) - Number(a.current)),
@@ -311,19 +470,29 @@ export function AccountSettings({
   // close — só retorna null — então o estado de view persiste sem isto).
   const handleClose = () => {
     setView('main')
+    setCredential(undefined)
+    setEditing(undefined)
+    setAgentOpen(undefined)
+    setAgentSheet(undefined)
+    setGenerateFailed(undefined)
     language.onDismissFailure()
     notifications?.onDismissFailure()
     onClose()
   }
 
-  // H1: three levels at most. The entries are declared bottom first, so they push in that order when all
-  // open in one commit (a window that narrows with a view open).
+  // H1: four levels at most ("Sua conta" → "Seus agentes" → "Agente" → its sheet; each screen and each sheet is one
+  // entry, PLANO-ADMIN §8.21 Z7). The entries are declared bottom first, so they push in that order when all open in
+  // one commit (a window that narrows with a view open).
   const under = view === 'main' ? undefined : UNDER[view]
+  const depth = depthOf(view)
   const stacked = narrow && open
-  useStackDialog('account', stacked, handleClose)
-  useStackDialog('account-view', stacked && under !== undefined, () => setView('main'))
-  useStackDialog('account-step', stacked && under !== undefined && under !== 'main', () => setView(under ?? 'main'))
-  const back = useStackBack(() => (under ? setView(under) : handleClose()))
+  const holds = () => holding
+  useStackDialog('account', stacked, handleClose, holds)
+  useStackDialog('account-view', stacked && depth >= 1, () => setView('main'), holds)
+  useStackDialog('account-step', stacked && depth >= 2, () => setView(ancestorOf(view, 1)), holds)
+  useStackDialog('account-sheet', stacked && depth >= 3, () => setView(ancestorOf(view, 2)), holds)
+  const stackBack = useStackBack(() => (under ? setView(under) : handleClose()))
+  const back = holding ? () => {} : stackBack
   // The install sheet has no wide form, and none outside the iPhone's Safari (I1).
   const installable = useCanInstall()
   const showInstall = narrow && installable
@@ -331,6 +500,16 @@ export function AccountSettings({
     if (view === 'install' && !showInstall) setView('main')
   }, [view, showInstall])
   const installRef = useRef<HTMLButtonElement>(null)
+
+  // Z5 (§8.21): the `agente` screen open on a window that widens, or whose pointer turns fine, becomes the edit of the
+  // same agent; a sheet open over it closes. With its verb running nothing changes until it settles.
+  useEffect(() => {
+    if (touch || agentBusy || !agentOpen || !onAgentScreen) return
+    setEditing(agentOpen)
+    setAgentOpen(undefined)
+    setAgentSheet(undefined)
+    setView('edit')
+  }, [touch, agentBusy, agentOpen, onAgentScreen])
 
   if (!open) return null
 
@@ -342,7 +521,7 @@ export function AccountSettings({
         <AccountScreen
           title={t('account.title')}
           onBack={back}
-          covered={view === 'access' || view === 'confirm' || view === 'profile'}
+          covered={view === 'access' || view === 'confirm' || view === 'profile' || view === 'agents' || onAgentScreen}
           behind={DIALOG_ONLY.includes(view)}
         >
           {mainBody()}
@@ -378,6 +557,163 @@ export function AccountSettings({
   // ── view 'phone' ── "Abrir no celular" (account-access.md §13.1): a dialog of its own, like the export.
   if (view === 'phone') {
     return shown(<OpenOnPhoneDialog onClose={() => setView('main')} />)
+  }
+
+  // ── view 'credential' ── the new credential of an agent that had none (§18.4 item 3, L3), in place of the list;
+  // "Concluir" goes back to the list, read again.
+  if (view === 'credential' && credential) {
+    const done = () => {
+      setCredential(undefined)
+      setView('agents')
+      agents?.reload()
+    }
+    return shown(
+      <AgentDialog
+        mode={{ kind: 'generated', agent: credential.agent, token: credential.token }}
+        onCreate={notOffered}
+        onUpdate={notOffered}
+        onReissue={notOffered}
+        onRemove={notOffered}
+        onClose={done}
+      />,
+    )
+  }
+
+  // ── view 'create' ── "+ Criar agente" (§18.3 item 5; S3): the create step of today, with no operator field. The
+  // credential shows as today (`criado`); closing goes back to the list, read again. A refusal by the policy keeps the
+  // dialog open with its error (S4).
+  if (view === 'create' && onCreateAgent) {
+    const done = () => {
+      setView('agents')
+      agents?.reload()
+    }
+    return shown(
+      <AgentDialog
+        mode={{ kind: 'create' }}
+        operatorName={displayName?.trim() || undefined}
+        onCreate={(name, color) => onCreateAgent(name, color)}
+        onUpdate={notOffered}
+        onReissue={notOffered}
+        onRemove={notOffered}
+        onClose={done}
+      />,
+    )
+  }
+
+  // ── view 'edit' ── the operator's edit (§18.4 items 1 and 2; X4 to X8): a dialog in place of the list. Closing it — after
+  // saving, removing, a new credential, or Cancelar — goes back to the list, read again; so does a session that no longer
+  // operates the agent (X6). An exit re-reads the list under it at once (X5).
+  if (view === 'edit' && editing && agents) {
+    const done = () => {
+      setEditing(undefined)
+      setEditBusy(false)
+      setView('agents')
+      agents.reload()
+    }
+    return shown(
+      <AgentDialog
+        mode={{ kind: 'editOwn', agent: editing }}
+        onCreate={notOffered}
+        onUpdate={agents.onUpdate}
+        onReissue={agents.onReissue}
+        onRemove={agents.onRemove}
+        onLoadConversations={agents.onLoadConversations}
+        onTakeOut={agents.onTakeOut}
+        onAgentsChanged={agents.reload}
+        onNotOperator={done}
+        onBusyChange={setEditBusy}
+        onClose={done}
+      />,
+    )
+  }
+
+  // ── view 'agents' ── "Seus agentes" (§18.3, §18.5), the sub-screen in format B. Under the list: "+ Criar agente"
+  // for who may create (on the narrow window "Criar agente", pointing at the computer), else the line that creating
+  // is off (S1: never for the admin). It follows the sync: the policy changing shows or hides it.
+  if (view === 'agents' || view === 'credential' || view === 'create' || view === 'edit' || onAgentScreen) {
+    // Back to "Seus agentes", read again: after a removal, and for a session that no longer operates the agent (X6).
+    const leaveAgent = () => {
+      setAgentOpen(undefined)
+      setAgentSheet(undefined)
+      setAgentBusy(false)
+      setView('agents')
+      agents?.reload()
+    }
+    const shownAgent = agentOpen && (agentLines.find((l) => l.user.id === agentOpen.id)?.user ?? agentOpen)
+    return shown(
+      <AccountSurface
+        narrow={narrow}
+        name="agents"
+        title={t('account.agents')}
+        covered={onAgentScreen}
+        onBack={holding ? () => {} : narrow ? back : () => setView('main')}
+        onClose={holding ? () => {} : handleClose}
+      >
+        <div className="account-settings account-settings--agents">
+          {agentLines.length > 0 ? (
+            <div role="list" aria-label={t('account.agents')} className="account-list">
+              {agentLines.map((line) => (
+                <OwnAgentRow
+                  key={line.user.id}
+                  line={line}
+                  narrow={narrow}
+                  touch={touch}
+                  busy={generating === line.user.id}
+                  failed={generateFailed === line.user.id}
+                  onGenerate={() => void generate(line.user)}
+                  onEdit={() => {
+                    setEditing(line.user)
+                    setView('edit')
+                  }}
+                  onOpen={() => {
+                    setAgentOpen(line.user)
+                    setAgentSheet(undefined)
+                    setView('agent')
+                  }}
+                />
+              ))}
+            </div>
+          ) : (
+            canCreateAgent && <p className="account-agents__text">{t('account.agentsEmpty')}</p>
+          )}
+          {canCreateAgent ? (
+            touch ? (
+              <p className="account-settings__desktop-only">
+                <span className="account-settings__access-entry-label">{t('agent.create')}</span>
+                <span className="account-settings__access-entry-summary">{t('dataExport.desktopOnly')}</span>
+              </p>
+            ) : (
+              onCreateAgent && (
+                <button type="button" className="account-agents__add" onClick={() => setView('create')}>
+                  {t('account.agentsCreate')}
+                </button>
+              )
+            )
+          ) : (
+            <p className="account-agents__text account-agents__text--off">{t('account.agentsCreationOff')}</p>
+          )}
+        </div>
+      </AccountSurface>,
+      onAgentScreen && shownAgent && agents && (
+        <OwnAgentScreen
+          agent={shownAgent}
+          sheet={view === 'agentSheet' ? agentSheet : undefined}
+          onSheet={(sheet) => {
+            setAgentSheet(sheet)
+            setView('agentSheet')
+          }}
+          onSheetClose={() => setView('agent')}
+          onBack={back}
+          onLoadConversations={agents.onLoadConversations}
+          onTakeOut={agents.onTakeOut}
+          onRemove={agents.onRemove}
+          onAgentsChanged={agents.reload}
+          onRemoved={leaveAgent}
+          onNotOperator={leaveAgent}
+          onBusyChange={setAgentBusy}
+        />
+      ),
+    )
   }
 
   if (showInstall && view === 'install') {
@@ -551,10 +887,38 @@ export function AccountSettings({
         ? t('account.accessesOnlyThis')
         : t('account.accessCount', { n: knownCount }) +
           (unknownCount > 0 ? ` ${GLYPH.dot} ${t('account.unknownCount', { n: unknownCount })}` : '')
+    // §18.3 item 4 and S6: "{n} agentes", with "· {k} precisam de credencial nova" and the mark when some need one.
+    // Without agents (S10): the invitation to create, or no row when creating is off (§18.3 item 8).
+    const needing = agentLines.filter((a) => a.needsCredential).length
+    const agentsSummary =
+      agentLines.length === 0
+        ? t(touch ? 'account.agentsInviteOnComputer' : 'account.agentsInvite')
+        : t('account.agentsCount', { n: agentLines.length }) +
+          (needing > 0 ? ` ${GLYPH.dot} ${t('account.agentsNeedCredential', { n: needing })}` : '')
     const chevron = (
       <span className="account-settings__access-entry-chevron" aria-hidden="true">
         {narrow ? <Chevron /> : GLYPH.chevron}
       </span>
+    )
+    // One row of the "Sua conta" list (§18.1 item 3): title, summary and chevron; it opens what it opened before (B8).
+    const guests = people.filter((p) => p.user.kind === 'guest').length
+    const adminSummary =
+      t('people.summaryPeople', { n: people.length }) + ` ${GLYPH.dot} ${t('people.summaryGuests', { n: guests })}`
+    const entry = (
+      label: string,
+      summary: string,
+      onClick: () => void,
+      opts: { flag?: boolean; ref?: Ref<HTMLButtonElement> } = {},
+    ) => (
+      <div key={label} role="listitem" className="account-list__item">
+        <button ref={opts.ref} type="button" className="account-list__row" onClick={onClick}>
+          <span className="account-settings__access-entry-text">
+            <span className="account-settings__access-entry-label">{label}</span>
+            <span className={opts.flag ? 'account-agents__flag' : 'account-settings__access-entry-summary'}>{summary}</span>
+          </span>
+          {chevron}
+        </button>
+      </div>
     )
     return (
       <div className="account-settings">
@@ -568,131 +932,60 @@ export function AccountSettings({
             {t('account.edit')}
           </Button>
         </header>
-        <hr className="account-settings__divider" />
-        <section className="account-settings__appearance">
-          <div className="account-settings__appearance-text">
-            <h3 className="account-settings__appearance-title">{t('account.appearance')}</h3>
-            <p className="account-settings__appearance-flavor">{t('account.appearanceFlavor')}</p>
+        {/* Direção B (§18.1): identidade → Preferências → a lista "Sua conta" → Sair, with a divider before and after
+            the list and none inside Preferências. */}
+        <section className="account-settings__group">
+          <h3 className="account-settings__section-title">{t('account.preferences')}</h3>
+          <div className="account-settings__appearance">
+            <div className="account-settings__appearance-text">
+              <h4 className="account-settings__appearance-title">{t('account.appearance')}</h4>
+              <p className="account-settings__appearance-flavor">{t('account.appearanceFlavor')}</p>
+            </div>
+            <Segmented
+              ariaLabel={t('account.appearance')}
+              value={theme}
+              options={themeOptions()}
+              onChange={onThemeChange}
+              fill={narrow}
+            />
           </div>
-          <Segmented
-            ariaLabel={t('account.appearance')}
-            value={theme}
-            options={themeOptions()}
-            onChange={onThemeChange}
-            fill={narrow}
-          />
-        </section>
-        <LanguageRow language={language} />
-        {notifications && <NotificationsSection row={notifications} />}
-        <hr className="account-settings__divider" />
-        <section className="account-settings__access-section">
-          <h3 className="account-settings__section-title">{t('account.accessSection')}</h3>
-          {/* Entry-row pra sub-tela — SEMPRE presente (mesmo com 0 acessos), porque o reset
-              sempre-disponível (ADR-019 §3.4) vive lá dentro. */}
-          <button
-            type="button"
-            className="account-settings__access-entry"
-            onClick={() => setView('access')}
-          >
-            <span className="account-settings__access-entry-text">
-              <span className="account-settings__access-entry-label">{t('account.accessTitle')}</span>
-              <span className="account-settings__access-entry-summary">{accessSummary}</span>
-            </span>
-            {chevron}
-          </button>
+          <LanguageRow language={language} />
+          {notifications && <NotificationsRow row={notifications} />}
         </section>
         <hr className="account-settings__divider" />
-        {/* "Seus dados" (account-access.md §12.1 item 1): every person, member or guest; for the admin it sits
-            before "Organização". */}
-        <section className="account-settings__access-section">
-          <h3 className="account-settings__section-title">{t('dataExport.section')}</h3>
-          {narrow && coarse ? (
-            // §13.2 item 2: with a coarse pointer it points at the computer, with no action and no chevron. With a
-            // fine pointer the narrow window opens the wide dialog over the stack (#421 P3 a; PLANO-ADMIN §8.8 V8).
-            <p className="account-settings__desktop-only">
-              <span className="account-settings__access-entry-label">{t('dataExport.entry')}</span>
-              <span className="account-settings__access-entry-summary">{t('dataExport.desktopOnly')}</span>
-            </p>
-          ) : (
-            <button
-              type="button"
-              className="account-settings__access-entry"
-              onClick={() => setView('export')}
-            >
-              <span className="account-settings__access-entry-text">
-                <span className="account-settings__access-entry-label">{t('dataExport.entry')}</span>
-                <span className="account-settings__access-entry-summary">{t('dataExport.entrySummary')}</span>
-              </span>
-              {chevron}
-            </button>
-          )}
-        </section>
-        <hr className="account-settings__divider" />
-        {showInstall && (
-          <>
-            <section className="account-settings__access-section">
-              <h3 className="account-settings__section-title">{t('install.section')}</h3>
-              <button
-                ref={installRef}
-                type="button"
-                className="account-settings__access-entry"
-                onClick={() => setView('install')}
-              >
-                <span className="account-settings__access-entry-text">
-                  <span className="account-settings__access-entry-label">{t('install.row')}</span>
-                  <span className="account-settings__access-entry-summary">{t('install.rowHint')}</span>
-                </span>
-                {chevron}
-              </button>
-            </section>
-            <hr className="account-settings__divider" />
-          </>
-        )}
-        {!narrow && (
-          // "No celular" (§13.1 item 1): every person, before "Organização".
-          <>
-            <section className="account-settings__access-section">
-              <h3 className="account-settings__section-title">{t('account.onPhone')}</h3>
-              <button
-                type="button"
-                className="account-settings__access-entry"
-                onClick={() => setView('phone')}
-              >
-                <span className="account-settings__access-entry-text">
-                  <span className="account-settings__access-entry-label">{t('account.openOnPhone')}</span>
-                  <span className="account-settings__access-entry-summary">{t('account.openOnPhoneHint')}</span>
-                </span>
-                {chevron}
-              </button>
-            </section>
-            <hr className="account-settings__divider" />
-          </>
-        )}
-        {orgAdmin && !narrow && onOpenAdmin && (
-          <>
-            <section className="account-settings__access-section">
-              <h3 className="account-settings__section-title">{t('people.orgSection')}</h3>
-              <button
-                type="button"
-                className="account-settings__access-entry"
-                onClick={() => {
-                  handleClose()
-                  onOpenAdmin()
-                }}
-              >
-                <span className="account-settings__access-entry-text">
-                  <span className="account-settings__access-entry-label">{t('admin.entry')}</span>
-                  <span className="account-settings__access-entry-summary">
-                    {t('people.summaryPeople', { n: people.length })} {GLYPH.dot}{' '}
-                    {t('people.summaryGuests', { n: people.filter((p) => p.user.kind === 'guest').length })}
+        <section className="account-settings__group">
+          <h3 className="account-settings__section-title">{t('account.title')}</h3>
+          <div role="list" className="account-list">
+            {/* Always present, even with no access: the reset that is always available (ADR-019 §3.4) lives there. */}
+            {entry(t('account.accessTitle'), accessSummary, () => setView('access'))}
+            {(agentLines.length > 0 || canCreateAgent) &&
+              entry(t('account.agents'), agentsSummary, () => setView('agents'), { flag: needing > 0 })}
+            {narrow && coarse ? (
+              // §13.2 item 2: with a coarse pointer it points at the computer, with no action and no chevron. With a
+              // fine pointer the narrow window opens the wide dialog over the stack (#421 P3 a; PLANO-ADMIN §8.8 V8).
+              <div role="listitem" className="account-list__item">
+                <p className="account-list__row account-list__row--static">
+                  <span className="account-settings__access-entry-text">
+                    <span className="account-settings__access-entry-label">{t('dataExport.entry')}</span>
+                    <span className="account-settings__access-entry-summary">{t('dataExport.desktopOnly')}</span>
                   </span>
-                </span>
-                {chevron}
-              </button>
-            </section>
-            <hr className="account-settings__divider" />
-          </>
-        )}
+                </p>
+              </div>
+            ) : (
+              entry(t('dataExport.entry'), t('dataExport.entrySummary'), () => setView('export'))
+            )}
+            {showInstall && entry(t('install.row'), t('install.rowHint'), () => setView('install'), { ref: installRef })}
+            {!narrow && entry(t('account.openOnPhone'), t('account.openOnPhoneHint'), () => setView('phone'))}
+            {orgAdmin &&
+              !narrow &&
+              onOpenAdmin &&
+              entry(t('admin.entry'), adminSummary, () => {
+                handleClose()
+                onOpenAdmin()
+              })}
+          </div>
+        </section>
+        <hr className="account-settings__divider" />
         <Button variant="secondary" className="account-settings__signout" onClick={onSignOut}>
           {t('account.signOut')}
         </Button>

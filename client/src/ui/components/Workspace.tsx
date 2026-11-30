@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type {
+  AgentPolicy,
   AccessId,
   AgentCommand,
   AgentPanel,
@@ -20,6 +21,9 @@ import type {
   Person,
   PersonInvite,
   OrgAccess,
+  OrgAgent,
+  AgentTransferCounts,
+  AgentsOnRemoval,
   Presence,
   RosterEntry,
   ChannelAbilities,
@@ -68,6 +72,8 @@ import { useStackBack, useStackDialog } from '../stack'
 import type { Theme } from '../theme'
 import type { LanguageState } from '../useLanguage'
 import type { DeviceNotificationsRow } from '../useDeviceNotifications'
+import type { OwnAgentsRow } from '../useOwnAgents'
+import type { AgentExitLine } from '../useChat'
 import { t, APP_NAME, GLYPH } from '../i18n'
 
 // workspace.md §13 item 2: at rest (`connected`) the sidebar says nothing.
@@ -122,6 +128,7 @@ export function Workspace({
   onRestoreChannel,
   selectedChannelId,
   messages,
+  agentExits,
   panels,
   commands,
   usersById,
@@ -172,10 +179,15 @@ export function Workspace({
   onSetOrgAdmin,
   onInvitePerson,
   onRemovePerson,
+  onGetOrgAgents,
+  onPreviewAgentTransfer,
+  onTransferAgent,
   onCreateAgent,
   onUpdateAgent,
   onReissueAgent,
   onRemoveAgent,
+  agentPolicy,
+  onSetAgentPolicy,
   onLoadProfile,
   onLoadUserProfile,
   onLoadCommonChannels,
@@ -192,6 +204,7 @@ export function Workspace({
   onThemeChange,
   language,
   notifications,
+  ownAgents,
   notificationsPrompt,
   search,
   awaiting,
@@ -212,6 +225,8 @@ export function Workspace({
   onRestoreChannel?: (id: ChannelId) => Promise<void>
   selectedChannelId?: ChannelId
   messages: Message[]
+  // ADR-120 (Proposto) dec. 9: the conversation's agent exits, lines of the timeline that are not messages.
+  agentExits?: AgentExitLine[]
   // ADR-091 (Proposto) dec. 12 (A3-5): the conversation's pinned panels, as the ACL orders them.
   panels?: AgentPanel[]
   // ADR-093 (Proposto), PLANO-AGENTES §0.3.24 item 1: the conversation's `/` commands, as the ACL orders
@@ -270,11 +285,18 @@ export function Workspace({
   onGetOrgAccess?: () => Promise<OrgAccess>
   onSetOrgAdmin?: (user: UserId, admin: boolean) => Promise<void>
   onInvitePerson?: (person: NewPerson) => Promise<PersonInvite>
-  onRemovePerson?: (user: UserId) => Promise<void>
-  onCreateAgent?: (name: string, color: AgentColor) => Promise<NewAgent>
+  onRemovePerson?: (user: UserId, agents?: AgentsOnRemoval) => Promise<void>
+  // ADR-120 (Proposto): the agents' reads and the transfer.
+  onGetOrgAgents?: () => Promise<OrgAgent[]>
+  onPreviewAgentTransfer?: (agent: UserId, to: UserId) => Promise<AgentTransferCounts>
+  onTransferAgent?: (agent: UserId, to: UserId) => Promise<AgentTransferCounts>
+  onCreateAgent?: (name: string, color: AgentColor, operator?: UserId) => Promise<NewAgent>
   onUpdateAgent?: (user: UserId, patch: AgentPatch) => Promise<void>
   onReissueAgent?: (user: UserId) => Promise<{ token: string }>
   onRemoveAgent?: (user: UserId) => Promise<void>
+  // ADR-120 (Proposto) dec. 2: the agent-creation policy and its write, for the Admin's "Agentes".
+  agentPolicy?: AgentPolicy
+  onSetAgentPolicy?: (policy: AgentPolicy) => Promise<void>
   // Editar perfil (ADR-040): opcionais aqui, required no AccountSettings — sob o guard canAccount,
   // montar a conta sem eles é irrepresentável (padrão U1/U2). App as liga; o harness bare as omite.
   onLoadProfile?: () => Promise<MyProfile>
@@ -312,6 +334,8 @@ export function Workspace({
   // ADR-117, addendum of 26/Nov/2026 (F1): the "Notifications" row of "Your account" (app-side, like the language),
   // owned by useDeviceNotifications in App. Optional: the bare harness omits it and the row is not drawn.
   notifications?: DeviceNotificationsRow
+  // ADR-120 (Proposto): "Seus agentes" in "Sua conta".
+  ownAgents?: OwnAgentsRow
   // ADR-073 dec. 6 (app-side, como o tema): o aviso de permissão de notificações na lista de
   // conversas. App o liga só enquanto deve aparecer; o harness o omite.
   notificationsPrompt?: { onEnable: () => void; onDismiss: () => void }
@@ -870,6 +894,7 @@ export function Workspace({
           // One Timeline per conversation: each opens anchored at its latest message (§8.27 B).
           key={selectedChannelId}
           messages={messages}
+          exits={agentExits}
           usersById={usersById}
           onRetry={onRetry}
           onAnswer={onAnswerApproval}
@@ -1035,6 +1060,9 @@ export function Workspace({
           onThemeChange={onThemeChange!}
           language={language!}
           notifications={notifications}
+          agents={ownAgents}
+          agentPolicy={agentPolicy}
+          onCreateAgent={onCreateAgent}
           narrow={narrow}
           onClose={() => setAccountOpen(false)}
         />
@@ -1104,10 +1132,15 @@ export function Workspace({
           onSetOrgAdmin={onSetOrgAdmin!}
           onInvitePerson={onInvitePerson!}
           onRemovePerson={onRemovePerson!}
+          onGetOrgAgents={onGetOrgAgents}
+          onPreviewAgentTransfer={onPreviewAgentTransfer}
+          onTransferAgent={onTransferAgent}
           onCreateAgent={onCreateAgent}
           onUpdateAgent={onUpdateAgent}
           onReissueAgent={onReissueAgent}
           onRemoveAgent={onRemoveAgent}
+          agentPolicy={agentPolicy}
+          onSetAgentPolicy={onSetAgentPolicy}
         />
       )}
       {shell}

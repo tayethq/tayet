@@ -150,6 +150,8 @@ describe('useChat — thread summary + per-root unread', () => {
       getTimeline: async () => ({ items: initial, nextCursor: undefined as PageCursor | undefined }),
       getConnectionState: () => 'connecting' as const,
       getChannelAbilities: () => ({ rename: false, editTopic: false, addPeople: false, removePeople: false, setRoles: false, archive: false }),
+      // ADR-120 dec. 2 (PLANO-ADMIN §8.17 S2): useChat reads the policy for every session.
+      getAgentPolicy: () => 'admins' as const,
       subscribe: () => () => {},
       subscribeChannel: (_id: ChannelId, h: (e: DomainEvent) => void) => {
         channelHandler = h
@@ -215,6 +217,8 @@ describe('useChat — thread summary + per-root unread', () => {
       getTimeline,
       getConnectionState: () => 'connecting' as const,
       getChannelAbilities: () => ({ rename: false, editTopic: false, addPeople: false, removePeople: false, setRoles: false, archive: false }),
+      // ADR-120 dec. 2 (PLANO-ADMIN §8.17 S2): useChat reads the policy for every session.
+      getAgentPolicy: () => 'admins' as const,
       subscribe: () => () => {},
       subscribeChannel: () => () => {},
       markRead: async () => {},

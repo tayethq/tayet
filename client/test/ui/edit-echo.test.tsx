@@ -77,6 +77,7 @@ function fakeAcl(initial: Message): Acl {
     submitForm: async () => ({ ok: true }),
     closeForm: () => {},
     listPanels: async () => [],
+    listAgentExits: async () => [],
     listCommands: async () => [],
     editMessage: async (messageId, body) => {
       if (body.kind !== 'text') return
@@ -126,6 +127,14 @@ createChannel: async () => { throw new Error('membership verb not used in this t
     reissueAgent: () => Promise.reject(new Error('not wired')),
     removeAgent: async () => {},
     getOrgAccess: () => Promise.reject(new Error('unused')),
+    getOrgAgents: () => Promise.reject(new Error('unused')),
+    getOwnAgents: () => Promise.reject(new Error('unused')),
+    getAgentConversations: () => Promise.reject(new Error('unused')),
+    removeAgentFromConversation: () => Promise.reject(new Error('unused')),
+    getAgentPolicy: () => 'members',
+    setAgentPolicy: () => Promise.reject(new Error('unused')),
+    previewAgentTransfer: () => Promise.reject(new Error('unused')),
+    transferAgent: () => Promise.reject(new Error('unused')),
     setOrgAdmin: async () => {},
     enableDeviceNotifications: noop,
     disableDeviceNotifications: noop,

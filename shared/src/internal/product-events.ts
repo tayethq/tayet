@@ -45,6 +45,18 @@ export const COMMAND_MARKER = 'io.tayet.command'
 // a channel. The type never crosses the barrel (the Channel carries only `kind`).
 export const CONVERSATION_EVENT = 'io.tayet.conversation'
 
+// ADR-120 (Proposto) dec. 2: the organization's agent-creation policy — a state event in the organization
+// channel, empty state key, content `{ agents: 'members' | 'admins' }`, written only by `system`. The `org`
+// service keeps its own constant (org/src/policy.ts). `agentPolicyOf` is the same reading rule as the
+// service's: no event (`undefined`), `members`; content with any key besides `agents`, empty, or with an
+// unknown value, `admins` (fail closed).
+export const AGENT_POLICY_EVENT = 'io.tayet.policy'
+
+export function agentPolicyOf(content: Record<string, unknown> | undefined): 'members' | 'admins' {
+  if (content === undefined) return 'members'
+  return Object.keys(content).join(',') === 'agents' && content.agents === 'members' ? 'members' : 'admins'
+}
+
 // ADR-075 addendum: carried (`true`) by the redaction of one's own edit, never by that of the message itself.
 export const EDIT_REDACTION_FIELD = 'io.tayet.edit_redaction'
 

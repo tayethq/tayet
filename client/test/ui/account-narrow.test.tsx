@@ -158,8 +158,13 @@ function mount(opts: Opts = {}) {
     },
     screen: (title: string) => c.querySelector<HTMLElement>(`.account-screen[aria-label="${title}"]`),
     entry: (label: string) =>
-      [...c.querySelectorAll<HTMLButtonElement>('button.account-settings__access-entry')].find((b) => b.textContent!.startsWith(label)),
+      [...c.querySelectorAll<HTMLButtonElement>('button.account-list__row')].find((b) => b.textContent!.startsWith(label)),
     titles: () => [...c.querySelectorAll('.account-settings__section-title')].map((el) => el.textContent),
+    // The labels of the "Sua conta" list (account-access.md §18.1 item 3), buttons or not.
+    rows: () =>
+      [...c.querySelectorAll('.account-settings__group [role="list"] > [role="listitem"] .account-settings__access-entry-label')].map(
+        (el) => el.textContent,
+      ),
     press: (el: HTMLElement) => {
       el.focus()
       fireEvent.click(el)
@@ -377,7 +382,7 @@ describe('R6: the refusal closes the Admin and takes the row away, without a rel
     expect(v.container.querySelector('.workspace')!.hasAttribute('hidden')).toBe(false)
     expect(document.activeElement).toBe(v.footer())
     v.open()
-    expect(v.titles()).not.toContain(copy.people.orgSection)
+    expect(v.rows()).not.toContain(copy.admin.entry)
     expect(v.entry(copy.admin.entry)).toBeUndefined()
   })
 })
@@ -408,24 +413,23 @@ describe('C7: the Admin closes below the breakpoint', () => {
 describe('the narrow account', () => {
   beforeEach(() => void fakeDevice())
 
-  it('the order: identity, appearance, language, access, data, sign out; no phone, no organization', async () => {
+  it('the order (§18.1): identity, Preferências, the "Sua conta" list, sign out; no phone, no organization', async () => {
     const v = mount({ admin: true })
     v.open()
     await waitFor(() => expect(v.getByText('Financeiro')).toBeTruthy())
-    expect(v.titles()).toEqual([copy.account.accessSection, copy.dataExport.section])
+    expect(v.titles()).toEqual([copy.account.preferences, copy.account.title])
     const blocks = [...v.container.querySelector('.account-settings')!.children].map((el) => (el.tagName === 'HR' ? '—' : el.className.split(' ')[0]))
-    expect(blocks).toEqual([
-      'account-settings__identity',
-      '—',
+    expect(blocks).toEqual(['account-settings__identity', 'account-settings__group', '—', 'account-settings__group', '—', 'ui-button'])
+    const preferences = v.container.querySelector('.account-settings__group')!
+    expect([...preferences.children].map((el) => el.className.split(' ')[0])).toEqual([
+      'account-settings__section-title',
       'account-settings__appearance',
       'account-settings__language',
-      '—',
-      'account-settings__access-section',
-      '—',
-      'account-settings__access-section',
-      '—',
-      'ui-button',
     ])
+    // The admin may create (S1): "Seus agentes" invites (S10); with a fine pointer as the wide window does, for the
+    // narrow window then creates in the wide dialog (PLANO-ADMIN §8.21 Z2). The coarse pointer: next test.
+    expect(v.rows()).toEqual([copy.account.accessTitle, copy.account.agents, copy.dataExport.entry])
+    expect(v.entry(copy.account.agents)!.textContent).toContain(copy.account.agentsInvite)
     expect(v.container.querySelector('.account-settings__appearance .ui-segmented--fill')).not.toBeNull()
     expect(v.entry(copy.account.openOnPhone)).toBeUndefined()
     expect(v.entry(copy.people.title)).toBeUndefined()
@@ -433,9 +437,12 @@ describe('the narrow account', () => {
 
   it('export, with a coarse pointer, is a line with no action and no chevron', () => {
     fakeDevice({ coarse: true })
-    const v = mount()
+    const v = mount({ admin: true })
     v.open()
-    const line = v.container.querySelector<HTMLElement>('.account-settings__desktop-only')!
+    // Z2 (§8.21): with a coarse pointer the invitation points at the computer (S10).
+    expect(v.entry(copy.account.agents)!.textContent).toContain(copy.account.agentsInviteOnComputer)
+    // A row of the "Sua conta" list (§18.1 item 3) that is not a button.
+    const line = v.container.querySelector<HTMLElement>('[role="listitem"] > .account-list__row--static')!
     expect(line.textContent).toBe(`${copy.dataExport.entry}${copy.dataExport.desktopOnly}`)
     expect(line.closest('button')).toBeNull()
     expect(line.querySelector('button, svg, .account-settings__access-entry-chevron')).toBeNull()
@@ -447,7 +454,7 @@ describe('the narrow account', () => {
   it('export, with a fine pointer, is the entry of the wide dialog; it opens over the stack and closes back', () => {
     const v = mount()
     v.open()
-    expect(v.container.querySelector('.account-settings__desktop-only')).toBeNull()
+    expect(v.container.querySelector('.account-list__row--static')).toBeNull()
     const entry = v.entry(copy.dataExport.entry)!
     expect(entry.textContent).toContain(copy.dataExport.entrySummary)
     v.press(entry)
@@ -601,7 +608,7 @@ describe('the install row and sheet (I1, I2)', () => {
     localStorage.setItem('tayet.install-dismissed', '1')
     const v = mount()
     v.open()
-    expect(v.titles()).toEqual([copy.account.accessSection, copy.dataExport.section, copy.install.section])
+    expect(v.rows()).toEqual([copy.account.accessTitle, copy.dataExport.entry, copy.install.row])
     expect(v.queryByRole('dialog')).toBeNull()
     v.press(v.entry(copy.install.row)!)
     const sheet = within(v.getByRole('dialog', { name: copy.install.sheetLabel }))

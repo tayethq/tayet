@@ -5,6 +5,7 @@ import {
   brandChannelId,
   editAppliesTo,
   isAgentSender,
+  userIdToRaw,
   type ApprovalCardFacts,
 } from '@tayet/shared/internal'
 import type { AwaitingApproval, Unsubscribe } from '../types'
@@ -404,6 +405,10 @@ export class AwaitingApprovals {
     try {
       const message = this.ports.translate(room, card.event, () => state)
       if (message?.body.kind !== 'approval') return undefined
+      // ADR-121 dec. 10: a card that names who may answer it waits only for the people it names — the
+      // comparison of the answer verb's refusal (matrix-client.ts answerApproval).
+      const { answerers } = message.body
+      if (answerers !== undefined && !answerers.some((a) => userIdToRaw(a) === client.getUserId())) return undefined
       return { message, channel: brandChannelId(card.roomId) }
     } catch {
       return undefined

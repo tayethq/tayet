@@ -4,7 +4,7 @@ import { buildFormDefinitionContent, buildFormSubmissionContent } from '@tayet/s
 import type { FormField } from '@tayet/shared'
 import { createFormCore, FormError, type FormSubmitted } from '../../src/core/forms'
 import { FORM_SUBMISSION_MAX_AGE_MS } from '../../src/core/form-limits'
-import type { CardReader, CardReading } from '../../src/core/approvals'
+import { createCardReader, type CardReader, type CardReading } from '../../src/core/approvals'
 import { ReadError, type Resolver } from '../../src/core/read'
 import type { SendResult } from '../../src/core/queue'
 import type { WriteJob } from '../../src/core/send'
@@ -77,7 +77,7 @@ const submission = (id: string, anchor: string, form: string, values: Record<str
 const ANSWERED: CardReading = { state: { kind: 'answered', by: ALICE as never, at: 5 as never, option: 'edit' }, closedAt: undefined, ignored: [], answerIds: ['$ans'], decidedId: '$ans' }
 const OPEN: CardReading = { state: { kind: 'open' }, closedAt: undefined, ignored: [], answerIds: [] }
 
-function world(opts: { events?: FakeEvent[]; reading?: CardReading; commandFor?: boolean } = {}) {
+function world(opts: { events?: FakeEvent[]; reading?: CardReading; commandFor?: boolean; reader?: CardReader } = {}) {
   const local = new Map((opts.events ?? []).map((e) => [e.raw.id, e]))
   const room = {
     roomId: ROOM,
@@ -108,7 +108,7 @@ function world(opts: { events?: FakeEvent[]; reading?: CardReading; commandFor?:
   const reads: Array<{ cardId: string; fresh?: boolean }> = []
   const fetched: string[] = []
   let n = 0
-  const reader: CardReader = {
+  const reader: CardReader = opts.reader ?? {
     read: (_room, cardId, _options, o = {}) => {
       reads.push({ cardId, ...(o.fresh !== undefined && { fresh: o.fresh }) })
       return Promise.resolve(opts.reading ?? ANSWERED)
@@ -421,5 +421,42 @@ describe('open from a click on a card with `needed`', () => {
     const w = world({ events: [multiCard(11)] })
     expect(await code(w.core.facade.open({ conversation: CONV, origin: { kind: 'card', card: 'ts-$card', person: 'UALICE00000' }, form: FORM }))).toBe('not_approval')
     expect(w.reads).toEqual([])
+  })
+})
+
+// A card that names who may answer it: the click of someone not on the card's original list does not
+// open the form, even when that person answered first; the named person's does. A real reader.
+describe('open from a click on a card that names who may answer', () => {
+  const namedCard = () => new FakeEvent({ id: '$card', sender: ME, content: { msgtype: 'io.tayet.approval', body: 'Publicar?', 'io.tayet.approval': { options: OPTIONS, answerers: [ALICE] } } })
+  const answerOf = (id: string, sender: string, ts: number) =>
+    new FakeEvent({ id, sender, ts, content: { msgtype: 'io.tayet.approval.response', 'io.tayet.approval.response': { option: 'edit' }, 'm.relates_to': { rel_type: 'io.tayet.response', event_id: '$card' } } })
+  const realReader = (answers: FakeEvent[], seen: unknown[]): CardReader => {
+    const inner = createCardReader(
+      {
+        fetchRelations: (_r: string, _c: string, relType: string) => Promise.resolve({ chunk: relType === 'm.replace' ? [] : answers }),
+        getEventMapper: () => (raw: unknown) => raw,
+        decryptEventIfNeeded: () => Promise.resolve(),
+      } as never,
+      () => ({ custodian: '@cofre:test.local', systemAccount: '@system:test.local' }),
+      () => ME,
+    )
+    return {
+      read: (r, c, o, opts) => {
+        seen.push(opts?.answerers)
+        return inner.read(r, c, o, opts)
+      },
+    }
+  }
+
+  it('the person outside the list answered first: their click is origin_mismatch and nothing is written; the named person’s click opens it', async () => {
+    const seen: unknown[] = []
+    const answers = [answerOf('$bob-ans', BOB, 5), answerOf('$alice-ans', ALICE, 6)]
+    const w = world({ events: [namedCard()], reader: realReader(answers, seen) })
+    expect(await code(w.core.facade.open({ conversation: CONV, origin: { kind: 'card', card: 'ts-$card', person: 'UBOB0000000' }, form: FORM }))).toBe('origin_mismatch')
+    expect(w.jobs).toEqual([])
+    expect(await w.core.facade.open({ conversation: CONV, origin: { kind: 'card', card: 'ts-$card', person: 'UALICE00000' }, form: FORM })).toEqual({ id: 'ts-$sent1' })
+    expect(w.jobs[0]).toEqual({ kind: 'content', channel: ROOM, content: buildFormDefinitionContent('$card', '$alice-ans', FORM.title, FORM.submitLabel, FIELDS) })
+    // The reader is handed the account ids of the card, never tokens.
+    expect(seen).toEqual([[ALICE], [ALICE]])
   })
 })

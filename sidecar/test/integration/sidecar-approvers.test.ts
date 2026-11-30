@@ -3,7 +3,7 @@ import { execSync } from 'node:child_process'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { ESCROW_URL, HS_URL, mintOidcSession, stackUp, startWellKnown, until, whoamiStatus } from '../support/stack'
+import { ESCROW_URL, HS_URL, joinOrgChannel, mintOidcSession, stackUp, startWellKnown, until, whoamiStatus } from '../support/stack'
 import { evt, startSidecar, type SidecarProcess } from '../support/sidecar-process'
 import { startHuman, type Human } from '../support/human'
 import { conversationToken, personToken } from '../../src/api/ids'
@@ -129,6 +129,7 @@ describe.skipIf(!STACK)('sidecar Aprovadores 2 ↔ stack: a card that asks for 3
 
   beforeAll(async () => {
     alice = (await mintOidcSession('alice', 'alicepass123')).accessToken
+    await joinOrgChannel(alice)
     const bob = (await mintOidcSession('bob', 'bobpass123')).accessToken
     const third = await freshPerson('apv')
     const res = await escrow('POST', '', { name: `Sidecar Approvers ${rand()}` })

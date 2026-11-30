@@ -34,6 +34,8 @@ function fakeAcl(state: () => ConnectionState) {
     searchMessages: async () => [],
     getMessage: async () => undefined,
     getTimeline: async () => ({ items: [] }),
+    // ADR-120 dec. 2 (PLANO-ADMIN §8.17 S2): useChat reads the policy for every session.
+    getAgentPolicy: () => 'admins' as const,
     subscribe: (fn: (e: DomainEvent) => void) => {
       globals.add(fn)
       return () => globals.delete(fn)

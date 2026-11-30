@@ -8,8 +8,8 @@ import { noExport } from '../support/data-export-fake'
 import { idleLanguage } from '../support/language-fake'
 
 // "Seus dados" in "Sua conta" (manifesto account-access.md §12.1 item 1; ADR-096 dec. 9): every person
-// sees the section, member or guest; for the admin it sits before "Organização". The entry opens the
-// export dialog, whose ✕ goes back to "Sua conta" (PLANO-EXPORT-DADOS §0.3.6 item 1).
+// sees it, member or guest. Since the direção B (§18.1) it is a row of the "Sua conta" list, after "Acessos à sua conta"
+// and before "Abrir no celular" and, for the admin, "Administrar organização" (S7, B8). The entry opens the export dialog, whose ✕ goes back to "Sua conta" (PLANO-EXPORT-DADOS §0.3.6 item 1).
 
 const copy = ptBR.dataExport
 
@@ -35,19 +35,28 @@ describe('"Seus dados" in "Sua conta" (account-access.md §12.1 item 1)', () => 
       />,
     )
   }
-  const sections = (root: HTMLElement) =>
-    [...root.querySelectorAll('.account-settings__section-title')].map((h) => h.textContent)
+  const rows = (root: HTMLElement) =>
+    [...root.querySelectorAll('.account-settings__group [role="list"] > [role="listitem"] .account-settings__access-entry-label')].map(
+      (h) => h.textContent,
+    )
 
-  it('a member or a guest (no admin) sees it after "Acesso"', () => {
+  it('a member or a guest (no admin) sees it after "Acessos à sua conta"', () => {
     const view = account()
-    expect(sections(view.container)).toEqual([ptBR.account.accessSection, copy.section, ptBR.account.onPhone])
+    expect(rows(view.container)).toEqual([ptBR.account.accessTitle, copy.entry, ptBR.account.openOnPhone])
     const entry = view.getByRole('button', { name: (n) => n.startsWith(copy.entry) && n.endsWith(copy.entrySummary) })
     expect(entry).toBeTruthy()
   })
 
-  it('the admin sees it before "Organização"', () => {
+  it('the admin sees it before "Administrar organização"', () => {
     const view = account({ orgAdmin: true, people: [], onOpenAdmin: () => {} })
-    expect(sections(view.container)).toEqual([ptBR.account.accessSection, copy.section, ptBR.account.onPhone, ptBR.people.orgSection])
+    // The admin may always create (PLANO-ADMIN §8.17 S1): "Seus agentes" invites, after "Acessos à sua conta".
+    expect(rows(view.container)).toEqual([
+      ptBR.account.accessTitle,
+      ptBR.account.agents,
+      copy.entry,
+      ptBR.account.openOnPhone,
+      ptBR.admin.entry,
+    ])
   })
 
   it('the entry opens the dialog; ✕ goes back to "Sua conta"', () => {

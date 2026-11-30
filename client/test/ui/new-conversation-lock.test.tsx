@@ -236,6 +236,8 @@ function chatAcl(verbs: { create: Promise<ChannelId>; dm: Promise<ChannelId>; gr
     getPresence: () => 'offline' as const,
     getConnectionState: () => 'connected' as const,
     getChannelAbilities: () => ({ rename: false, editTopic: false, addPeople: false, removePeople: false, setRoles: false, archive: false }),
+    // ADR-120 dec. 2 (PLANO-ADMIN §8.17 S2): useChat reads the policy for every session.
+    getAgentPolicy: () => 'admins' as const,
     subscribe: (handler: (e: DomainEvent) => void) => {
       stream.emit = handler
       return () => {}

@@ -4,6 +4,7 @@ import { createAcl } from '../../src/acl'
 import type { Acl, AclTelemetry, AgentPanel, ChannelId, DomainEvent, MessageId } from '../../src/acl'
 import { MatrixGateway } from '../../src/acl/internal/matrix-client'
 import { createRoom, getEvent, HOMESERVER, invite, join, sendText, synapseReachable, whoami } from '../support/synapse'
+import { joinOrgChannel } from '../support/org-membership'
 import { mintOidcSession } from '../support/mint-oidc'
 import { ESCROW_URL } from '../support/stack-env'
 import { freshUsers, type FreshUser } from '../support/fresh-users'
@@ -88,6 +89,7 @@ describe.skipIf(!SYNAPSE)('pinned panel — the client reads it (ADR-091 dec. 12
 
   beforeAll(async () => {
     alice = (await mintOidcSession('alice', 'alicepass123')).accessToken
+    await joinOrgChannel(alice)
     ;[person, second] = await freshUsers(['pnlp', 'pnls'])
     const res = await escrow('POST', '', { name: `Painel ${rand()}` })
     if (res.status !== 201) throw new Error(`escrow POST /v1/agents -> ${res.status}`)

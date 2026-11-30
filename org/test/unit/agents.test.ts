@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { AddressInfo } from 'node:net'
@@ -10,6 +10,7 @@ import { masAdmin } from '../../src/mas-admin.ts'
 import { createPeople, systemWriter } from '../../src/people.ts'
 import { createAdmins } from '../../src/admins.ts'
 import { createAgents, keyedMutex, normalizeName, randomDeviceId } from '../../src/agents.ts'
+import { exitWorker } from '../../src/exits.ts'
 import { homeserver } from '../../src/synapse.ts'
 import { fakeFetch, fakeIntrospector, ME, PROVIDER, ROOM, SERVER, seed, type Fake } from '../support/fake-org.ts'
 
@@ -30,6 +31,9 @@ let clock: number
 let service: ReturnType<typeof createAgents>
 // Gancho antes do mint de sessão de agente: simula outro caminho cunhando entre o kill e o mint.
 let beforeMint: (() => void) | undefined
+// Esperas pedidas pelo trabalho de saídas (429, backoff).
+let sleeps: number[]
+let onSleep: ((ms: number) => void) | undefined
 
 async function start(): Promise<void> {
   const inner = fakeFetch(fake)
@@ -45,6 +49,25 @@ async function start(): Promise<void> {
   const asSystem = systemWriter({ masAdmin: admin, synapse, serverName: SERVER })
   let n = 0
   let d = 0
+  // Não espera de verdade, mas cede o laço de eventos: um trabalho que repete não esfomeia o servidor.
+  const sleep = (ms: number): Promise<void> => {
+    sleeps.push(ms)
+    onSleep?.(ms)
+    return new Promise((r) => setImmediate(r))
+  }
+  const exits = exitWorker({ dir: join(dir, 'exits'), masAdmin: admin, synapse, sleep })
+  service = createAgents({
+    masAdmin: admin,
+    synapse,
+    audit,
+    exits,
+    randomId: () => `agentlocala${BASE32[(n += 1)]}`,
+    randomDevice: () => `DEVICE${String((d += 1)).padStart(4, '0')}`,
+    serverName: SERVER,
+    asSystem,
+    now: () => clock,
+    sleep,
+  })
   server = createOrgServer({
     introspector: fakeIntrospector(fake),
     audit,
@@ -58,17 +81,9 @@ async function start(): Promise<void> {
       providerId: PROVIDER,
       custodyUsername: 'cofre',
       asSystem,
+      agents: service.cascade,
     }),
-    agents: (service = createAgents({
-      masAdmin: admin,
-      synapse,
-      audit,
-      randomId: () => `agentlocala${BASE32[(n += 1)]}`,
-      randomDevice: () => `DEVICE${String((d += 1)).padStart(4, '0')}`,
-      serverName: SERVER,
-      asSystem,
-      now: () => clock,
-    })),
+    agents: service,
   })
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
@@ -104,17 +119,31 @@ const audit = async (): Promise<Array<Record<string, unknown>>> =>
     .filter(Boolean)
     .map((l) => JSON.parse(l) as Record<string, unknown>)
 
+// K6: o que dependia da desativação síncrona espera com teto de 15 s.
+async function until(cond: () => boolean | Promise<boolean>, capMs = 15_000): Promise<void> {
+  const started = Date.now()
+  while (!(await cond())) {
+    if (Date.now() - started > capMs) throw new Error('until: cap reached')
+    await new Promise((r) => setTimeout(r, 5))
+  }
+}
+
 const agentSessions = (): Fake['sessions'] => fake.sessions.filter((s) => s.body.actor_user_id === `U-${AGENT}`)
 
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), 'org-agents-'))
   fake = seed()
   calls = []
+  sleeps = []
+  onSleep = undefined
   clock = 1_000_000
   beforeMint = undefined
-  // alice é admin e `member` vivo em #all; bob é member sem o flag.
+  // alice é admin e `member` vivo em #all; bob é member sem o flag. Os dois entraram em #all: quem vai
+  // operar agente precisa estar em `join` (ADR-120 dec. 1).
   fake.state.set(ALICE_KEY, { kind: 'member', name: 'Alice', email: 'alice@tayet.local' })
   fake.state.set(`${ME}|bob:${SERVER}`, { kind: 'member', name: 'Bob' })
+  fake.state.set(`m.room.member|@alice:${SERVER}`, { membership: 'join' })
+  fake.state.set(`m.room.member|@bob:${SERVER}`, { membership: 'join' })
 })
 
 afterEach(async () => {
@@ -188,31 +217,32 @@ describe('POST /v1/agents', () => {
     expect((await create('tok-alice', { name: 'bia' })).status).toBe(409)
   })
 
-  it('não-admin → 403 sem efeito', async () => {
+  it('membro sem o flag, sem política gravada → 201 com a credencial, operado por ele (ADR-120 dec. 1)', async () => {
     await start()
     const res = await create('tok-bob')
-    expect(res.status).toBe(403)
-    expect(fake.users).toHaveLength(4)
-    expect(fake.sessions).toEqual([])
-    expect((await audit()).at(-1)).toMatchObject({ actor: 'bob', verb: 'agents.create', outcome: 'forbidden' })
+    expect(res.status).toBe(201)
+    expect(await res.json()).toMatchObject({ userId: AGENT_MXID, deviceId: 'DEVICE0001' })
+    expect(fake.state.get(AGENT_KEY)).toMatchObject({ kind: 'agent', operator: 'bob' })
+    expect((await audit()).at(-1)).toMatchObject({ actor: 'bob', verb: 'agents.create', outcome: 'created' })
   })
 
   it.each([
     ['guest', { kind: 'guest', name: 'Alice' }],
     ['lápide', { removed: true, kind: 'member' }],
-  ])('admin cujo evento em #all é %s → 403 (operador precisa ser member)', async (_, content) => {
+  ])('admin cujo evento em #all é %s → 409 not_member (operador precisa ser member)', async (_, content) => {
     await start()
     fake.state.set(ALICE_KEY, content)
     const res = await create('tok-alice')
-    expect(res.status).toBe(403)
+    expect(res.status).toBe(409)
+    expect(await res.json()).toEqual({ reason: 'not_member', userId: `@alice:${SERVER}` })
     expect(fake.users).toHaveLength(4)
-    expect((await audit()).at(-1)).toMatchObject({ verb: 'agents.create', outcome: 'forbidden', reason: 'operator_not_member' })
+    expect((await audit()).at(-1)).toMatchObject({ verb: 'agents.create', outcome: 'conflict', reason: 'not_member' })
   })
 
-  it('admin sem evento em #all → 403', async () => {
+  it('admin sem evento em #all → 409 not_member', async () => {
     await start()
     fake.state.delete(ALICE_KEY)
-    expect((await create('tok-alice')).status).toBe(403)
+    expect((await create('tok-alice')).status).toBe(409)
   })
 
   it('mint falha → compensação: conta desativada, lápide de agente, 502 com o passo', async () => {
@@ -241,8 +271,8 @@ describe('POST /v1/agents', () => {
     expect((await audit()).map((e) => e.verb)).not.toContain('agents.create.compensated')
   })
 
-  it.each([{}, { name: '  ' }, { name: 3 }, { name: 'A', kind: 'agent' }, { name: 'A', operator: 'bob' }])(
-    'corpo fora do shape exato { name } → 400: %j',
+  it.each([{}, { name: '  ' }, { name: 3 }, { name: 'A', kind: 'agent' }, { name: 'A', operator: 3 }, { name: 'A', operator: '' }])(
+    'corpo fora do shape exato { name, color?, operator? } → 400: %j',
     async (body) => {
       await start()
       expect((await create('tok-alice', body)).status).toBe(400)
@@ -620,6 +650,8 @@ describe('DELETE /v1/agents/:userId', () => {
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ removed: true })
     expect(agentSessions().every((s) => s.revoked)).toBe(true)
+    // K6: a desativação vem depois da última saída, no trabalho; espera com teto de 15 s.
+    await until(() => fake.users.at(-1)?.deactivated === true)
     expect(fake.users.at(-1)).toMatchObject({ username: AGENT, deactivated: true })
     expect(fake.state.get(AGENT_KEY)).toEqual({ removed: true, kind: 'agent' })
     expect(calls.findIndex((c) => c.endsWith('/revoke'))).toBeLessThan(calls.findIndex((c) => c.endsWith('/deactivate')))
@@ -639,16 +671,21 @@ describe('DELETE /v1/agents/:userId', () => {
     expect(fake.users.at(-1)?.deactivated).toBeUndefined()
   })
 
-  it('falha no deactivate → 502 com o passo; repetir conclui', async () => {
+  // ADR-120 dec. 6: o deactivate saiu da requisição (a resposta vem depois da lápide) e o trabalho o
+  // repete com backoff até concluir (K2). Antes, a falha aqui era 502 deactivate.
+  it('falha no deactivate → a resposta já foi 200; o trabalho repete com backoff até desativar', async () => {
     await start()
     await create('tok-alice')
     fake.failing.add(`POST /api/admin/v1/users/U-${AGENT}/deactivate`)
+    onSleep = () => {
+      if (sleeps.length >= 3) fake.failing.clear()
+    }
     const res = await remove('tok-alice', AGENT_MXID)
-    expect(res.status).toBe(502)
-    expect(await res.json()).toEqual({ error: 'partial', step: 'deactivate' })
-    fake.failing.clear()
-    expect((await remove('tok-alice', AGENT_MXID)).status).toBe(200)
+    expect(res.status).toBe(200)
     expect(fake.state.get(AGENT_KEY)).toEqual({ removed: true, kind: 'agent' })
+    await until(() => fake.users.at(-1)?.deactivated === true)
+    expect(sleeps.slice(0, 3)).toEqual([1_000, 2_000, 4_000])
+    await until(async () => (await readdir(join(dir, 'exits'))).length === 0)
   })
 })
 
@@ -700,7 +737,7 @@ describe('GET /v1/people/me com token de agente', () => {
     expect((await patch('tok-alice', AGENT_MXID, { operator: 'bob' })).status).toBe(400)
     expect((await patch(token, AGENT_MXID, { operator: 'bob' })).status).toBe(400) // corpo validado antes do ator
     // Os demais verbos com o token do agente: só admin, ou não tocam em #all.
-    expect((await create(token, { name: 'Outro agente' })).status).toBe(403)
+    expect((await create(token, { name: 'Outro agente' })).status).toBe(409) // agente não opera agente
     expect((await remove(token, AGENT_MXID)).status).toBe(403)
     const people = await fetch(`${base}/v1/people`, {
       method: 'POST',

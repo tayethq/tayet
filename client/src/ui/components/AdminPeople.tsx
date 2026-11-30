@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react'
-import type { Person, UserId } from '@tayet/client'
+import type { OrgAgent, Person, UserId } from '@tayet/client'
 import { Avatar, Button } from '../primitives'
 import { Search } from '../icons'
 import { getLocale, t, GLYPH } from '../i18n'
@@ -21,7 +21,11 @@ export type AccessState =
 export type PeoplePill = 'all' | 'organization' | 'guests' | 'pending' | 'agents' | 'admins' | 'withoutAccess'
 
 // The row's verbs: the shell opens a confirm or a dialog for each.
-export type RowAction = 'makeAdmin' | 'dropAdmin' | 'remove' | 'cancelInvite' | 'editAgent' | 'removeAgent'
+export type RowAction = 'makeAdmin' | 'dropAdmin' | 'remove' | 'cancelInvite' | 'editAgent' | 'transferAgent' | 'removeAgent'
+
+// ADR-120 (Proposto): the shell's read of the agents (getOrgAgents), by agent; undefined while it has not landed
+// or when it failed — then the orphan mark and "Transferir" stay out, never guessed (§8.3 item 4).
+export type OrgAgents = ReadonlyMap<UserId, OrgAgent> | undefined
 
 export interface Row {
   person: Person
@@ -74,15 +78,20 @@ const SITUATION: Record<Row['kind'], Parameters<typeof t>[0]> = {
   member: 'people.kindMember',
 }
 
-type MenuItem = { action: RowAction; label: string; danger?: boolean; disabled?: boolean } | 'separator'
+export type MenuItem = { action: RowAction; label: string; danger?: boolean; disabled?: boolean } | 'separator'
 
 // The ⋯ menu per kind of row (§2.3 item 5). A guest is never an admin (ADR-118 dec. 5): only removal. Before
 // the role read lands (or when it failed) the admin items are left out, never guessed.
-function menuOf(row: Row, access: AccessState): MenuItem[] {
+// An agent with an operator: Editar, Transferir, separator, Remover; an orphan: Transferir, separator, Remover
+// (organization-admin.md §8.3 item 4).
+export function menuOf(row: Row, access: AccessState, agents: OrgAgents): MenuItem[] {
   const ready = access.status === 'ready'
   if (row.kind === 'agent') {
+    const agent = agents?.get(row.person.user.id)
+    const transfer: MenuItem[] = agent ? [{ action: 'transferAgent', label: t('admin.transfer') }] : []
     return [
-      { action: 'editAgent', label: t('agent.edit') },
+      ...(agent?.orphan ? [] : [{ action: 'editAgent', label: t('agent.edit') } as MenuItem]),
+      ...transfer,
       'separator',
       { action: 'removeAgent', label: t('agent.remove'), danger: true },
     ]
@@ -174,9 +183,73 @@ function RowMenu({
   )
 }
 
+// The row's ⋯ and its menu, shared by Pessoas and Agentes (organization-admin.md §8.3 item 6: the menu of item 4).
+// Esc hands the focus back to ⋯.
+export function RowActions({
+  label,
+  items,
+  open,
+  onOpen,
+  onDismiss,
+  onPick,
+}: {
+  label: string
+  items: MenuItem[]
+  open: boolean
+  onOpen: () => void
+  onDismiss: () => void
+  onPick: (action: RowAction) => void
+}) {
+  const more = useRef<HTMLButtonElement>(null)
+  return (
+    <>
+      <div role="cell" className="admin-people__actions">
+        {items.length > 0 && (
+          <button
+            ref={more}
+            type="button"
+            className="admin-people__more"
+            aria-label={label}
+            aria-haspopup="menu"
+            aria-expanded={open}
+            onClick={() => (open ? onDismiss() : onOpen())}
+            onKeyDown={(e) => {
+              if (e.key === 'ArrowDown' && !open) {
+                e.preventDefault()
+                onOpen()
+              }
+            }}
+          >
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+              <circle cx="3" cy="8" r="1.4" />
+              <circle cx="8" cy="8" r="1.4" />
+              <circle cx="13" cy="8" r="1.4" />
+            </svg>
+          </button>
+        )}
+      </div>
+      {open && (
+        <RowMenu
+          label={label}
+          items={items}
+          onClose={(refocus) => {
+            onDismiss()
+            if (refocus) more.current?.focus()
+          }}
+          onPick={(action) => {
+            onDismiss()
+            onPick(action)
+          }}
+        />
+      )}
+    </>
+  )
+}
+
 export function AdminPeople({
   people,
   access,
+  agents,
   initialPill = 'all',
   onInvite,
   onAddAgent,
@@ -184,6 +257,7 @@ export function AdminPeople({
 }: {
   people: Person[]
   access: AccessState
+  agents?: OrgAgents
   // The pill it opens on (V2): the Visão geral's cards and links open a cut of the list, with no text.
   initialPill?: PeoplePill
   onInvite: () => void
@@ -193,7 +267,6 @@ export function AdminPeople({
   const [filter, setFilter] = useState('')
   const [pill, setPill] = useState<PeoplePill>(initialPill)
   const [openId, setOpenId] = useState<UserId | undefined>(undefined)
-  const moreRefs = useRef(new Map<UserId, HTMLButtonElement>())
 
   // Foco-no-swap, como as sub-telas de "Sua conta": o título anuncia o contexto ao abrir.
   const titleRef = useRef<HTMLHeadingElement>(null)
@@ -206,12 +279,6 @@ export function AdminPeople({
     (r) =>
       PILL_TEST[pill](r) && (!term || `${r.person.user.displayName} ${r.person.email ?? ''}`.toLowerCase().includes(term)),
   )
-
-  const closeMenu = (refocus: boolean): void => {
-    const id = openId
-    setOpenId(undefined)
-    if (refocus && id !== undefined) moreRefs.current.get(id)?.focus()
-  }
 
   return (
     <section className="admin-people" aria-labelledby="admin-people-title">
@@ -280,7 +347,8 @@ export function AdminPeople({
             const { person } = row
             const { user } = person
             const agent = agentColorOf(user)
-            const items = menuOf(row, access)
+            const items = menuOf(row, access, agents)
+            const orphan = agents?.get(user.id)?.orphan === true
             const open = openId === user.id
             const name = person.self ? t('admin.self', { name: user.displayName }) : user.displayName
             const actionsLabel = t('admin.actionsFor', { name: user.displayName })
@@ -296,7 +364,9 @@ export function AdminPeople({
                   )}
                   <span className="admin-people__who-text">
                     <span className="admin-people__name">{name}</span>
-                    {agent !== undefined
+                    {orphan ? (
+                      <span className="admin-people__meta">{t('admin.orphanMeta')}</span>
+                    ) : agent !== undefined
                       ? user.operatorName !== undefined && (
                           <span className="admin-people__meta">{t('agent.operatedBy', { name: user.operatorName })}</span>
                         )
@@ -306,6 +376,7 @@ export function AdminPeople({
                 <div role="cell" className="admin-people__status">
                   <span>{t(SITUATION[row.kind])}</span>
                   {row.withoutAccess && <span className="admin-people__flag">{t('admin.withoutAccess')}</span>}
+                  {orphan && <span className="admin-people__flag">{t('admin.orphan')}</span>}
                 </div>
                 <div role="cell">
                   {row.admin ? (
@@ -317,45 +388,14 @@ export function AdminPeople({
                     </span>
                   )}
                 </div>
-                <div role="cell" className="admin-people__actions">
-                  {items.length > 0 && (
-                    <button
-                      ref={(el) => {
-                        if (el) moreRefs.current.set(user.id, el)
-                        else moreRefs.current.delete(user.id)
-                      }}
-                      type="button"
-                      className="admin-people__more"
-                      aria-label={actionsLabel}
-                      aria-haspopup="menu"
-                      aria-expanded={open}
-                      onClick={() => setOpenId(open ? undefined : user.id)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'ArrowDown' && !open) {
-                          e.preventDefault()
-                          setOpenId(user.id)
-                        }
-                      }}
-                    >
-                      <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-                        <circle cx="3" cy="8" r="1.4" />
-                        <circle cx="8" cy="8" r="1.4" />
-                        <circle cx="13" cy="8" r="1.4" />
-                      </svg>
-                    </button>
-                  )}
-                </div>
-                {open && (
-                  <RowMenu
-                    label={actionsLabel}
-                    items={items}
-                    onClose={closeMenu}
-                    onPick={(action) => {
-                      setOpenId(undefined)
-                      onAction(person, action)
-                    }}
-                  />
-                )}
+                <RowActions
+                  label={actionsLabel}
+                  items={items}
+                  open={open}
+                  onOpen={() => setOpenId(user.id)}
+                  onDismiss={() => setOpenId(undefined)}
+                  onPick={(action) => onAction(person, action)}
+                />
               </div>
             )
           })}

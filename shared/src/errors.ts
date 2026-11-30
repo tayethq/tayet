@@ -110,3 +110,40 @@ export class OrgAccessDeniedError extends Error {
     this.name = 'OrgAccessDeniedError'
   }
 }
+
+// ADR-120 (Proposto) dec. 4: the person operates live agents, and the removal did not say what to do with
+// them (remove them too or transfer them). Carries no id or count.
+export class OperatesAgentsError extends Error {
+  constructor() {
+    super('Operates agents')
+    this.name = 'OperatesAgentsError'
+  }
+}
+
+// ADR-120 (Proposto) dec. 1: the organization's policy is `admins`, so this session cannot create an agent.
+// Unlike OrgAccessDeniedError, it does not close the surface. Carries no id.
+export class AgentPolicyError extends Error {
+  constructor() {
+    super('Agent policy')
+    this.name = 'AgentPolicyError'
+  }
+}
+
+// ADR-120 (Proposto) dec. 10 (PLANO-ADMIN §8.19 X1): the agent's conversations — the read and taking it out of one —
+// are only its current operator's, and this session is not (or is no longer) that. Unlike OrgAccessDeniedError, it
+// says nothing about the organization role. Carries no id.
+export class NotOperatorError extends Error {
+  constructor() {
+    super('Not the operator')
+    this.name = 'NotOperatorError'
+  }
+}
+
+// ADR-120 (Proposto) dec. 10 (PLANO-ADMIN §8.19 X1): the agent is still leaving other conversations in the background,
+// so it cannot be taken out of one now; repeating later works. Carries no id.
+export class AgentBusyError extends Error {
+  constructor() {
+    super('Agent busy')
+    this.name = 'AgentBusyError'
+  }
+}

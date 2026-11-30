@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { brandUserId, buildFormSubmissionContent, buildTextContent, readFormDefinition, readFormResult, submissionLabels, type FormDefinition } from '@tayet/shared/internal'
 import type { FormValues } from '@tayet/shared'
-import { ESCROW_URL, HS_URL, mintOidcSession, stackUp, startWellKnown, until, whoamiStatus } from '../support/stack'
+import { ESCROW_URL, HS_URL, joinOrgChannel, mintOidcSession, stackUp, startWellKnown, until, whoamiStatus } from '../support/stack'
 import { evt, SIDECAR_ROOT, startSidecar, type SidecarProcess } from '../support/sidecar-process'
 import { startHuman, type Human, type SeenEvent } from '../support/human'
 import { idLeaks } from '../support/slack-world'
@@ -159,6 +159,7 @@ describe.skipIf(!STACK)('sidecar forms ↔ stack: views.open and view_submission
 
   beforeAll(async () => {
     alice = (await mintOidcSession('alice', 'alicepass123')).accessToken
+    await joinOrgChannel(alice)
     const res = await escrow('POST', '', { name })
     expect(res.status).toBe(201)
     agent = (await res.json()) as NonNullable<typeof agent>

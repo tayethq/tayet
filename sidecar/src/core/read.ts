@@ -420,7 +420,15 @@ export function createReadFacade(client: ReadClient, log: Log, opts: { now?: () 
 // ADR-091 (A3-3): the `approval` of a card the read side projects (core/approvals.ts) — bound once the
 // approval core exists (it needs this side's resolver).
 // `needed`: the number of answers the card declares (ADR-104), when it does.
-export type ApprovalView = (roomId: string, eventId: string, options: readonly ApprovalOption[], own: boolean, needed?: number) => Promise<ApiApproval>
+// `answerers`: the account ids of the only people the card lets answer, when it names any.
+export type ApprovalView = (
+  roomId: string,
+  eventId: string,
+  options: readonly ApprovalOption[],
+  own: boolean,
+  needed?: number,
+  answerers?: readonly string[],
+) => Promise<ApiApproval>
 
 export interface ReadSide {
   facade: ReadFacade
@@ -563,10 +571,15 @@ export function createReadSide(client: ReadClient, log: Log, opts: { now?: () =>
       const options = m.body.options
       const own = (m.author as unknown as string) === me()
       const needed = m.body.state.kind === 'multi' ? m.body.state.needed : undefined
-      out.approval = { options: options.map((o) => ({ id: o.id, label: o.label, ...(o.style !== undefined && { style: o.style }) })), ...(needed !== undefined && { needed }) }
+      const answerers: readonly string[] | undefined = m.body.answerers
+      out.approval = {
+        options: options.map((o) => ({ id: o.id, label: o.label, ...(o.style !== undefined && { style: o.style }) })),
+        ...(needed !== undefined && { needed }),
+        ...(answerers !== undefined && { answerers: answerers.map(tokenOfPerson) }),
+      }
       if (approvalView !== undefined) {
         try {
-          out.approval = await approvalView(room.roomId, m.id, options, own, needed)
+          out.approval = await approvalView(room.roomId, m.id, options, own, needed, answerers)
         } catch {
           // The state could not be read now: the options alone (the next read tries again).
           log({ evt: 'approval-state-unavailable' })

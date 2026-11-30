@@ -15,7 +15,8 @@ import { richDocToHTML, escapeToParagraph } from '../composer/rich-to-html'
 import { copyTextOf } from '../composer/copy-text'
 import { useLongPress } from '../long-press'
 import type { ComposeResult } from '../compose'
-import { t, GLYPH, getLocale } from '../i18n'
+import type { AgentExitLine } from '../useChat'
+import { t, GLYPH, getLocale, type Key } from '../i18n'
 
 // Avatar monogram derived from a clean display name (P1: never an id) — lives in author.ts since the
 // composer's suggestion popup shows it too; re-exported for the existing importers.
@@ -268,6 +269,67 @@ const APPROVAL_VARIANT: Record<NonNullable<ApprovalOptionStyle>, ButtonVariant> 
 // footer is a polite live region, so the new state is announced without taking the focus. Only after
 // the viewer's own click: a card resolving on load (or by someone else) is not announced.
 // Also the card of "Aguardando você" (§23.4), where `origin` is the line on its top.
+// ADR-121 dec. 9 (Proposto); manifest workspace.md §41.1 items 2, 4 and 8, §41.3 and its erratum §42. The
+// line of who may answer a card that names them: "você" first when the viewer is on the list, then the
+// others in the card's order, by the name the conversation shows (the path of the card's answer lines);
+// at most three items, "você" counted. A name the screen does not resolve (resolveAuthor falls back to
+// "Alguém": the account is not in the member map) is no item and counts in "mais {n}", which closes the
+// same list. One Intl.ListFormat of the interface language joins every item. Nobody resolved and the
+// viewer outside the list: the line without names.
+export function answerersLine(answerers: readonly UserId[], selfId: UserId | undefined, usersById: Record<string, User>): string {
+  const self = selfId !== undefined && answerers.includes(selfId)
+  const items: string[] = self ? [t('approval.whoYou')] : []
+  let more = 0
+  let resolved = 0
+  for (const id of answerers) {
+    if (id === selfId) continue
+    const author = resolveAuthor({ author: id }, usersById, t('timeline.someone'))
+    if (!author.user || items.length >= 3) {
+      more += 1
+      continue
+    }
+    items.push(author.name)
+    resolved += 1
+  }
+  if (!self && resolved === 0) return t('approval.whoNamed')
+  if (more === 0 && items.length === 1) return self ? t('approval.whoSelf') : t('approval.whoOne', { name: items[0]! })
+  if (more > 0) items.push(t('approval.whoMore', { n: more }))
+  return t('approval.whoMany', { names: new Intl.ListFormat(getLocale(), { style: 'long', type: 'conjunction' }).format(items) })
+}
+
+// ADR-121 dec. 9: the options of a viewer the card does not name — the same order, style and wrap,
+// aria-disabled (still focusable, the line of names as their description), and a click that answers
+// nothing. Without onAnswer they stay plainly disabled, as on any card.
+function ApprovalOptions({
+  options,
+  onAnswer,
+  outsideOf,
+}: {
+  options: ApprovalBody['options']
+  onAnswer?: (option: string) => void
+  // The id of the line of names when the viewer is not on the card's list.
+  outsideOf?: string
+}) {
+  const outside = outsideOf !== undefined && onAnswer !== undefined
+  return (
+    <div className="approval__options">
+      {options.map((o) => (
+        <Button
+          key={o.id}
+          size="gestao"
+          variant={o.style ? APPROVAL_VARIANT[o.style] : 'secondary'}
+          disabled={!onAnswer}
+          aria-disabled={outside || undefined}
+          aria-describedby={outside ? outsideOf : undefined}
+          onClick={onAnswer && !outside ? () => onAnswer(o.id) : undefined}
+        >
+          {o.label}
+        </Button>
+      ))}
+    </div>
+  )
+}
+
 export function ApprovalCard({
   body,
   usersById,
@@ -296,24 +358,17 @@ export function ApprovalCard({
     onAnswer(option)
   }
   const labelOf = (option: string): string => body.options.find((o) => o.id === option)?.label ?? ''
+  // ADR-121 dec. 9: a card that names who may answer it. The comparison is between the barrel's opaque
+  // ids, for display only — the answer verb refuses on its own.
+  const whoId = useId()
+  const answerers = body.answerers
+  const outside = answerers !== undefined && (selfId === undefined || !answerers.includes(selfId))
+  const singleOpen = state.kind === 'open' || state.kind === 'sending' || state.kind === 'failed'
+  const who = answerers !== undefined ? answerersLine(answerers, selfId, usersById) : undefined
   let footer
   switch (state.kind) {
     case 'open':
-      footer = (
-        <div className="approval__options">
-          {body.options.map((o) => (
-            <Button
-              key={o.id}
-              size="gestao"
-              variant={o.style ? APPROVAL_VARIANT[o.style] : 'secondary'}
-              disabled={!onAnswer}
-              onClick={onAnswer ? () => answer(o.id) : undefined}
-            >
-              {o.label}
-            </Button>
-          ))}
-        </div>
-      )
+      footer = <ApprovalOptions options={body.options} onAnswer={onAnswer ? answer : undefined} outsideOf={outside ? whoId : undefined} />
       break
     // §17.1 item 5, the idiom of §10 item 5: the chosen option's pill dimmed, "Enviando…" legible.
     case 'sending':
@@ -371,7 +426,16 @@ export function ApprovalCard({
       )
       break
     case 'multi':
-      footer = <MultiApprovalFooter state={state} options={body.options} usersById={usersById} selfId={selfId} onAnswer={onAnswer ? answer : undefined} />
+      footer = (
+        <MultiApprovalFooter
+          state={state}
+          options={body.options}
+          usersById={usersById}
+          selfId={selfId}
+          onAnswer={onAnswer ? answer : undefined}
+          who={who !== undefined ? { id: whoId, text: who, outside } : undefined}
+        />
+      )
       break
   }
   return (
@@ -385,6 +449,12 @@ export function ApprovalCard({
         {footer}
         {formReply && <span className="approval__form-reply">{formReplyLine(formReply, usersById, selfId)}</span>}
       </div>
+      {/* §41.1 item 5: under the options, or under "Enviando…" / "Não enviado" — the card is still open. */}
+      {who !== undefined && singleOpen && (
+        <span className="approval__who" id={whoId}>
+          {who}
+        </span>
+      )}
     </div>
   )
 }
@@ -404,12 +474,16 @@ function MultiApprovalFooter({
   usersById,
   selfId,
   onAnswer,
+  who,
 }: {
   state: MultiState
   options: ApprovalBody['options']
   usersById: Record<string, User>
   selfId?: UserId
   onAnswer?: (option: string) => void
+  // ADR-121 dec. 9: the line of names of a card that names who may answer it, and whether the viewer is
+  // outside its list.
+  who?: { id: string; text: string; outside: boolean }
 }) {
   const complete = state.answers.length >= state.needed
   const answeredBySelf = selfId !== undefined && state.answers.some((a) => a.by === selfId)
@@ -419,20 +493,13 @@ function MultiApprovalFooter({
   const lines = state.answers.length > 0 || own !== undefined
   return (
     <div className="approval__multi">
-      {buttons && (
-        <div className="approval__options">
-          {options.map((o) => (
-            <Button
-              key={o.id}
-              size="gestao"
-              variant={o.style ? APPROVAL_VARIANT[o.style] : 'secondary'}
-              disabled={!onAnswer}
-              onClick={onAnswer ? () => onAnswer(o.id) : undefined}
-            >
-              {o.label}
-            </Button>
-          ))}
-        </div>
+      {buttons && <ApprovalOptions options={options} onAnswer={onAnswer} outsideOf={who?.outside ? who.id : undefined} />}
+      {/* §41.1 item 7: options, the line of names, the answers, the counter — in the options' place for a
+          named viewer who already answered; gone once the card is complete or closed. */}
+      {who !== undefined && !state.closed && !complete && (
+        <span className="approval__who" id={who.id}>
+          {who.text}
+        </span>
       )}
       {lines && (
         <div className="approval__answers">
@@ -1141,8 +1208,51 @@ const HIGHLIGHT_ANIMATIONS = new Set(['highlight-linger', 'highlight-out'])
 const BOTTOM_SLACK_PX = 8
 
 // Main timeline.
+// The sentence of an agent exit (workspace.md §39 item 3): the person's name only when the ACL confirmed it
+// and the organization names them; "you" only for the operator's own exit (P10); a removal never has a name.
+function exitKeyOf(exit: AgentExitLine): { key: Key; named: boolean } {
+  if (exit.code === 'removal') return { key: 'timeline.agentExit.removal', named: false }
+  if (exit.code === 'operator') {
+    if (exit.byYou) return { key: 'timeline.agentExit.operatorByYou', named: false }
+    return exit.personName ? { key: 'timeline.agentExit.operator', named: true } : { key: 'timeline.agentExit.operatorNoName', named: false }
+  }
+  return exit.personName ? { key: 'timeline.agentExit.transfer', named: true } : { key: 'timeline.agentExit.transferNoName', named: false }
+}
+
+// The line an agent exit draws (ADR-120 dec. 9; workspace.md §39 items 1 and 2): not a message — no actions,
+// no reaction, no thread. The two names in medium weight, without "@" (not a mention); the agent removed from
+// the organization is drawn in the default colour (M2).
+export function AgentExitRow({ exit }: { exit: AgentExitLine }) {
+  const { key, named } = exitKeyOf(exit)
+  const mark = '\u0000'
+  const parts = t(key, { agent: mark, person: mark }).split(mark)
+  const nodes: ReactNode[] = [parts[0]]
+  nodes.push(<span className="agent-exit__name" key="agent">{exit.agentAt.name}</span>, parts[1])
+  if (named) nodes.push(<span className="agent-exit__name" key="person">{exit.personName}</span>, parts[2])
+  return (
+    <div className="agent-exit" data-agent-exit="">
+      <p className="agent-exit__text">
+        <AgentAvatar color={exit.agentAt.color ?? 'areia'} size="gestao" />
+        <span>{nodes}</span>
+      </p>
+    </div>
+  )
+}
+
+const NO_EXITS: AgentExitLine[] = []
+
+// The exits that fall inside the loaded stretch: with older history still to load, an exit before the first
+// message waits for its page.
+function exitsInStretch(exits: AgentExitLine[], messages: Message[], more: boolean): AgentExitLine[] {
+  if (!more) return exits
+  const first = messages[0]
+  if (!first) return []
+  return exits.filter((e) => e.at >= first.sentAt)
+}
+
 export function Timeline({
   messages,
+  exits = NO_EXITS,
   usersById,
   onRetry,
   onReact,
@@ -1164,6 +1274,8 @@ export function Timeline({
   editingBelow,
 }: {
   messages: Message[]
+  // ADR-120 (Proposto) dec. 9: the conversation's agent exits, each placed by its time between the messages.
+  exits?: AgentExitLine[]
   usersById: Record<string, User>
   onRetry?: (message: Message) => void
   onReact?: (message: Message, emoji: string) => void
@@ -1230,7 +1342,7 @@ export function Timeline({
   const anchorRef = useRef(anchor)
   anchorRef.current = anchor
   // Before paint, so a new message never flashes above the fold.
-  useLayoutEffect(() => anchorRef.current(), [messages])
+  useLayoutEffect(() => anchorRef.current(), [messages, exits])
   // Growth after render (image load, late decrypt, a reaction row) and viewport changes (composer
   // growing): observe the scroller and every row group. observe() is idempotent per element, so the
   // re-run on each messages change only adds the new groups.
@@ -1250,7 +1362,7 @@ export function Timeline({
     if (!el || !ro) return
     ro.observe(el)
     for (const child of Array.from(el.children)) ro.observe(child)
-  }, [messages])
+  }, [messages, exits])
 
   // While a row is held over the sheet the Workspace scrolls it into place and the anchoring waits (§23.8
   // item 7, R3). On release the reader's place at the bottom comes back as it was before the hold.
@@ -1295,12 +1407,20 @@ export function Timeline({
   // break, owner decision 1). A day break is not a time window: the first message of a new local day
   // opens a group under its divider (manifest workspace.md §10 item 3). Each group renders as one
   // block: avatar + header on the first row, body-only continuations after it.
-  const groups: Message[][] = []
+  // An agent exit enters by its time (PLANO-ADMIN §8.13 M1) and breaks the group it falls in.
+  const shownExits = exitsInStretch(exits, messages, onLoadOlder !== undefined)
+  const groups: Array<Message[] | AgentExitLine> = []
+  let nextExit = 0
+  const placeExitsBefore = (at: number): void => {
+    while (nextExit < shownExits.length && shownExits[nextExit]!.at < at) groups.push(shownExits[nextExit++]!)
+  }
   for (const m of messages) {
+    placeExitsBefore(m.sentAt)
     const last = groups[groups.length - 1]
-    if (last && last[0]!.author === m.author && dayOf(last[0]!) === dayOf(m)) last.push(m)
+    if (Array.isArray(last) && last[0]!.author === m.author && dayOf(last[0]!) === dayOf(m)) last.push(m)
     else groups.push([m])
   }
+  placeExitsBefore(Infinity)
   // The divider's key is its day, so loading older messages does not remount it. A clock skew between
   // senders can bring a day back, hence the occurrence count (a React key must stay unique).
   const dayCounts = new Map<string, number>()
@@ -1321,13 +1441,25 @@ export function Timeline({
       )}
       {messages.length === 0 && <p className="timeline__empty">{t('timeline.empty')}</p>}
       {groups.flatMap((group) => {
-        const first = group[0]!
-        const day = dayOf(first)
+        const at = Array.isArray(group) ? group[0]!.sentAt : group.at
+        const day = dayKeyOf(at)
         const opensDay = day !== previousDay
         previousDay = day
         const dayCount = opensDay ? (dayCounts.get(day) ?? 0) + 1 : 0
         if (opensDay) dayCounts.set(day, dayCount)
-        const dayLabel = dayLabelOf(first.sentAt)
+        const dayLabel = dayLabelOf(at)
+        const divider = (
+          <div className="timeline__day" key={`${day}/${dayCount}`} role="separator" aria-label={dayLabel} inert={jumping || undefined}>
+            <span className="timeline__day-rule" aria-hidden="true" />
+            <span className="timeline__day-label" aria-hidden="true">{dayLabel}</span>
+            <span className="timeline__day-rule" aria-hidden="true" />
+          </div>
+        )
+        if (!Array.isArray(group)) {
+          const line = <AgentExitRow key={group.id} exit={group} />
+          return opensDay ? [divider, line] : [line]
+        }
+        const first = group[0]!
         // Author + avatar label come from the clean display name — never an id (P1).
         const avatarLabel = initialsOf(resolveAuthor(first, usersById, t('timeline.someone')).name)
         const groupBlock = (
@@ -1365,15 +1497,7 @@ export function Timeline({
             ))}
           </div>
         )
-        if (!opensDay) return [groupBlock]
-        return [
-          <div className="timeline__day" key={`${day}/${dayCount}`} role="separator" aria-label={dayLabel} inert={jumping || undefined}>
-            <span className="timeline__day-rule" aria-hidden="true" />
-            <span className="timeline__day-label" aria-hidden="true">{dayLabel}</span>
-            <span className="timeline__day-rule" aria-hidden="true" />
-          </div>,
-          groupBlock,
-        ]
+        return opensDay ? [divider, groupBlock] : [groupBlock]
       })}
     </div>
   )

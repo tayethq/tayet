@@ -176,6 +176,10 @@ export const APPROVAL = {
   // A card that asks for several answers: the counter while it still takes answers.
   needs: (n: number) => `Pede ${n} respostas`,
   progress: (k: number, n: number) => `${k} de ${n} respostas`,
+  // ADR-121 dec. 9: the line of who may answer a card that names them (Timeline.tsx answerersLine).
+  whoOne: (name: string) => `Só ${name} pode responder`,
+  whoMany: (names: string) => `Só ${names} podem responder`,
+  whoSelf: 'Só você pode responder',
 } as const
 
 // "Aguardando você" on the narrow window (workspace.md §23.2 item 5, §23.4). Fonte: AwaitingScreen.tsx.
@@ -319,15 +323,12 @@ export const ACCOUNT_PHONE = {
   notNow: 'Agora não',
 } as const
 
-// "Notificações" in "Sua conta" (account-access.md §16; ADR-117, addendum of 26/Nov/2026). Fonte: AccountSettings.tsx
-// (NotificationsSection).
+// "Notificações neste aparelho" in "Sua conta" (account-access.md §18.2; ADR-117, addendum of 26/Nov/2026): the switch
+// is named by the row's title. Fonte: AccountSettings.tsx (NotificationsRow).
 export const DEVICE_NOTIFICATIONS = {
-  section: 'Notificações',
-  device: 'Neste aparelho',
+  title: 'Notificações neste aparelho',
   off: 'Desativadas',
   on: 'Ativadas',
-  turnOn: 'Ativar',
-  turnOff: 'Desativar',
 } as const
 
 // "Seus dados" → "Exportar seus dados" (manifesto account-access.md §12). Fonte: AccountSettings.tsx (entry),
@@ -374,9 +375,8 @@ export const PROFILE = {
 } as const
 
 // "Pessoas" (manifesto account-access.md §9; on the wide window inside the Admin since slice 1c). Fonte:
-// AccountSettings.tsx (section), AdminPeople.tsx (rows), OrgAdmin.tsx (confirms), InvitePersonDialog.tsx (form, success).
+// AdminPeople.tsx (rows), OrgAdmin.tsx (confirms), InvitePersonDialog.tsx (form, success).
 export const PEOPLE = {
-  section: 'Organização',
   title: 'Pessoas',
   filter: 'Filtrar por nome ou email',
   invite: 'Convidar pessoa',
@@ -432,6 +432,78 @@ export const ADMIN = {
   countAgents: { one: 'Agente', other: 'Agentes' },
   // "{n} {label}, ver na lista": the card's accessible name.
   countSeeListSuffix: ', ver na lista',
+} as const
+
+// Agents in the Admin (organization-admin.md §8.3; ADR-120 Proposto; PLANO-ADMIN 2a-2). Fonte: OrgAdmin.tsx (the
+// confirm's agents block, the transfer dialog), OperatorPicker.tsx and AdminPeople.tsx (the ⋯ item).
+export const ADMIN_AGENTS = {
+  transfer: 'Transferir',
+  transferTitle: (name: string) => `Transferir ${name}`,
+  transferTo: 'Para quem',
+  transferPeople: 'Pessoas da organização',
+  countsOne: (n: number, name: string, m: number) => `O agente continua em ${n} conversas em que ${name} está e sai de ${m}.`,
+  removeAlong: 'Remover junto',
+  transferAlong: 'Transferir para outra pessoa',
+  removeAndTransfer: 'Remover e transferir',
+} as const
+
+// The Admin's "Agentes" and the create's Operator field (organization-admin.md §8.3 items 5 and 6; account-access.md
+// §18.4 item 4; ADR-120 Proposto; PLANO-ADMIN §8.16). Fonte: AdminAgents.tsx, AgentDialog.tsx.
+export const ADMIN_AGENTS_PAGE = {
+  nav: 'Agentes',
+  policy: 'Membros podem criar agentes',
+  policyOn: 'Quem faz parte da organização cria e opera os próprios agentes em Sua conta. Convidados não criam.',
+  policyOff:
+    'Só admins criam agentes. Os agentes que já existem continuam funcionando, e quem os opera continua cuidando deles em Sua conta.',
+  inConversations: (n: number) => (n === 1 ? `em ${n} conversa` : `em ${n} conversas`),
+  fieldOperator: 'Operador',
+  operatorSelf: (name: string) => `Você (${name})`,
+} as const
+
+// "Seus agentes" and the agent's exit in the conversation (account-access.md §18; workspace.md §39; ADR-120 Proposto;
+// PLANO-ADMIN 2a-3). Fonte: AccountSettings.tsx (the row, the sub-screen), AgentDialog.tsx (the `gerado` step),
+// Timeline.tsx (AgentExitRow).
+export const OWN_AGENTS = {
+  entry: 'Seus agentes',
+  create: '+ Criar agente',
+  createOnComputer: 'Disponível no computador',
+  creationOff: 'A organização desligou a criação de agentes. Você continua cuidando dos que já opera.',
+  needsCredential: 'Precisa de credencial nova',
+  generate: 'Gerar credencial',
+  generateOnComputer: 'Gere a credencial no computador',
+  generatedTitle: 'Credencial nova',
+  generatedIntro:
+    'Este agente está sem credencial. Rode este comando na máquina em que ele vai trabalhar: ele volta às conversas em que já estava.',
+} as const
+export const AGENT_EXIT = {
+  transfer: (agent: string, person: string) => `${agent} saiu: foi transferido para ${person}, que não participa desta conversa.`,
+  transferNoName: (agent: string) => `${agent} saiu: passou para outra pessoa, que não participa desta conversa.`,
+  removal: (agent: string) => `${agent} saiu: foi removido da organização.`,
+  operator: (agent: string, person: string) => `${agent} saiu: ${person}, que o opera, o tirou desta conversa.`,
+  operatorByYou: (agent: string) => `${agent} saiu: você o tirou desta conversa.`,
+} as const
+// The operator's edit (account-access.md §18.4 items 1 and 2, §22; PLANO-ADMIN §8.19). Source: AgentDialog.tsx.
+export const OWN_AGENT_EDIT = {
+  conversations: 'Conversas',
+  takeOut: 'Tirar desta conversa',
+  takeOutTitle: (agent: string, conversation: string) => `Tirar ${agent} de ${conversation}?`,
+  takeOutConfirm: 'Tirar',
+  removeAgent: 'Remover agente',
+  removeTitle: (agent: string) => `Remover ${agent}`,
+  cancel: 'Cancelar',
+  empty: 'Este agente não está em nenhuma conversa.',
+  count: (n: number) => (n === 1 ? 'em 1 conversa' : `em ${n} conversas`),
+  colorMalva: 'Malva',
+} as const
+// The `agente` screen of the narrow window (account-access.md §18.5 items 3 and 4; PLANO-ADMIN §8.21). Source:
+// OwnAgentScreen.tsx.
+export const OWN_AGENT_NARROW = {
+  screen: 'Agente',
+  youOperate: 'Você opera este agente',
+  nameColorCredential: 'Nome, cor e credencial',
+  desktopOnly: 'Disponível no computador',
+  takeOut: 'Tirar',
+  removeConfirm: 'Remover',
 } as const
 
 // Agentes (manifesto account-access.md §11; ADR-086 Proposto). Fonte: AgentAvatar.tsx (rótulo

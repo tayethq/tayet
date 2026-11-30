@@ -22,6 +22,12 @@ export interface AuditEntry {
     | 'org.access' // the admins and without-access read; never the lists
     | 'people.promote' // admin role, with `actor` and `target`
     | 'people.demote'
+    | 'agents.transfer' // ADR-120 dec. 3, with `to`; the exits in the background have no line per room
+    | 'org.agents' // ADR-120 dec. 11: the admin's read; never the counts
+    | 'agents.mine' // ADR-120 dec. 11: the operator's read
+    | 'org.policy' // ADR-120 dec. 14: the admin writes the agent-creation policy, with `policy`
+    | 'agents.conversations' // ADR-120 dec. 10: the operator's read; never a conversation, name or member
+    | 'agents.leave' // ADR-120 dec. 10: the operator takes the agent out of one conversation; never which
   outcome:
     | 'created'
     | 'conflict'
@@ -40,14 +46,21 @@ export interface AuditEntry {
     | 'promoted' // people.promote / people.demote; `unchanged` when the flag already held
     | 'demoted'
     | 'unchanged'
+    | 'transferred' // agents.transfer
+    | 'left' // agents.leave
   // Só em people.*: username de quem chamou, mxid do alvo. Nunca o email.
   actor?: string
   target?: string
   kind?: 'member' | 'guest' | 'agent'
   step?: string // passo em que a operação parou
   completed?: string[] // passos que um reconvite completou
-  by?: 'admin' | 'self' // agents.reissue: quem pediu
-  concurrent?: true // agents.reissue: a chamada esperou o mutex do agente (ADR-087 dec. 9)
+  by?: 'admin' | 'self' | 'operator' // agents.reissue, update and remove: who asked (operator: ADR-120 dec. 7, 6 and 15)
+  operator?: string // agents.create: the operator's mxid, only when it is not the caller (ADR-120 dec. 1)
+  policy?: 'members' | 'admins' // org.policy: the value written
+  to?: string // agents.transfer and people.remove with `transfer`: the new operator's mxid
+  agents?: 'remove' | 'transfer' // people.remove: the choice about the person's agents (ADR-120 dec. 4)
+  count?: number // people.remove: how many agents the choice reached
+  concurrent?: true // agents.reissue/transfer: a chamada esperou a trava do agente (ADR-087 dec. 9, K4)
   fields?: string[] // agents.update: quais campos mudaram (nunca os valores)
   reason?: string // por que falhou (errorReason); nunca email, token ou corpo de resposta
 }

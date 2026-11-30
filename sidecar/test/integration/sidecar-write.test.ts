@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import type { EncryptedFile } from '@tayet/shared/internal/attachment-crypto'
 import { richFromContent } from '@tayet/shared/internal'
 import type { RichDoc } from '@tayet/shared'
-import { ESCROW_URL, HS_URL, mintOidcSession, stackUp, startWellKnown, until } from '../support/stack'
+import { ESCROW_URL, HS_URL, joinOrgChannel, mintOidcSession, stackUp, startWellKnown, until } from '../support/stack'
 import { evt, startSidecar, type SidecarProcess } from '../support/sidecar-process'
 import { startHuman, type Human } from '../support/human'
 import { conversationToken, personToken } from '../../src/api/ids'
@@ -107,6 +107,7 @@ describe.skipIf(!STACK)('sidecar S-c2 ↔ stack: local write API, files and ment
 
   beforeAll(async () => {
     alice = (await mintOidcSession('alice', 'alicepass123')).accessToken
+    await joinOrgChannel(alice)
     const res = await escrow('POST', '', { name: `Sidecar Write ${rand()}` })
     expect(res.status).toBe(201)
     agent = (await res.json()) as NonNullable<typeof agent>

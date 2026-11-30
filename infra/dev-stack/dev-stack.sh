@@ -796,7 +796,7 @@ seed_org_channel() {
 # de conta sem 1º login é aceito (200) e não a cria (o pré-check do sync_org_directory segue em 404).
 # ORG_GUESTS: fixture só do dev-stack. Contas da allowlist que ficam de fora de #all, para o tier E2E
 # ter guest nascido pelo Dex; em produção guest é quem o admin não convidou (P2).
-ORG_GUESTS="lua nic gho fal enzo"
+ORG_GUESTS="lua nic gho fal enzo joao"
 sync_org_membership() {
   local resolved room_id room token state status allowlist line mxid membership u key code body kind backfilled=0
   allowlist=$(awk '/^[[:space:]]+username:/ { gsub(/.*username:[[:space:]]*"?|"[[:space:]]*$/, ""); print }' "$SCRIPT_DIR/dex/config.yaml")
@@ -1246,6 +1246,15 @@ cmd_up() {
   provision_user iara iarapass123
   provision_user davi davipass123
   provision_user mila milapass123
+  # lara: admin only for org-admin-agents.spec.ts (PLANO-ADMIN 2a-2), for the same reason as mel.
+  provision_user lara larapass123
+  # caue and elza: admins only for agent-answerers.spec.ts and agent-answerers.narrow.spec.ts (ADR-121 dec. 9), for
+  # the same reason as mel — each creates the agent of its spec.
+  provision_user caue cauepass123
+  provision_user elza elzapass123
+  # ravi: a member only for own-agent-edit.spec.ts (PLANO-ADMIN 2c-2), pre-created so the spec can mint his token
+  # (the operator's routes answer him 403) before his first login; not an admin.
+  provision_user ravi ravipass123
   promote_org_admin alice
   promote_org_admin mel
   promote_org_admin rae
@@ -1254,6 +1263,9 @@ cmd_up() {
   promote_org_admin luz
   promote_org_admin cris
   promote_org_admin iara
+  promote_org_admin lara
+  promote_org_admin caue
+  promote_org_admin elza
   # FASE 2 — agente de custódia. Sem node_modules no host (caso CI: o runner não roda
   # `npm ci` em agent/) o serviço fica FORA do up, com aviso — nunca um container em
   # crash-loop mudo nem um up vermelho por dep de dev local.

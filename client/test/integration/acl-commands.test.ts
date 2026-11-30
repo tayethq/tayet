@@ -3,6 +3,7 @@ import type { MatrixClient } from 'matrix-js-sdk'
 import type { Acl, AclTelemetry, AgentCommand, ChannelId, DomainEvent, Message, MessageId, UserId } from '../../src/acl'
 import { MatrixGateway } from '../../src/acl/internal/matrix-client'
 import { createRoom, getEvent, HOMESERVER, invite, join, sendText, synapseReachable } from '../support/synapse'
+import { joinOrgChannel } from '../support/org-membership'
 import { mintOidcSession } from '../support/mint-oidc'
 import { ESCROW_URL } from '../support/stack-env'
 import { freshUsers, type FreshUser } from '../support/fresh-users'
@@ -82,6 +83,7 @@ describe.skipIf(!SYNAPSE)('agent commands — the client reads and sends them (A
 
   beforeAll(async () => {
     alice = (await mintOidcSession('alice', 'alicepass123')).accessToken
+    await joinOrgChannel(alice)
     ;[person] = await freshUsers(['cmdp'])
     const res = await escrow('POST', '', { name: `Comandos ${rand()}` })
     if (res.status !== 201) throw new Error(`escrow POST /v1/agents -> ${res.status}`)

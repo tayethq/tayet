@@ -38,6 +38,15 @@ export interface Fake {
   // introspectando como o seu ator. 0 = sem carência (o default).
   introspectionGraceMs: number
   now: () => number
+  // ADR-120: the rooms other than #all (room id → mxid → membership), the exits written to them and
+  // the filters of every /sync. `beforeLeave` may answer a leave instead of the fake (429, 500, …).
+  rooms: Map<string, Map<string, string>>
+  exits: Array<{ room: string; mxid: string; content: Record<string, unknown>; session: string }>
+  syncFilters: string[]
+  beforeLeave?: (room: string, session: string) => { status: number; body?: unknown } | undefined
+  // ADR-120 dec. 10: the state of the rooms other than #all (room id → `type|stateKey` → content), read
+  // only by an account in `join` there, as on Synapse for a room without world-readable history.
+  roomState: Map<string, Map<string, Record<string, unknown>>>
 }
 
 export function seed(): Fake {
@@ -65,6 +74,10 @@ export function seed(): Fake {
     sleeps: [],
     introspectionGraceMs: 0,
     now: () => Date.now(),
+    rooms: new Map(),
+    exits: [],
+    syncFilters: [],
+    roomState: new Map(),
   }
 }
 
@@ -126,6 +139,40 @@ export function fakeFetch(fake: Fake): typeof fetch {
       }
       const token = (init?.headers as Record<string, string>).authorization?.slice('Bearer '.length)
       if (!fake.sessions.some((s) => s.id === `sess-of-${token}` && !s.revoked)) return json(401, {})
+      const session = fake.sessions.find((s) => s.id === `sess-of-${token}`)!
+      const me = `@${fake.users.find((u) => u.id === session.body.actor_user_id)?.username}:${SERVER}`
+      if (path === '/_matrix/client/v3/joined_rooms') {
+        return json(200, { joined_rooms: [...fake.rooms].filter(([, m]) => m.get(me) === 'join').map(([r]) => r) })
+      }
+      if (path === '/_matrix/client/v3/sync') {
+        fake.syncFilters.push(url.searchParams.get('filter') ?? '')
+        const invite = Object.fromEntries([...fake.rooms].filter(([, m]) => m.get(me) === 'invite').map(([r]) => [r, {}]))
+        return json(200, { next_batch: 's1', rooms: { invite } })
+      }
+      const room = /^\/_matrix\/client\/v3\/rooms\/([^/]+)\/(.+)$/.exec(path)
+      const members = room ? fake.rooms.get(room[1]!) : undefined
+      if (room && members) {
+        if (room[2] === 'joined_members') {
+          if (members.get(me) !== 'join') return json(403, { errcode: 'M_FORBIDDEN' })
+          return json(200, { joined: Object.fromEntries([...members].filter(([, m]) => m === 'join').map(([u]) => [u, {}])) })
+        }
+        const read = /^state\/([^/]+)\/(.*)$/.exec(room[2]!)
+        if (read && method === 'GET' && room[1] !== ROOM) {
+          if (members.get(me) !== 'join') return json(403, { errcode: 'M_FORBIDDEN' })
+          const event = fake.roomState.get(room[1]!)?.get(`${read[1]!}|${read[2]!}`)
+          return event ? json(200, event) : json(404, { errcode: 'M_NOT_FOUND' })
+        }
+        const leave = /^state\/m\.room\.member\/(.+)$/.exec(room[2]!)
+        if (leave && method === 'PUT') {
+          const scripted = fake.beforeLeave?.(room[1]!, session.id)
+          if (scripted !== undefined) return json(scripted.status, scripted.body ?? {})
+          const current = members.get(leave[1]!)
+          if (leave[1] !== me || (current !== 'join' && current !== 'invite')) return json(403, { errcode: 'M_FORBIDDEN' })
+          members.set(me, String(body.membership))
+          fake.exits.push({ room: room[1]!, mxid: me, content: body, session: session.id })
+          return json(200, { event_id: '$x' })
+        }
+      }
       if (/^\/_matrix\/client\/v3\/rooms\/[^/]+\/state$/.test(path)) {
         return json(
           200,
@@ -135,7 +182,7 @@ export function fakeFetch(fake: Fake): typeof fetch {
           }),
         )
       }
-      const state = /^\/_matrix\/client\/v3\/rooms\/[^/]+\/state\/([^/]+)\/(.+)$/.exec(path)
+      const state = /^\/_matrix\/client\/v3\/rooms\/[^/]+\/state\/([^/]+)\/(.*)$/.exec(path)
       if (state) {
         const key = `${state[1]!}|${state[2]!}`
         if (method === 'GET') {
@@ -269,7 +316,17 @@ export function fakeFetch(fake: Fake): typeof fetch {
           (actor === null || s.body.actor_user_id === actor) &&
           (!url.searchParams.has('filter[expires_before]') || s.id.startsWith('expired')),
       )
-      return json(200, { data: rows.map((s) => ({ id: s.id, attributes: { actor_user_id: s.body.actor_user_id } })), query: url.search })
+      return json(200, {
+        data: rows.map((s) => ({
+          id: s.id,
+          attributes: {
+            actor_user_id: s.body.actor_user_id,
+            scope: s.body.scope,
+            expires_at: typeof s.body.expires_in === 'number' ? '2026-11-28T00:01:00Z' : null,
+          },
+        })),
+        query: url.search,
+      })
     }
     const revoke = /^\/api\/admin\/v1\/personal-sessions\/(.+)\/revoke$/.exec(path)
     if (revoke) {

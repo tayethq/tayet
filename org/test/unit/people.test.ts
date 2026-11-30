@@ -9,6 +9,7 @@ import { errorReason, jsonlAudit } from '../../src/audit.ts'
 import { masAdmin } from '../../src/mas-admin.ts'
 import { createAdmins } from '../../src/admins.ts'
 import { createAgents } from '../../src/agents.ts'
+import { exitWorker } from '../../src/exits.ts'
 import { createPeople, randomLocalpart } from '../../src/people.ts'
 import { homeserver } from '../../src/synapse.ts'
 import { fakeFetch, fakeIntrospector, ME, PROVIDER, ROOM, SERVER, seed, type Fake } from '../support/fake-org.ts'
@@ -31,6 +32,8 @@ async function start(): Promise<void> {
     },
   })
   let n = 0
+  const exits = exitWorker({ dir: join(dir, 'exits'), masAdmin: admin, synapse, sleep: () => new Promise((r) => setImmediate(r)) })
+  const agents = createAgents({ masAdmin: admin, synapse, audit, exits, randomId: randomLocalpart, serverName: SERVER })
   server = createOrgServer({
     introspector: fakeIntrospector(),
     audit,
@@ -42,8 +45,9 @@ async function start(): Promise<void> {
       serverName: SERVER,
       providerId: PROVIDER,
       custodyUsername: 'cofre',
+      agents: agents.cascade,
     }),
-    agents: createAgents({ masAdmin: admin, synapse, audit, randomId: randomLocalpart, serverName: SERVER }),
+    agents,
     admins: createAdmins({ masAdmin: admin, synapse, audit, serverName: SERVER, custodyUsername: 'cofre' }),
   })
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))

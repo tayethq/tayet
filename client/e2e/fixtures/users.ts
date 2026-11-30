@@ -14,7 +14,7 @@
 // agent-sidecar.spec.ts (a regra vale por PAR: o cenário é entre dois), val, wes e xin do
 // group-conversation.spec.ts (por TRIO: a conversa em grupo é entre três) e
 // fal, ada e bea do mas-login.spec.ts (sondas, uma por página: fal nunca entra — email não verificado).
-// Os specs de agente (agent-*.spec.ts) dividem o par tai/ugo, em série (workers: 1) e com as salas do par
+// Os specs de agente (agent-*.spec.ts) dividem o par tai/ugo, em série (projeto agent-pair do playwright.config.ts, workers: 1) e com as salas do par
 // apagadas no início e no fim; yuri é só do agent-approvers.spec.ts, a terceira pessoa do cartão; zak belongs only to
 // login.narrow.spec.ts; lin only to language.spec.ts; nel and oli only to timeline.narrow.spec.ts; pat and ros
 // only to copy-text.spec.ts; ted and ula only to actions.narrow.spec.ts; ivy and joe only to composer.narrow.spec.ts; kit and lou only to
@@ -23,7 +23,8 @@
 // awaiting.narrow.spec.ts; edu and flo only to notifications.narrow.spec.ts; tito, vani and yara only to
 // channel-details.narrow.spec.ts; cris and duda only to connection.narrow.spec.ts; beto, ciro and enzo only to
 // channel-abilities.spec.ts; rafa and sofi only to service-worker.push.spec.ts; nina and omar only to
-// notifications-row.push.spec.ts; iara, davi and mila only to org-admin.spec.ts.
+// notifications-row.push.spec.ts; iara, davi and mila only to org-admin.spec.ts; dora and egon only to
+// own-agent-edit.narrow.spec.ts.
 export interface E2eUser {
   /** Login no form do Dex (password DB: o campo é o email). */
   email: string
@@ -162,3 +163,26 @@ export const OMAR: E2eUser = { email: 'omar@tayet.local', password: 'omarpass123
 export const IARA: E2eUser = { email: 'iara@tayet.local', password: 'iarapass123' }
 export const DAVI: E2eUser = { email: 'davi@tayet.local', password: 'davipass123' }
 export const MILA: E2eUser = { email: 'mila@tayet.local', password: 'milapass123' }
+// org-admin-agents.spec.ts only (PLANO-ADMIN 2a-2, 2a-3): lara is the admin (pre-created by `up` for the flag); teo
+// receives agents; rosa reads as a member and joao as a guest (ORG_GUESTS), in 2a-3.
+export const LARA: E2eUser = { email: 'lara@tayet.local', password: 'larapass123' }
+export const TEO: E2eUser = { email: 'teo@tayet.local', password: 'teopass123' }
+export const ROSA: E2eUser = { email: 'rosa@tayet.local', password: 'rosapass123' }
+export const JOAO: E2eUser = { email: 'joao@tayet.local', password: 'joaopass123' }
+// Pair of agent-answerers.spec.ts only (chromium project, ADR-121 dec. 9): caue (org admin) creates the agent and is
+// outside the card's list; dina is the person the card names.
+export const CAUE: E2eUser = { email: 'caue@tayet.local', password: 'cauepass123' }
+export const DINA: E2eUser = { email: 'dina@tayet.local', password: 'dinapass123' }
+// Pair of agent-answerers.narrow.spec.ts only (phone project): elza (org admin) creates the agent on a wide window and
+// is the person named; fabi, at 390×844, is outside the list.
+export const ELZA: E2eUser = { email: 'elza@tayet.local', password: 'elzapass123' }
+export const FABI: E2eUser = { email: 'fabi@tayet.local', password: 'fabipass123' }
+// Trio of own-agent-edit.spec.ts only (PLANO-ADMIN 2c-2): nara creates and operates the agent; otto is the other member
+// of the channel; ravi is a member who does not operate it (pre-created by `up`, his token minted for a raw 403).
+export const NARA: E2eUser = { email: 'nara@tayet.local', password: 'narapass123' }
+export const OTTO: E2eUser = { email: 'otto@tayet.local', password: 'ottopass123' }
+export const RAVI: E2eUser = { email: 'ravi@tayet.local', password: 'ravipass123' }
+// Pair of own-agent-edit.narrow.spec.ts only (PLANO-ADMIN 2c-3): dora creates and operates the agent, on a fine and on a
+// coarse pointer; egon is the other member of the channel she takes it out of.
+export const DORA: E2eUser = { email: 'dora@tayet.local', password: 'dorapass123' }
+export const EGON: E2eUser = { email: 'egon@tayet.local', password: 'egonpass123' }

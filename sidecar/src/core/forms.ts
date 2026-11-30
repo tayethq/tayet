@@ -26,6 +26,7 @@ import {
   RESPONSE_REL_TYPE,
   buildFormDefinitionContent,
   buildFormResultContent,
+  readApprovalAnswerers,
   readApprovalNeeded,
   readApprovalOptions,
   readFormDefinition,
@@ -142,13 +143,16 @@ export function createFormCore(deps: FormDeps): FormCore {
     if (options === undefined) throw new WriteError('not_approval')
     const needed = readApprovalNeeded(original)
     if (needed === null) throw new WriteError('not_approval')
+    const named = readApprovalAnswerers(original)
+    if (named === null) throw new WriteError('not_approval')
+    const answerers = named !== undefined ? { answerers: named } : {}
     if (needed !== undefined) {
-      const reading = await reader.read(room.roomId, eventId, options, { fresh: true, needed })
+      const reading = await reader.read(room.roomId, eventId, options, { fresh: true, needed, ...answerers })
       const mine = reading.counted?.find((a) => a.by === by && a.option !== undefined)
       if (mine === undefined) throw new FormError('origin_mismatch')
       return { anchorId: eventId, trigger: mine.eventId }
     }
-    const reading = await reader.read(room.roomId, eventId, options, { fresh: true })
+    const reading = await reader.read(room.roomId, eventId, options, { fresh: true, ...answerers })
     if (reading.state.kind !== 'answered' || reading.decidedId === undefined || (reading.state.by as unknown as string) !== by) throw new FormError('origin_mismatch')
     return { anchorId: eventId, trigger: reading.decidedId }
   }

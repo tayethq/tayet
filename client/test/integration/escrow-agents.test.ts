@@ -3,7 +3,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { createAcl } from '../../src/acl'
 import type { Acl, AclTelemetry, ChannelId, DomainEvent } from '../../src/acl'
 import { mintOidcSession } from '../support/mint-oidc'
-import { orgMemberKey, orgSystemSession, ORG_MEMBER_EVENT } from '../support/org-membership'
+import { joinOrgChannel, orgMemberKey, orgSystemSession, ORG_MEMBER_EVENT } from '../support/org-membership'
 import { ESCROW_URL } from '../support/stack-env'
 import { createRoom, HOMESERVER, invite, join, synapseReachable } from '../support/synapse'
 import { freshUsers, type FreshUser } from '../support/fresh-users'
@@ -86,6 +86,7 @@ describe.skipIf(!SYNAPSE)('gate dos agentes — escrow /v1/agents (ADR-086 fatia
 
   beforeAll(async () => {
     alice = (await mintOidcSession('alice', 'alicepass123')).accessToken
+    await joinOrgChannel(alice)
     ;[person] = await freshUsers(['agp'])
     system = await orgSystemSession()
   }, 120_000)

@@ -49,20 +49,18 @@ export const ptBR = {
     languageDevice: 'Idioma deste aparelho: {language}',
     languageEverywhere: 'Em todos os seus aparelhos',
     languageFailed: 'Não foi possível mudar o idioma',
-    // ADR-117, addendum of 26/Nov/2026: the "Notificações" section (account-access.md §16).
-    notifications: 'Notificações',
-    notificationsDevice: 'Neste aparelho',
+    // Direção B (account-access.md §18.1): os rótulos de seção. O da lista é o `title`.
+    preferences: 'Preferências',
+    // ADR-117, addendum of 26/Nov/2026; account-access.md §18.2: a linha do interruptor.
+    notificationsTitle: 'Notificações neste aparelho',
     notificationsOff: 'Desativadas',
     notificationsOn: 'Ativadas',
     notificationsEnabling: 'Ativando…',
     notificationsFailed: 'Não foi possível ativar. Tente de novo.',
     notificationsBlocked: 'Bloqueadas no sistema',
-    notificationsTurnOn: 'Ativar',
-    notificationsTurnOff: 'Desativar',
     notificationsHelp:
       'Com o Tayet fechado, menções e pedidos de aprovação em canais privados não geram aviso. Eles aparecem quando você abre o Tayet.',
     notificationsHelpBlocked: 'Para ativar, permita as notificações do Tayet nas configurações do navegador ou do sistema.',
-    accessSection: 'Acesso',
     accessTitle: 'Acessos à sua conta',
     accessSubtitle: 'Onde sua conta está sendo acessada.',
     accessUnknown: 'Acesso desconhecido',
@@ -71,13 +69,26 @@ export const ptBR = {
     activeSince: 'Ativo {when}',
     accessCount: { one: '{n} acesso', other: '{n} acessos' },
     accessesOnlyThis: 'Só este navegador',
-    onPhone: 'No celular',
     openOnPhone: 'Abrir no celular',
     openOnPhoneHint: 'Aponte a câmera para o código',
     openOnPhoneBody: 'Aponte a câmera do celular para o código e entre com a sua conta.',
     openOnPhoneCode: 'Código para abrir o Tayet no celular',
     openOnPhoneHelp: 'O Tayet abre no navegador do celular. No iPhone, você pode instalar na Tela de Início para receber avisos.',
     unknownCount: { one: '{n} desconhecido', other: '{n} desconhecidos' },
+    // "Seus agentes" (account-access.md §18.3 a §18.5; PLANO-ADMIN §8.13 L1, L2, P8, P9).
+    agents: 'Seus agentes',
+    agentsCount: { one: '{n} agente', other: '{n} agentes' },
+    agentsNeedCredential: { one: '{n} precisa de credencial nova', other: '{n} precisam de credencial nova' },
+    agentConversations: { one: 'em {n} conversa', other: 'em {n} conversas' },
+    agentNeedsCredential: 'Precisa de credencial nova',
+    agentGenerate: 'Gerar credencial',
+    agentGenerateOnComputer: 'Gere a credencial no computador',
+    // §18.3 itens 5 a 7 e §18.5 item 2 (PLANO-ADMIN §8.17 S10).
+    agentsInvite: 'Crie um agente para trabalhar com você',
+    agentsInviteOnComputer: 'Crie um agente no computador',
+    agentsEmpty: 'Um agente trabalha com você nas conversas em que você o coloca. Você fica registrado como quem o opera.',
+    agentsCreate: '+ Criar agente',
+    agentsCreationOff: 'A organização desligou a criação de agentes. Você continua cuidando dos que já opera.',
     resetTitle: 'Redefinir o acesso da conta',
     resetDesc: 'Recomeça do zero. Você entra de novo aqui e em qualquer outro acesso.',
     resetWarning:
@@ -118,7 +129,6 @@ export const ptBR = {
     step3: 'Abra o Tayet pelo ícone novo e entre com a sua conta',
     continueInBrowser: 'Continuar no navegador',
     notNow: 'Agora não',
-    section: 'Neste iPhone',
     row: 'Instalar na Tela de Início',
     rowHint: 'Para receber avisos de mensagens e de pedidos de aprovação',
   },
@@ -187,6 +197,15 @@ export const ptBR = {
     unknownAuthor: 'Alguém',
   },
   timeline: {
+    // A saída de agente (workspace.md §39 item 3; PLANO-ADMIN §0.9.2 C-a a C-f, §8.13 P10).
+    agentExit: {
+      transfer: '{agent} saiu: foi transferido para {person}, que não participa desta conversa.',
+      transferNoName: '{agent} saiu: passou para outra pessoa, que não participa desta conversa.',
+      removal: '{agent} saiu: foi removido da organização.',
+      operator: '{agent} saiu: {person}, que o opera, o tirou desta conversa.',
+      operatorByYou: '{agent} saiu: você o tirou desta conversa.',
+      operatorNoName: '{agent} saiu: quem o opera o tirou desta conversa.',
+    },
     messages: 'Mensagens',
     empty: 'Nenhuma mensagem ainda.',
     loadOlder: 'Carregar mensagens anteriores',
@@ -261,6 +280,14 @@ export const ptBR = {
     // The counter of a card that asks for several answers, while it still takes answers.
     needs: 'Pede {n} respostas',
     progress: '{k} de {n} respostas',
+    // ADR-121 dec. 9: a linha de quem pode responder (workspace.md §41.3 e a errata do §42). Os nomes saem
+    // por uma lista só, na conjunção da língua: "você" primeiro, "mais {n}" como último item.
+    whoOne: 'Só {name} pode responder',
+    whoMany: 'Só {names} podem responder',
+    whoSelf: 'Só você pode responder',
+    whoNamed: 'Só quem foi nomeado pode responder',
+    whoYou: 'você',
+    whoMore: 'mais {n}',
   },
   // "Aguardando você" (workspace.md §23.2 item 5, §23.4, §23.11; PLANO-MOBILE §0.20 V5, V6 e V8).
   awaiting: {
@@ -493,9 +520,18 @@ export const ptBR = {
     reissueTitle: 'Reemitir credencial de {name}',
     removeTitle: 'Remover {name}',
     intro: 'Um agente é identificado como agente em toda conversa. Você fica registrado como quem o opera.',
+
+    // O campo Operador do criar da Admin (account-access.md §18.4 item 4; PLANO-ADMIN §8.16 N4, N5).
+    fieldOperator: 'Operador',
+    operatorSelf: 'Você ({name})',
+    introOther:
+      'Um agente é identificado como agente em toda conversa. {name} passa a responder por ele, encontra o agente em Sua conta e gera a credencial lá.',
+    operatorNotMember: 'Esta pessoa não pode operar agentes. Escolha outra.',
     fieldName: 'Nome',
     fieldColor: 'Cor',
     nameInUse: 'Já existe alguém com esse nome no workspace. Escolha outro.',
+    // PLANO-ADMIN §8.15 B2, §8.17 S4: a política desligou a criação com o diálogo aberto.
+    policyOff: 'A organização desligou a criação de agentes.',
     // criado / reemitido: o comando inteiro (§11.5).
     command: 'Comando',
     copy: 'Copiar',
@@ -503,6 +539,10 @@ export const ptBR = {
     nodeRequirement: 'Precisa do Node.js 22 ou mais recente.',
     createdIntro: 'Rode este comando na máquina em que o agente vai trabalhar. Depois, adicione-o às conversas em que ele deve atuar.',
     reissuedIntro: 'A credencial anterior já não funciona. Reinicie o agente com este comando.',
+    // gerado (account-access.md §18.4 item 3), com a intro do L3 (PLANO-ADMIN §8.13).
+    generatedTitle: 'Credencial nova',
+    generatedIntro:
+      'Este agente está sem credencial. Rode este comando na máquina em que ele vai trabalhar: ele volta às conversas em que já estava.',
     credentialOnce: 'A credencial não será mostrada de novo.',
     cancel: 'Cancelar',
     create: 'Criar agente',
@@ -513,6 +553,26 @@ export const ptBR = {
     reissueBody: 'A credencial atual para de funcionar agora. O agente só volta a trabalhar com a nova credencial.',
     removeBody: '{name} sai de todas as conversas e a credencial para de funcionar. As mensagens que enviou continuam visíveis.',
     failed: 'Não deu para concluir agora. Tente de novo.', // sem artboard — fidelidade pendente
+    // O editar do operador (account-access.md §18.4 itens 1 e 2, §22; PLANO-ADMIN §8.19 X2, X3, X5, X7). "Carregando…" é
+    // `channel.loading`, "Tentar de novo" é `timeline.retry` e "Você" é `timeline.you`.
+    conversations: 'Conversas',
+    takeOut: 'Tirar desta conversa',
+    conversationsEmpty: 'Este agente não está em nenhuma conversa.', // sem artboard (X3)
+    conversationsFailed: 'Não foi possível carregar as conversas.', // sem artboard (X3)
+    directWith: 'Mensagem direta com {name}', // sem artboard (X2)
+    directWithYou: 'Mensagem direta com você',
+    conversationMore: 'mais {n}', // sem artboard (X2)
+    conversationAlone: 'Conversa sem outras pessoas', // sem artboard (X2)
+    takeOutTitle: 'Tirar {agent} de {conversation}?',
+    takeOutDirectTitle: 'Tirar {agent} da mensagem direta com {name}?', // sem artboard (X5)
+    takeOutDirectYouTitle: 'Tirar {agent} da mensagem direta com você?', // sem artboard (X5)
+    takeOutBody: 'O agente sai desta conversa, e quem está nela vê que quem o opera o tirou. Você pode colocá-lo de volta depois.',
+    takeOutConfirm: 'Tirar',
+    busy: 'O agente ainda está saindo de outras conversas. Tente de novo em instantes.', // sem artboard (X5)
+    removeAgent: 'Remover agente',
+    // A tela `agente` no estreito (account-access.md §18.5 item 3; PLANO-ADMIN §8.21 Z3).
+    youOperate: 'Você opera este agente',
+    nameColorCredential: 'Nome, cor e credencial',
     colors: {
       areia: 'Areia',
       petroleo: 'Petróleo',
@@ -528,7 +588,6 @@ export const ptBR = {
   },
   // Manifesto account-access.md §9.5. Sem artboard: a ação do convite pendente (§9.2 g) e a falha parcial.
   people: {
-    orgSection: 'Organização',
     title: 'Pessoas',
     summaryPeople: { one: '{n} pessoa', other: '{n} pessoas' },
     summaryGuests: { one: '{n} convidado', other: '{n} convidados' },
@@ -612,11 +671,54 @@ export const ptBR = {
     onlyYou: 'Só você administra a organização. Se você perder o acesso, ninguém mais consegue convidar nem remover pessoas.',
     addAdmin: 'Adicionar admin',
     adminsFailed: 'Não foi possível carregar os admins. Tente de novo.', // sem artboard — V5
+    // Agentes na Admin (organization-admin.md §8.3 itens 1 a 4; ADR-120, Proposto). Copy verbatim do manifesto;
+    // a lista de agentes do confirm nomeia o grupo pelo rótulo do artboard.
+    orphan: 'Sem operador',
+    orphanMeta: 'Quem o operava saiu da organização.',
+    transfer: 'Transferir',
+    transferTitle: 'Transferir {name}',
+    transferBody: 'Escolha quem passa a responder pelo agente. A credencial atual para de funcionar na hora.',
+    transferOrphanBody:
+      'Ninguém responde por este agente desde que quem o operava saiu da organização. Escolha quem passa a responder por ele.',
+    transferTo: 'Para quem',
+    transferPlaceholder: 'Escolha uma pessoa da organização',
+    transferPeople: 'Pessoas da organização',
+    transferCountsOne: 'O agente continua em {n} conversas em que {name} está e sai de {m}.',
+    transferCountsMany: 'Os agentes continuam em {n} conversas em que {name} está e saem de {m}.',
+    transferNoteOne: '{name} encontra o agente em Sua conta e gera a credencial nova lá.',
+    transferNoteMany: '{name} encontra os agentes em Sua conta e gera as credenciais novas lá.',
+    agentsQuestionOne: 'O que fazer com o agente de {first}?',
+    agentsQuestionMany: 'O que fazer com os {n} agentes de {first}?',
+    agentsOf: 'Agentes operados por {name}',
+    andMore: 'e mais {n}',
+    removeAlong: 'Remover junto',
+    removeAlongHintOne: 'Ele deixa todas as conversas e a credencial para de funcionar.',
+    removeAlongHintMany: 'Eles deixam todas as conversas e as credenciais param de funcionar.',
+    transferAlong: 'Transferir para outra pessoa',
+    transferAlongHintOne: 'A credencial atual para de funcionar. Quem receber gera outra.',
+    transferAlongHintMany: 'As credenciais atuais param de funcionar. Quem receber gera outras.',
+    removeAndTransfer: 'Remover e transferir',
+
+    // A página "Agentes" (organization-admin.md §8.3 itens 5 e 6; ADR-120, Proposto). Copy verbatim do manifesto.
+    agents: 'Agentes',
+    agentsSubtitle: 'Os agentes que trabalham com vocês e quem responde por cada um.',
+    policyLabel: 'Membros podem criar agentes',
+    policyOn: 'Quem faz parte da organização cria e opera os próprios agentes em Sua conta. Convidados não criam.',
+    policyOff:
+      'Só admins criam agentes. Os agentes que já existem continuam funcionando, e quem os opera continua cuidando deles em Sua conta.',
+    // PLANO-ADMIN §8.17 S9: a falha do interruptor da política, com chave própria.
+    policyFailed: 'Não foi possível concluir. Tente de novo.',
+    colAgent: 'Agente',
+    colOperator: 'Operador',
+    colConversations: 'Conversas',
+    inConversations: { one: 'em {n} conversa', other: 'em {n} conversas' },
+    agentsEmpty: 'Nenhum agente ainda.',
+    agentsEmptyOn: 'Agentes criados por qualquer pessoa da organização aparecem aqui, com quem responde por cada um.',
+    agentsEmptyOff: 'Os agentes que você adicionar aparecem aqui, com quem responde por cada um.',
   },
   // Manifesto account-access.md §12.2 (ADR-096): copy do artboard DataExport, verbatim; o estado `falha` é o
   // §12.1 item 7. Os plurais saem do artboard (que só desenha o N) pelo §0.3.6 item 7 do PLANO-EXPORT-DADOS.
   dataExport: {
-    section: 'Seus dados',
     entry: 'Exportar seus dados',
     entrySummary: 'Uma cópia do que você enviou',
     desktopOnly: 'Disponível no computador',

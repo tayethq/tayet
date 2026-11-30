@@ -4,6 +4,7 @@ import type {
   AccessId,
   AgentCommand,
   AgentPanel,
+  AgentExit,
   Channel,
   ChannelId,
   ChannelPatch,
@@ -19,7 +20,11 @@ import type {
   NewAgent,
   AgentPatch,
   AgentColor,
+  AgentPolicy,
   OrgAccess,
+  OrgAgent,
+  AgentTransferCounts,
+  AgentsOnRemoval,
   PageCursor,
   Person,
   PersonInvite,
@@ -46,6 +51,20 @@ import type { NewAccess } from './components/NewAccessBanner'
 import type { KnownAccess } from './components/AccountSettings'
 import type { ResetStatus } from './components/ResetAccessBanner'
 import { getLocale } from './i18n'
+
+// ADR-120 (Proposto) dec. 9: an agent exit with the person's name. The ACL names the person only when it is the
+// agent's current operator in the organization channel, so the name comes from the organization's list (state
+// the sync delivered, no network); a person the list does not name leaves the line without a name.
+export type AgentExitLine = AgentExit & { personName?: string }
+
+async function exitLinesOf(acl: Acl, exits: AgentExit[]): Promise<AgentExitLine[]> {
+  if (!exits.some((e) => e.person !== undefined)) return exits
+  const names = new Map((await acl.listPeople().catch(() => [])).map((p) => [p.user.id, p.user.displayName.trim()]))
+  return exits.map((e) => {
+    const name = e.person !== undefined ? names.get(e.person) : undefined
+    return name ? { ...e, personName: name } : e
+  })
+}
 
 function indexUsers(members: RosterEntry[]): Record<string, User> {
   const out: Record<string, User> = {}
@@ -172,6 +191,10 @@ export interface ChatState {
   // ADR-091 (Proposto) dec. 12 (A3-5): the selected conversation's pinned panels, filtered and ordered by
   // the ACL (listPanels on select, then panels.changed). Empty while loading or when there are none.
   panels: AgentPanel[]
+  // ADR-120 (Proposto) dec. 9: the selected conversation's agent exits, in time order (listAgentExits on select,
+  // then agentExits.changed), each with the person's name when the ACL names a person and the organization
+  // knows that name. Empty while loading or when there are none.
+  agentExits: AgentExitLine[]
   // ADR-093 (Proposto), PLANO-AGENTES §0.3.24 item 1: the selected conversation's `/` commands, as the ACL
   // orders them (listCommands on select, then commands.changed). Empty while loading or when there are none.
   commands: AgentCommand[]
@@ -238,9 +261,17 @@ export interface ChatState {
   getOrgAccess: () => Promise<OrgAccess>
   setOrgAdmin: (user: UserId, admin: boolean) => Promise<void>
   invitePerson: (person: NewPerson) => Promise<PersonInvite>
-  removePerson: (user: UserId) => Promise<void>
+  removePerson: (user: UserId, agents?: AgentsOnRemoval) => Promise<void>
+  // ADR-120 (Proposto): the agents' reads and the transfer, pass-throughs to the barrel.
+  getOrgAgents: () => Promise<OrgAgent[]>
+  previewAgentTransfer: (agent: UserId, to: UserId) => Promise<AgentTransferCounts>
+  transferAgent: (agent: UserId, to: UserId) => Promise<AgentTransferCounts>
   // ADR-086 (Proposto): agent management, pass-throughs to the barrel.
-  createAgent: (name: string, color: AgentColor) => Promise<NewAgent>
+  createAgent: (name: string, color: AgentColor, operator?: UserId) => Promise<NewAgent>
+  // ADR-120 (Proposto) dec. 2: the organization's agent-creation policy, following agentPolicy.changed, and its
+  // write (admin only).
+  agentPolicy: AgentPolicy
+  setAgentPolicy: (policy: AgentPolicy) => Promise<void>
   updateAgent: (user: UserId, patch: AgentPatch) => Promise<void>
   reissueAgent: (user: UserId) => Promise<{ token: string }>
   removeAgent: (user: UserId) => Promise<void>
@@ -373,6 +404,7 @@ export function useChat(acl: Acl, { narrow = false }: { narrow?: boolean } = {})
   const [selectedId, setSelectedId] = useState<ChannelId | undefined>(undefined)
   const [messages, setMessages] = useState<Message[]>([])
   const [panels, setPanels] = useState<AgentPanel[]>([])
+  const [agentExits, setAgentExits] = useState<AgentExitLine[]>([])
   const [commands, setCommands] = useState<AgentCommand[]>([])
   const [usersById, setUsersById] = useState<Record<string, User>>({})
   // ADR-039: self-identity, resolved once at boot (mirrors getChannels). Opaque domain User — the
@@ -403,6 +435,7 @@ export function useChat(acl: Acl, { narrow = false }: { narrow?: boolean } = {})
   // no connect; atualizados em account.newAccess para o acesso recém-aparecido também entrar na lista.
   const [accesses, setAccesses] = useState<KnownAccess[]>([])
   const [orgAdmin, setIsOrgAdmin] = useState(false)
+  const [agentPolicy, setPolicyState] = useState<AgentPolicy>('admins')
   const [people, setPeople] = useState<Person[]>([])
   // ADR-019: device.attention raised — the recovery hit the interactive wall and the user must
   // reset. A single boolean: the offer is for THIS session, deduped by nature. Cleared when a reset
@@ -516,20 +549,25 @@ export function useChat(acl: Acl, { narrow = false }: { narrow?: boolean } = {})
   )
   const filesByMessageId = useRef<Map<string, File>>(new Map())
 
-  // ADR-083: the people list, only for an admin. A failure leaves the section absent.
+  // ADR-083: the people list, only for an admin. A failure leaves the section absent. ADR-120 (Proposto) dec. 2: the
+  // policy, for every session (S2, PLANO-ADMIN §8.17): the state the sync delivered, then every change the ACL
+  // reports. The Admin's "Agentes" reads it, and "Sua conta" shows "+ Criar agente" by it.
   useEffect(() => {
     let alive = true
-    let unsub = (): void => {}
+    let admin = false
     const read = coalesce(() => {
       void acl.listPeople().then((list) => alive && setPeople(list)).catch(() => {})
     })
+    setPolicyState(acl.getAgentPolicy())
+    const unsub = acl.subscribe((e) => {
+      if (e.t === 'agentPolicy.changed') setPolicyState(e.policy)
+      else if (e.t === 'people.changed' && admin) read()
+    })
     void (async () => {
       if (!(await acl.isOrgAdmin()) || !alive) return
+      admin = true
       setIsOrgAdmin(true)
       read()
-      unsub = acl.subscribe((e) => {
-        if (e.t === 'people.changed') read()
-      })
     })().catch(() => {})
     return () => {
       alive = false
@@ -772,6 +810,19 @@ export function useChat(acl: Acl, { narrow = false }: { narrow?: boolean } = {})
         },
         () => {},
       )
+    // The agent exits (ADR-120 dec. 9): the same background read, then agentExits.changed below.
+    // A later list wins over an earlier one still resolving its names.
+    setAgentExits([])
+    let exitsSeq = 0
+    const showExits = (list: AgentExit[]): void => {
+      const seq = ++exitsSeq
+      void exitLinesOf(acl, list).then((lines) => {
+        if (alive && seq === exitsSeq) setAgentExits(lines)
+      })
+    }
+    void Promise.resolve()
+      .then(() => acl.listAgentExits(id))
+      .then(showExits, () => {})
     // The conversation's commands (A4-4): the same background read, then commands.changed below.
     setCommands([])
     void Promise.resolve()
@@ -829,6 +880,7 @@ export function useChat(acl: Acl, { narrow = false }: { narrow?: boolean } = {})
         void acl.getMembers(id).then((ms) => alive && setUsersById(indexUsers(ms)))
       else if (e.t === 'channel.changed') setUnreadTick((t) => t + 1)
       else if (e.t === 'panels.changed') setPanels(e.panels)
+      else if (e.t === 'agentExits.changed') showExits(e.exits)
       else if (e.t === 'commands.changed') setCommands(e.commands)
     })
     return () => {
@@ -1417,11 +1469,21 @@ export function useChat(acl: Acl, { narrow = false }: { narrow?: boolean } = {})
     [acl, orgVerb],
   )
   const invitePerson = useCallback((person: NewPerson) => orgVerb(() => acl.invitePerson(person)), [acl, orgVerb])
-  const removePerson = useCallback((user: UserId) => orgVerb(() => acl.removePerson(user)), [acl, orgVerb])
-  const createAgent = useCallback(
-    (name: string, color: AgentColor) => orgVerb(() => acl.createAgent(name, color)),
+  const removePerson = useCallback(
+    (user: UserId, agents?: AgentsOnRemoval) => orgVerb(() => acl.removePerson(user, agents)),
     [acl, orgVerb],
   )
+  const getOrgAgents = useCallback(() => orgVerb(() => acl.getOrgAgents()), [acl, orgVerb])
+  const previewAgentTransfer = useCallback(
+    (agent: UserId, to: UserId) => orgVerb(() => acl.previewAgentTransfer(agent, to)),
+    [acl, orgVerb],
+  )
+  const transferAgent = useCallback((agent: UserId, to: UserId) => orgVerb(() => acl.transferAgent(agent, to)), [acl, orgVerb])
+  const createAgent = useCallback(
+    (name: string, color: AgentColor, operator?: UserId) => orgVerb(() => acl.createAgent(name, color, operator)),
+    [acl, orgVerb],
+  )
+  const setAgentPolicy = useCallback((policy: AgentPolicy) => orgVerb(() => acl.setAgentPolicy(policy)), [acl, orgVerb])
   const updateAgent = useCallback(
     (user: UserId, patch: AgentPatch) => orgVerb(() => acl.updateAgent(user, patch)),
     [acl, orgVerb],
@@ -1446,6 +1508,7 @@ export function useChat(acl: Acl, { narrow = false }: { narrow?: boolean } = {})
     selectedId,
     messages,
     panels,
+    agentExits,
     commands,
     usersById,
     currentUser,
@@ -1468,7 +1531,12 @@ export function useChat(acl: Acl, { narrow = false }: { narrow?: boolean } = {})
     setOrgAdmin,
     invitePerson,
     removePerson,
+    getOrgAgents,
+    previewAgentTransfer,
+    transferAgent,
     createAgent,
+    agentPolicy,
+    setAgentPolicy,
     updateAgent,
     reissueAgent,
     removeAgent,

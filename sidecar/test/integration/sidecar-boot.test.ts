@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs'
 import { mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { ESCROW_URL, HS_URL, mintOidcSession, stackUp, startWellKnown, until, whoamiStatus } from '../support/stack'
+import { ESCROW_URL, HS_URL, joinOrgChannel, mintOidcSession, stackUp, startWellKnown, until, whoamiStatus } from '../support/stack'
 import { evt, startSidecar, type SidecarProcess } from '../support/sidecar-process'
 import { startHuman, type Human } from '../support/human'
 import { conversationToken } from '../../src/api/ids'
@@ -38,6 +38,7 @@ describe.skipIf(!STACK)('sidecar S-b1 ↔ stack: boot, lock, revocation (ADR-087
 
   beforeAll(async () => {
     alice = (await mintOidcSession('alice', 'alicepass123')).accessToken
+    await joinOrgChannel(alice)
     const res = await escrow('POST', '', { name: `Sidecar Probe ${rand()}` })
     expect(res.status).toBe(201)
     agent = (await res.json()) as NonNullable<typeof agent>
@@ -195,6 +196,7 @@ describe.skipIf(!STACK)('sidecar S-h ↔ stack: self-reissue on store loss (§0.
 
   beforeAll(async () => {
     alice = (await mintOidcSession('alice', 'alicepass123')).accessToken
+    await joinOrgChannel(alice)
     person = await startHuman(alice)
     wellKnown = await startWellKnown(HS_URL)
     a = await createAgent()

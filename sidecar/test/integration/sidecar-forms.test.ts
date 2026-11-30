@@ -14,7 +14,7 @@ import {
   type FormRelated,
 } from '@tayet/shared/internal'
 import type { FormField, FormValues } from '@tayet/shared'
-import { ESCROW_URL, HS_URL, mintOidcSession, stackUp, startWellKnown, until } from '../support/stack'
+import { ESCROW_URL, HS_URL, joinOrgChannel, mintOidcSession, stackUp, startWellKnown, until } from '../support/stack'
 import { startHuman, type Human, type SeenEvent } from '../support/human'
 import { conversationToken, personToken } from '../../src/api/ids'
 import { main } from '../../src/boot'
@@ -95,6 +95,7 @@ describe.skipIf(!STACK)('sidecar forms ↔ stack: the core facade, the listener,
 
   beforeAll(async () => {
     alice = (await mintOidcSession('alice', 'alicepass123')).accessToken
+    await joinOrgChannel(alice)
     const res = await escrow('POST', '', { name: `Sidecar Forms ${rand()}` })
     expect(res.status).toBe(201)
     agent = (await res.json()) as { userId: string; token: string }

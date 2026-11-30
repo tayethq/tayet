@@ -77,7 +77,8 @@ export type McpWaitForMentionResult =
 // `markdown`: default true, as send_message. `options`: 1 to 25, `id` [a-z0-9_-]{1,32} unique, at most one
 // `primary` (the native POST's rules). Answers the card as a message (`approval.state: 'open'`).
 // `needed`: 2 to 10, the card asks for that many answers (the answer then carries `approval.needed` and
-// an empty `approval.answers`).
+// an empty `approval.answers`). `answerers`: 1 to 25 people (`U…`) in the conversation, the only ones whose
+// answer counts; they are mentioned, and the answer carries `approval.answerers`.
 export interface McpRequestApprovalArgs {
   conversation: string
   text: string
@@ -86,6 +87,7 @@ export interface McpRequestApprovalArgs {
   mentions?: string[]
   markdown?: boolean
   needed?: number
+  answerers?: string[]
 }
 export type McpRequestApprovalResult = ApiMessage
 

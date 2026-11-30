@@ -138,7 +138,6 @@ test('org admin: promote, the promoted opens the Admin, demote oneself, the last
       await expect(orgChannel(pageA)).toBeVisible()
       const account = await accountSettings(pageA)
       await expect(account.getByRole('button', { name: new RegExp(`^${ADMIN.entry}`) })).toHaveCount(0)
-      await expect(account.getByText(PEOPLE.section, { exact: true })).toHaveCount(0)
     })
 
     await test.step('6. davi, with other admins in the organization, may take his own role away (the confirm opens)', async () => {

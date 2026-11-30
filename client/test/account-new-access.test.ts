@@ -60,6 +60,7 @@ describe('account.newAccess — union member (ADR-018 §2.1)', () => {
         case 'member.changed':
         case 'content.unsupported':
         case 'panels.changed':
+        case 'agentExits.changed':
         case 'commands.changed':
         case 'form.opened':
         case 'form.changed':
@@ -72,6 +73,7 @@ describe('account.newAccess — union member (ADR-018 §2.1)', () => {
         case 'account.accessRecognized':
         case 'search.state':
         case 'people.changed':
+        case 'agentPolicy.changed':
         case 'approvals.awaiting':
           return 'account'
         // ADR-056: global per-person fact — channel-less like the account bucket, but about

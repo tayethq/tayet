@@ -169,3 +169,39 @@ describe('read side — a card that asks for several answers (ADR-104)', () => {
     expect((view.mock.calls[0] as unknown[] | undefined)?.[4]).toBeUndefined()
   })
 })
+
+// A card that names who may answer it: the read side hands the list to the view (account ids in), and with
+// no state readable the options come with the list as person tokens.
+describe('read side — a card that names who may answer', () => {
+  const namedCard = (sender: string, answerers: unknown): Partial<IEvent> => {
+    n += 1
+    return {
+      event_id: `$named${n}:tayet.local`,
+      room_id: ROOM_ID,
+      sender,
+      type: 'm.room.message',
+      origin_server_ts: 3000 + n,
+      content: { msgtype: 'io.tayet.approval', body: 'Publicar?', 'io.tayet.approval': { options: OPTIONS, answerers } },
+    }
+  }
+
+  it('the own card: the list reaches the view', async () => {
+    const { side, view } = harness([namedCard(ME, [ALICE])])
+    await side.facade.messages(CONVERSATION, {})
+    expect((view.mock.calls[0] as unknown[] | undefined)?.[5]).toEqual([ALICE])
+  })
+
+  it('a state that cannot be read leaves the options and the list as person tokens, no account id', async () => {
+    const { side, view } = harness([namedCard(OTHER, [ALICE])])
+    view.mockImplementationOnce(() => Promise.reject(new Error('down')))
+    const page = await side.facade.messages(CONVERSATION, {})
+    expect(page.messages[0]?.approval).toEqual({ options: OPTIONS, answerers: [personToken(ALICE)] })
+    expect(JSON.stringify(page)).not.toMatch(/@alice/)
+  })
+
+  it('a card without the list: the view gets none (unchanged)', async () => {
+    const { side, view } = harness([card(ME)])
+    await side.facade.messages(CONVERSATION, {})
+    expect((view.mock.calls[0] as unknown[] | undefined)?.[5]).toBeUndefined()
+  })
+})

@@ -888,6 +888,7 @@ describe('write routes: approval cards (A3-3)', () => {
   const fakeApprovals = () => {
     const calls: unknown[] = []
     const approvals: ApprovalFacade = {
+      checkAnswerers: () => Promise.resolve(),
       request: (c, r) => {
         calls.push(['request', c, r])
         return Promise.resolve(card({ text: r.text }))
@@ -1305,6 +1306,7 @@ describe('write routes: a card that asks for several answers (ADR-104)', () => {
   const fakeApprovals = () => {
     const calls: unknown[] = []
     const approvals: ApprovalFacade = {
+      checkAnswerers: () => Promise.resolve(),
       request: (c, r) => {
         calls.push(['request', c, r])
         return Promise.resolve(msg({ id: '1.000002', text: r.text, approval: { options, needed: r.needed, answers: [], state: 'open' } }))
@@ -1360,5 +1362,49 @@ describe('write routes: the probe on the reaction write (ADR-104 dec. 23)', () =
     expect((await send(port, base + encodeURIComponent('@nome:servidor.local'), { method: 'DELETE' })).status).toBe(204)
     expect(w.calls.filter((c) => c[0] === 'react').map((c) => c[3])).toEqual(['👍', '🎉', '✅', '❤️', '👍🏽', '🇧🇷', '👨‍👩‍👧', 'ok', 'Verificar'])
     expect(w.calls.filter((c) => c[0] === 'unreact').map((c) => c[3])).toEqual(['@nome:servidor.local'])
+  })
+})
+
+// A card that names who may answer it: `answerers` on the card's POST. The shape is checked here; who the
+// people are is the core's.
+describe('write routes: a card that names who may answer', () => {
+  const path = '/v1/conversations/CAAAAAAAAAA/approvals'
+  const options = [{ id: 'ok', label: 'OK' }]
+  const fakeApprovals = () => {
+    const calls: unknown[] = []
+    const approvals: ApprovalFacade = {
+      checkAnswerers: () => Promise.resolve(),
+      request: (c, r) => {
+        calls.push(['request', c, r])
+        return Promise.resolve(msg({ id: '1.000002', text: r.text, approval: { options, state: 'open', ...(r.answerers !== undefined && { answerers: r.answerers }) } }))
+      },
+      close: () => Promise.reject(new Error('unused')),
+      state: () => Promise.reject(new Error('unused')),
+    }
+    return { approvals, calls }
+  }
+
+  it('POST with `answerers` (and `needed`) reaches the facade; a malformed list → 400 invalid_argument, nothing sent', async () => {
+    const a = fakeApprovals()
+    const { port } = await start(fakeRead().read, { approvals: a.approvals })
+    const r = await send(port, path, { method: 'POST', ...json({ text: 'x', options, needed: 2, answerers: ['UAAAAAAAAAA', 'UBBBBBBBBBB'] }) })
+    expect(r.status).toBe(200)
+    expect(r.body).toMatchObject({ approval: { answerers: ['UAAAAAAAAAA', 'UBBBBBBBBBB'] } })
+    expect(a.calls).toEqual([['request', 'CAAAAAAAAAA', { text: 'x', options, needed: 2, answerers: ['UAAAAAAAAAA', 'UBBBBBBBBBB'] }]])
+    const many = Array.from({ length: 26 }, (_, i) => `U${String.fromCharCode(65 + (i % 26))}${'A'.repeat(8)}${String.fromCharCode(65 + Math.floor(i / 26))}`)
+    for (const [answerers, needed] of [
+      [[], undefined],
+      [many, undefined],
+      [['UAAAAAAAAAA', 'UAAAAAAAAAA'], undefined],
+      [['UAAAAAAAAAA'], 2],
+      [['@bob:tayet.local'], undefined],
+      ['UAAAAAAAAAA', undefined],
+      [null, undefined],
+      [[1], undefined],
+    ] as Array<[unknown, number | undefined]>) {
+      const r2 = await send(port, path, { method: 'POST', ...json({ text: 'x', options, answerers, ...(needed !== undefined && { needed }) }) })
+      expect([r2.status, errCode(r2)], JSON.stringify(answerers)).toEqual([400, 'invalid_argument'])
+    }
+    expect(a.calls).toHaveLength(1)
   })
 })

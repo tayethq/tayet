@@ -112,6 +112,8 @@ The documents themselves live in the private development repository.
 - ADR-116 — Conversa direta: marcador de nascimento `{ kind: 'direct' }` e leitura além do mapa (Aceito)
 - ADR-117 — Serviço de push próprio no compose: a regra do app chega ao servidor por uma marca na regra de push (Aceito)
 - ADR-118 — Serviço de organização: o serviço `org` recebe pessoas e agentes do escrow, que volta a ser só custódia, com as mesmas URLs atrás de `/escrow`; papel de admin e "sem acesso válido" numa leitura, promover e rebaixar com trava do último admin em processo; nome e logo com leitura pública (decorre do `PLANO-ADMIN.md` §0.8; revisa ADR-083/086/087/090/082/047; toca ADR-017/054/057/088/117) (Proposto)
+- ADR-120 — Agentes na administração: membro cria os próprios agentes por política, admin transfere e remove com destino, órfão detectável, saídas com motivo em segundo plano pelo próprio agente, operador tira o agente de qualquer conversa (decorre do `PLANO-ADMIN.md` §0.9 e §0.10; revisa ADR-086/090; cumpre ADR-090 dec. 8; toca ADR-118) (Aceito)
+- ADR-121 — Cartão de aprovação com quem pode responder: o cartão declara a lista de pessoas (decorre da issue pública `tayethq/tayet#6`; altera ADR-091 dec. 3 e ADR-104 dec. 5 para o cartão com lista) (Aceito)
 
 ## Plans
 
@@ -154,4 +156,4 @@ The documents themselves live in the private development repository.
 
 ---
 
-103 architecture decision records, 36 plans, tree c22145051919f3e2ac3b3472af64a9c89e81a896.
+105 architecture decision records, 36 plans, tree b1ef55cd290229bb492ff70b88a18e70c6bae2d5.

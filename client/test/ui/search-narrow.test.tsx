@@ -62,6 +62,8 @@ function fakeAcl(opts: Opts = {}) {
     // The missing message is never in a page: the jump walks nothing (no cursor) and gives up.
     getTimeline: async (id: ChannelId, o?: { thread?: MessageId }) =>
       o?.thread ? { items: [IN_THREAD] } : { items: id === B.id ? [ROOT, IN_B] : [] },
+    // ADR-120 dec. 2 (PLANO-ADMIN §8.17 S2): useChat reads the policy for every session.
+    getAgentPolicy: () => 'admins' as const,
     subscribe: (fn: (e: DomainEvent) => void) => {
       globals.add(fn)
       return () => globals.delete(fn)

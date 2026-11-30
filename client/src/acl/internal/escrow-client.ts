@@ -66,14 +66,47 @@ export type PersonInviteOutcome =
 
 export type PersonRemoveOutcome = { kind: 'removed' } | { kind: 'rejected' } | { kind: 'forbidden' } | { kind: 'unavailable' }
 
-// Agentes (ADR-086). O token sai daqui só no 201 de create/reissue, exibido uma vez pela UI; nunca
-// logado nem guardado. 409 é colisão de nome (dec. 6); 502/504 'unavailable' (repetir conclui).
-export type AgentCreateOutcome =
-  | { kind: 'created'; userId: string; token: string }
-  | { kind: 'name_taken' }
+// ADR-120 (Proposto) dec. 4: the removal of a person says what happens to the agents the person operates, as
+// the body of the DELETE. 409 `operates_agents` (no choice, live agents) and `not_member` (a destination that
+// cannot operate agents) are read from the body's `reason`; any other 409 is a refusal, not a retry.
+export type AgentsChoice = { agents: 'remove' } | { agents: 'transfer'; to: string }
+export type PersonRemovalOutcome =
+  | PersonRemoveOutcome
+  | { kind: 'operates_agents' }
+  | { kind: 'not_member' }
+
+// ADR-120 (Proposto) dec. 3 and 11: the agents' reads and the transfer, in raw ids (the ACL brands them).
+export type OrgAgentsOutcome =
+  | { kind: 'agents'; agents: Array<{ userId: string; conversations: number; orphan: boolean }> }
   | { kind: 'rejected' }
   | { kind: 'forbidden' }
   | { kind: 'unavailable' }
+export type OwnAgentsOutcome =
+  | { kind: 'agents'; agents: Array<{ userId: string; conversations: number; needsCredential: boolean }> }
+  | { kind: 'rejected' }
+  | { kind: 'forbidden' }
+  | { kind: 'unavailable' }
+export type TransferOutcome =
+  | { kind: 'counts'; stays: number; leaves: number }
+  | { kind: 'not_member' }
+  | { kind: 'rejected' }
+  | { kind: 'forbidden' }
+  | { kind: 'unavailable' }
+
+// Agentes (ADR-086). O token sai daqui só no 201 de create/reissue, exibido uma vez pela UI; nunca
+// logado nem guardado. 502/504 'unavailable' (repetir conclui). ADR-120 (Proposto) dec. 1: com outra pessoa
+// como `operator`, o 201 vem sem token; o 409 se lê pelo `reason` (`name_taken`, `not_member`; outro motivo é
+// recusa) e o 403 com `reason: 'policy'` é a política, que não fecha a superfície.
+export type AgentCreateOutcome =
+  | { kind: 'created'; userId: string; token?: string }
+  | { kind: 'name_taken' }
+  | { kind: 'not_member' }
+  | { kind: 'policy' }
+  | { kind: 'rejected' }
+  | { kind: 'forbidden' }
+  | { kind: 'unavailable' }
+// ADR-120 (Proposto) dec. 2: a escrita da política, só admin.
+export type PolicyWriteOutcome = { kind: 'written' } | { kind: 'rejected' } | { kind: 'forbidden' } | { kind: 'unavailable' }
 export type AgentUpdateOutcome =
   | { kind: 'updated' }
   | { kind: 'name_taken' }
@@ -82,6 +115,29 @@ export type AgentUpdateOutcome =
   | { kind: 'unavailable' }
 export type AgentReissueOutcome =
   | { kind: 'reissued'; token: string }
+  | { kind: 'rejected' }
+  | { kind: 'forbidden' }
+  | { kind: 'unavailable' }
+
+// ADR-120 (Proposto) dec. 10 (PLANO-ADMIN §8.19 X1): the operator's read of the agent's conversations and the single
+// exit, in raw ids (the ACL brands them). 403 is 'forbidden' (not the operator; the ACL does not read it as the
+// organization role). On the exit, 200 and 404 both mean the agent is not there any more; 409 `busy` is the exits job in
+// progress, any other 409 a refusal; 502 (the step) and 504 are 'unavailable'.
+export type AgentConversationRow = {
+  id: string
+  kind: 'direct' | 'group' | 'channel'
+  name?: string
+  members?: Array<{ userId: string; name: string }>
+  others?: number
+}
+export type AgentConversationsOutcome =
+  | { kind: 'conversations'; conversations: AgentConversationRow[] }
+  | { kind: 'rejected' }
+  | { kind: 'forbidden' }
+  | { kind: 'unavailable' }
+export type AgentLeaveOutcome =
+  | { kind: 'left' }
+  | { kind: 'busy' }
   | { kind: 'rejected' }
   | { kind: 'forbidden' }
   | { kind: 'unavailable' }
@@ -123,13 +179,20 @@ export interface EscrowClientOpts {
 export interface PeopleClient {
   isAdmin(): Promise<boolean>
   invite(person: { email: string; name: string; kind: PersonKind }): Promise<PersonInviteOutcome>
-  remove(userId: string): Promise<PersonRemoveOutcome>
-  createAgent(agent: { name: string; color: AgentColor }): Promise<AgentCreateOutcome>
+  remove(userId: string, choice?: AgentsChoice): Promise<PersonRemovalOutcome>
+  createAgent(agent: { name: string; color: AgentColor; operator?: string }): Promise<AgentCreateOutcome>
   updateAgent(userId: string, patch: { name?: string; color?: AgentColor }): Promise<AgentUpdateOutcome>
   reissueAgent(userId: string): Promise<AgentReissueOutcome>
   removeAgent(userId: string): Promise<PersonRemoveOutcome>
   access(): Promise<OrgAccessOutcome>
   setAdmin(userId: string, admin: boolean): Promise<SetAdminOutcome>
+  orgAgents(): Promise<OrgAgentsOutcome>
+  ownAgents(): Promise<OwnAgentsOutcome>
+  previewTransfer(userId: string, to: string): Promise<TransferOutcome>
+  transfer(userId: string, to: string): Promise<TransferOutcome>
+  setPolicy(agents: 'members' | 'admins'): Promise<PolicyWriteOutcome>
+  agentConversations(userId: string): Promise<AgentConversationsOutcome>
+  leaveConversation(userId: string, conversation: string): Promise<AgentLeaveOutcome>
 }
 
 // O escrow espera até 20 s por escrita sob 429 (ADR-083, addendum), e um convite faz mais de uma.
@@ -290,10 +353,19 @@ export function createPeopleClient(opts: EscrowClientOpts & { timeoutMs?: number
       }
     },
 
-    async remove(userId): Promise<PersonRemoveOutcome> {
+    async remove(userId, choice): Promise<PersonRemovalOutcome> {
       try {
-        const res = await request(`${url}/${encodeURIComponent(userId)}`, { method: 'DELETE' })
-        return res.status === 200 ? { kind: 'removed' } : { kind: failure(res) }
+        const res = await request(`${url}/${encodeURIComponent(userId)}`, {
+          method: 'DELETE',
+          ...(choice !== undefined && { body: JSON.stringify(choice) }),
+        })
+        if (res.status === 200) return { kind: 'removed' }
+        if (res.status === 409) {
+          const reason = await reasonOf(res)
+          if (reason === 'operates_agents' || reason === 'not_member') return { kind: reason }
+          return { kind: 'rejected' }
+        }
+        return { kind: failure(res) }
       } catch {
         return { kind: 'unavailable' }
       }
@@ -302,10 +374,17 @@ export function createPeopleClient(opts: EscrowClientOpts & { timeoutMs?: number
     async createAgent(agent): Promise<AgentCreateOutcome> {
       try {
         const res = await request(agentsUrl, { method: 'POST', body: JSON.stringify(agent) })
-        if (res.status === 409) return { kind: 'name_taken' }
+        if (res.status === 409) {
+          const reason = await reasonOf(res)
+          return reason === 'name_taken' || reason === 'not_member' ? { kind: reason } : { kind: 'rejected' }
+        }
+        if (res.status === 403) return (await reasonOf(res)) === 'policy' ? { kind: 'policy' } : { kind: 'forbidden' }
         if (res.status !== 201) return { kind: failure(res) }
         const body = (await res.json()) as { userId?: unknown; token?: unknown }
-        if (typeof body.userId !== 'string' || typeof body.token !== 'string') return { kind: 'unavailable' }
+        if (typeof body.userId !== 'string') return { kind: 'unavailable' }
+        // Created for someone else: the 201 carries no credential (ADR-120 dec. 1). For this session it must.
+        if (agent.operator !== undefined) return { kind: 'created', userId: body.userId }
+        if (typeof body.token !== 'string') return { kind: 'unavailable' }
         return { kind: 'created', userId: body.userId, token: body.token }
       } catch {
         return { kind: 'unavailable' }
@@ -373,8 +452,130 @@ export function createPeopleClient(opts: EscrowClientOpts & { timeoutMs?: number
         return { kind: 'unavailable' }
       }
     },
+
+    async orgAgents(): Promise<OrgAgentsOutcome> {
+      try {
+        const res = await request(`${orgUrl}/agents`, { method: 'GET' })
+        if (res.status !== 200) return { kind: failure(res) }
+        const list = ((await res.json()) as { agents?: unknown }).agents
+        const ok = Array.isArray(list) && list.every((a) => isAgentRow(a) && typeof (a as { orphan?: unknown }).orphan === 'boolean')
+        return ok ? { kind: 'agents', agents: list as Array<{ userId: string; conversations: number; orphan: boolean }> } : { kind: 'unavailable' }
+      } catch {
+        return { kind: 'unavailable' }
+      }
+    },
+
+    async ownAgents(): Promise<OwnAgentsOutcome> {
+      try {
+        const res = await request(`${agentsUrl}/mine`, { method: 'GET' })
+        if (res.status !== 200) return { kind: failure(res) }
+        const list = ((await res.json()) as { agents?: unknown }).agents
+        const ok =
+          Array.isArray(list) && list.every((a) => isAgentRow(a) && typeof (a as { needsCredential?: unknown }).needsCredential === 'boolean')
+        return ok
+          ? { kind: 'agents', agents: list as Array<{ userId: string; conversations: number; needsCredential: boolean }> }
+          : { kind: 'unavailable' }
+      } catch {
+        return { kind: 'unavailable' }
+      }
+    },
+
+    async previewTransfer(userId, to): Promise<TransferOutcome> {
+      try {
+        const res = await request(`${agentsUrl}/${encodeURIComponent(userId)}/transfer?to=${encodeURIComponent(to)}`, { method: 'GET' })
+        return await transferOutcome(res)
+      } catch {
+        return { kind: 'unavailable' }
+      }
+    },
+
+    async transfer(userId, to): Promise<TransferOutcome> {
+      try {
+        const res = await request(`${agentsUrl}/${encodeURIComponent(userId)}/transfer`, { method: 'POST', body: JSON.stringify({ to }) })
+        return await transferOutcome(res)
+      } catch {
+        return { kind: 'unavailable' }
+      }
+    },
+
+    async setPolicy(agents): Promise<PolicyWriteOutcome> {
+      try {
+        const res = await request(`${orgUrl}/policy`, { method: 'PUT', body: JSON.stringify({ agents }) })
+        return res.status === 200 ? { kind: 'written' } : { kind: failure(res) }
+      } catch {
+        return { kind: 'unavailable' }
+      }
+    },
+
+    async agentConversations(userId): Promise<AgentConversationsOutcome> {
+      try {
+        const res = await request(`${agentsUrl}/${encodeURIComponent(userId)}/conversations`, { method: 'GET' })
+        if (res.status !== 200) return { kind: failure(res) }
+        const list = ((await res.json()) as { conversations?: unknown }).conversations
+        // A 200 whose rows do not all have the shape is the service misbehaving: never a half-read list.
+        return Array.isArray(list) && list.every(isConversationRow)
+          ? { kind: 'conversations', conversations: list }
+          : { kind: 'unavailable' }
+      } catch {
+        return { kind: 'unavailable' }
+      }
+    },
+
+    async leaveConversation(userId, conversation): Promise<AgentLeaveOutcome> {
+      try {
+        const res = await request(
+          `${agentsUrl}/${encodeURIComponent(userId)}/conversations/${encodeURIComponent(conversation)}`,
+          { method: 'DELETE' },
+        )
+        if (res.status === 200 || res.status === 404) return { kind: 'left' }
+        if (res.status === 409) return (await reasonOf(res)) === 'busy' ? { kind: 'busy' } : { kind: 'rejected' }
+        return { kind: failure(res) }
+      } catch {
+        return { kind: 'unavailable' }
+      }
+    },
+  }
+
+  // 200 { stays, leaves }; 409 `not_member` (a destination that cannot operate agents); `same_operator` and any
+  // other reason are a refusal, not a retry.
+  async function transferOutcome(res: Response): Promise<TransferOutcome> {
+    if (res.status === 409) return (await reasonOf(res)) === 'not_member' ? { kind: 'not_member' } : { kind: 'rejected' }
+    if (res.status !== 200) return { kind: failure(res) }
+    const { stays, leaves } = (await res.json()) as { stays?: unknown; leaves?: unknown }
+    return isCount(stays) && isCount(leaves) ? { kind: 'counts', stays, leaves } : { kind: 'unavailable' }
   }
 }
+
+const isCount = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value) && value >= 0
+
+const isAgentRow = (value: unknown): boolean =>
+  typeof value === 'object' &&
+  value !== null &&
+  typeof (value as { userId?: unknown }).userId === 'string' &&
+  isCount((value as { conversations?: unknown }).conversations)
+
+const CONVERSATION_KINDS: ReadonlySet<unknown> = new Set(['direct', 'group', 'channel'])
+const isConversationRow = (value: unknown): value is AgentConversationRow => {
+  if (typeof value !== 'object' || value === null) return false
+  const { id, kind, name, members, others } = value as Record<string, unknown>
+  return (
+    typeof id === 'string' &&
+    CONVERSATION_KINDS.has(kind) &&
+    (name === undefined || typeof name === 'string') &&
+    (members === undefined ||
+      (Array.isArray(members) &&
+        members.every(
+          (m) =>
+            typeof m === 'object' &&
+            m !== null &&
+            typeof (m as { userId?: unknown }).userId === 'string' &&
+            typeof (m as { name?: unknown }).name === 'string',
+        ))) &&
+    (others === undefined || isCount(others))
+  )
+}
+
+const reasonOf = async (res: Response): Promise<unknown> => ((await res.json().catch(() => ({}))) as { reason?: unknown }).reason
 
 // The opaque version tag (D1 §2.2). The service emits an unquoted hex; we never parse it, only
 // echo it back in If-Match. Header name is case-insensitive per the spec.

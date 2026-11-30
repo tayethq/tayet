@@ -6,6 +6,7 @@ import { useLanguage } from './useLanguage'
 import { useDeviceNotifications } from './useDeviceNotifications'
 import { useSearch } from './useSearch'
 import { useAgentForm } from './useAgentForm'
+import { useOwnAgents } from './useOwnAgents'
 import { useAwaitingApprovals, useAwaitingScreen } from './useAwaiting'
 import { Workspace } from './components/Workspace'
 import { MediaProvider } from './MediaContext'
@@ -82,6 +83,7 @@ function Shell({ acl, onSignOut }: { acl: Acl; onSignOut: () => void }) {
   // ADR-117, addendum of 26/Nov/2026 (F1): the list's prompt and the row of "Your account" have one owner.
   const notifications = useDeviceNotifications(acl)
   const agentForm = useAgentForm(acl)
+  const ownAgents = useOwnAgents(acl)
   return (
     <MediaProvider resolve={(ref, variant) => acl.resolveMedia(ref, variant)}>
       <Workspace
@@ -90,6 +92,7 @@ function Shell({ acl, onSignOut }: { acl: Acl; onSignOut: () => void }) {
         onRestoreChannel={chat.unarchiveChannel}
         selectedChannelId={chat.selectedId}
         messages={chat.messages}
+        agentExits={chat.agentExits}
         panels={chat.panels}
         commands={chat.commands}
         usersById={chat.usersById}
@@ -140,7 +143,12 @@ function Shell({ acl, onSignOut }: { acl: Acl; onSignOut: () => void }) {
         onSetOrgAdmin={chat.setOrgAdmin}
         onInvitePerson={chat.invitePerson}
         onRemovePerson={chat.removePerson}
+        onGetOrgAgents={chat.getOrgAgents}
+        onPreviewAgentTransfer={chat.previewAgentTransfer}
+        onTransferAgent={chat.transferAgent}
         onCreateAgent={chat.createAgent}
+        agentPolicy={chat.agentPolicy}
+        onSetAgentPolicy={chat.setAgentPolicy}
         onUpdateAgent={chat.updateAgent}
         onReissueAgent={chat.reissueAgent}
         onRemoveAgent={chat.removeAgent}
@@ -160,6 +168,7 @@ function Shell({ acl, onSignOut }: { acl: Acl; onSignOut: () => void }) {
         onThemeChange={setTheme}
         language={language}
         notifications={notifications.row}
+        ownAgents={ownAgents}
         notificationsPrompt={notifications.prompt}
         newAccesses={chat.newAccesses}
         onDismissAccess={chat.dismissAccess}

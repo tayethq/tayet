@@ -609,11 +609,13 @@ async function run(cli: CliOptions, manifest?: SlackManifest): Promise<Core> {
   const [custodian, systemAccount] = [...infra]
   const cards = createCardReader(client, () => ({ custodian, systemAccount }), () => identity.userId)
   let sealCard: (roomId: string, eventId: string) => Promise<void> = () => Promise.reject(new Error('not ready'))
+  let cardAnswerers: (roomId: string, eventId: string) => Promise<string[]> = () => Promise.reject(new Error('not ready'))
   const watch = new ApprovalWatch({
     file: join(storeDir, FILES.approvals),
     reader: cards,
     locate: locateWith(resolver),
     seal: (roomId, eventId) => sealCard(roomId, eventId),
+    answerers: (roomId, eventId) => cardAnswerers(roomId, eventId),
     personToken: personTokenOf,
     emit: announce,
     log,
@@ -622,6 +624,7 @@ async function run(cli: CliOptions, manifest?: SlackManifest): Promise<Core> {
   const writeDeps = { client, resolver, enqueue: (job: Parameters<typeof queue.enqueue>[0]) => queue.enqueue(job), onRevoked: () => void revoke(), log }
   const approvals = createApprovalCore({ ...writeDeps, reader: cards, watch })
   sealCard = approvals.seal
+  cardAnswerers = approvals.answerersOf
   bindApprovals(approvals.approvalOf)
   // An agent's forms: written from a click on its own card or a command for it; a valid live submission goes
   // to one in-memory listener, outside the bus (nothing binds it here).

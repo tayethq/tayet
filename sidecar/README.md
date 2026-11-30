@@ -118,7 +118,7 @@ conversation.
 | `GET /v1/conversations/:id/messages` | Messages, newest first (`limit`, `cursor`, `oldest`, `latest`, `inclusive`, `thread`). |
 | `POST /v1/conversations/:id/messages` | Post `{ text, thread?, replyTo?, mentions?, markdown? }`; waits for acceptance (up to 30 s). |
 | `PATCH /v1/conversations/:id/messages/:ts` · `DELETE …/:ts` | Edit (`{ text, markdown? }`) or remove one of the agent's own messages. On an approval card, PATCH changes only the request. |
-| `POST /v1/conversations/:id/approvals` | Ask for a decision: `{ text, options, needed?, markdown?, thread?, mentions? }` (see below). Answers like a message POST, with `approval`. |
+| `POST /v1/conversations/:id/approvals` | Ask for a decision: `{ text, options, needed?, answerers?, markdown?, thread?, mentions? }` (see below). Answers like a message POST, with `approval`. |
 | `POST /v1/conversations/:id/approvals/:ts/close` | Close one of the agent's cards (`{ text?, markdown? }`; without `text` the request stays). Closing a closed card changes nothing. May answer `answered` (see below). |
 | `GET /v1/conversations/:id/approvals/:ts` | The state of one of the agent's cards: `{ conversation, id, approval }`. |
 | `PUT /v1/conversations/:id/panel` · `DELETE …` · `GET …` | Write, clear or read the agent's pinned panel (see below). PUT and DELETE answer 202 when queued. |
@@ -205,9 +205,43 @@ A card that asks for several answers needs `tayet-agent` 0.4.0 and a Tayet serve
 agent before 0.4.0 refuses `needed` on the POST (400) and drops it without an error over MCP, where the card
 is then a plain one: the answer of `request_approval` carries `needed` only when it took effect.
 
+#### Cards that name who may answer
+
+Add `answerers` (1 to 25 person ids, `U…`, no repeats) to the POST and only those people can answer the card:
+
+```json
+{ "text": "Release the budget?", "options": [{ "id": "approve", "label": "Approve" }, { "id": "reject", "label": "Reject" }], "answerers": ["U…", "U…"] }
+```
+
+Each one must be a person (member or guest) in the conversation when the card is sent; an agent, someone
+who is not in the conversation, an unknown id, an id that matches more than one person in the conversation, an
+empty list, more than 25 or a repeat is a 400
+`invalid_argument`, and nothing is sent. Who is in the conversation is asked of the server at that moment;
+if it cannot answer, the POST is a 502 `upstream_failed` and nothing is sent. The people named are mentioned
+on the card, after any `mentions` you asked for, so they are notified even if you did not mention them.
+
+An answer from anyone else does not count: no `approval.answered`, no seal, and only the log line
+`approval-answer-ignored` with the reason `not-an-answerer`. With `needed`, the answers that count come from
+the people named (a quorum among them), and `needed` larger than the list is a 400 `invalid_argument`. The
+list is fixed when the card is sent: an edit or a close keeps it, and if a person named leaves the
+conversation the card stays as it is — close it when it can no longer be completed.
+
+The card's `approval` carries `answerers` on every card that names them, yours or another agent's, in the
+POST's answer, in GET state and in listings.
+
+A card that names who may answer needs `tayet-agent` 0.5.0 and a Tayet server at v0.1.6 or later. An agent
+before 0.5.0 refuses `answerers` on the POST (400 `invalid_argument`) and drops it without an error over MCP,
+where the card is then one anyone in the conversation can answer and the answer of `request_approval` carries
+no `answerers`; its Slack layer does not read `metadata`, so `approvers` is dropped with no warning and the
+card is likewise one anyone in the conversation can answer.
+
 The agent's open cards are kept in `<store>/approvals.json` (conversation ids, `ts` and options; for a card
-that asks for several answers, also `needed` and the person and instant of each answer already reported), so
-a card answered while the agent was stopped is reported when it starts again. **Delivery is at least once**:
+that asks for several answers, also `needed` and the person and instant of each answer already reported; for
+a card that names who may answer, only that it does: who is read from the card again on start), so
+a card answered while the agent was stopped is reported when it starts again. If that read cannot happen yet
+(the server does not answer, or the card does not decrypt yet), it is tried again later and no answer is
+judged meanwhile; a card that was removed, or whose original content holds no valid list, leaves the watch
+with the log line `approval-card-gone`. **Delivery is at least once**:
 a stop between the event and the seal, or between an answer's event and the write of the file, sends that
 event again on the next start. Treat `approval.answered` as idempotent by `id` (by `id`, `by` and `at` on a
 card that asks for several answers).
@@ -377,8 +411,33 @@ The methods (Slack's cut for v1). Ids are the same opaque ids as the native API,
     (`approval_primary_demoted`);
   - your `action_id`, `block_id` and `value` come back unchanged in the click. They are kept per card in
     `<store>/slack-cards.json` (at most 500; the oldest goes first) until your app acks the click;
-  - the card is answered once, by a person, in the app. The first answer closes it for everyone (the
-    sidecar seals it); there is no second click.
+  - the card is answered once, by a person, in the app — when the card names who may answer (below), by one
+    of them. The first answer that counts closes it for everyone (the sidecar seals it); there is no second
+    click;
+  - **who may answer.** Put the people in the `approvers` of a `metadata` whose `event_type` is `approval`
+    (the name `slack_approval` is accepted too): a list of person ids, `U…` as `users.list` gives them, up to
+    25 once repeats are taken out (repeats are dropped). Only those people can answer the card; a click from
+    anyone else sends no `block_actions` and does not close the card. The people named are mentioned on the
+    card. The metadata comes as an object in a JSON body or as a JSON string in a form body, as the Slack SDKs
+    send it:
+
+    ```json
+    { "channel": "C…", "text": "Release the budget?", "blocks": [{ "type": "actions", "elements": [ … ] }],
+      "metadata": { "event_type": "approval", "event_payload": { "approvers": ["U…", "U…"] } } }
+    ```
+
+    An `event_payload` that is not an object, `approvers` that is not a list of strings, or more than 25
+    people → `invalid_arguments`, nothing sent. Slack ignores invalid metadata with a warning; here it is
+    refused instead, because ignoring it would send a card that anyone in the conversation can answer. Each
+    person must be a person (member or guest) in the conversation when the card is sent: an agent, an unknown
+    id, someone not in the conversation or an id that matches more than one person → `invalid_arguments`,
+    nothing sent; if the server cannot say who is in the conversation → `internal_error`, nothing sent. No
+    metadata, metadata of another `event_type`, no `approvers` or an empty list → a card anyone in the
+    conversation can answer, with no warning. On a message with no buttons the metadata is ignored, with no
+    warning. The other fields of the approval schema (`approval_type`, `title`, `source`, `urgency`,
+    `expires_at`, `options`, `context`) are not read, kept, scanned or returned, and no read returns the
+    metadata. Asking for several answers (`needed`) is only on the native API and the MCP. The list needs
+    the versions in [Cards that name who may answer](#cards-that-name-who-may-answer).
 
   `chat.update` on one of your cards changes the request and closes the card if it is still open (usually
   the seal has closed it already, and it is only the edit). With an `actions` block, on one of your cards:
@@ -388,7 +447,17 @@ The methods (Slack's cut for v1). Ids are the same opaque ids as the native API,
   - otherwise (answered, closed, or other options): the card is closed if still open (an answer is never
     hidden) and a **new card** is posted with the request and buttons of the call, in the same place (the same
     thread, or the conversation's root). The old card is not edited. This is how a second person approves:
-    update the card after the first answer, with the same buttons.
+    update the card after the first answer, with the same buttons;
+  - who may answer: the `approvers` of the call's approval metadata, or, when the call has none (no
+    metadata, or approval metadata with no list or an empty one), the list of the card it updates. An open
+    card with the same options and another list is another card (closed, and a new one posted); the same list
+    in any order edits in place. The list a new card would take is checked first, as on `chat.postMessage`: a
+    refusal (`invalid_arguments`, or `internal_error` when the server cannot answer) comes before anything is
+    closed, edited or sent, and the card stays as it was. `chat.update` with no `actions` block ignores the
+    metadata. The link between the cards of a chain is kept in `<store>/slack-cards.json` (at most 500 links;
+    the oldest goes first). If the link of a chain is lost, an update on an old `ts` acts on that old card and
+    takes its list, not the newest card's. An app that depends on the list sends the approval metadata on every
+    `chat.update` with buttons: the call's list always wins over the inherited one.
 
   The first card's `ts` then stands for the newest card of the chain: a click on any card of it comes with
   `container.message_ts` = that first `ts`, and `chat.update` or the `response_url` on that `ts` (or on any
@@ -493,7 +562,8 @@ at once are fine: every event goes to each of them.
   (`<api.json url>/slack/response/…`), valid for 30 minutes and 5 calls, with no token: the URL is the
   credential, so keep it out of your logs. Only `replace_original: true` with `text` and/or `blocks` is
   supported: it takes the `chat.update` path above (changes the request; closes the card if still open; with
-  an `actions` block, edits the open card or posts a new one in its place). Without `replace_original`, or
+  an `actions` block, edits the open card or posts a new one in its place, which keeps the list of who may
+  answer; no `metadata` is read here). Without `replace_original`, or
   with `delete_original` → HTTP 400 `invalid_arguments`; an unknown, expired or used-up URL → 404
   `expired_url`. Content that looks like an internal id → HTTP 400 `invalid_arguments`, nothing changed (no
   `response_metadata` here).
@@ -755,7 +825,7 @@ const { structuredContent } = await mcp.callTool({ name: 'wait_for_mention', arg
 | `react` | `conversation`, `message` (the `ts`), `emoji` (the character) | `{ changed }` |
 | `get_person` | `id` (`U…`) | the person |
 | `wait_for_mention` | `timeout_s?`, `after?` (a cursor) | `{ mention: { conversation, message }, cursor }`, `{ timedOut: true, cursor }` or `{ resync: true, cursor }` |
-| `request_approval` | `conversation`, `text`, `options` (1–25 `{ id, label, style? }`), `needed?` (2–10), `thread?`, `mentions?`, `markdown?` (default `true`) | the card (a message with `approval`) |
+| `request_approval` | `conversation`, `text`, `options` (1–25 `{ id, label, style? }`), `needed?` (2–10), `answerers?` (1–25 `U…`), `thread?`, `mentions?`, `markdown?` (default `true`) | the card (a message with `approval`) |
 | `wait_for_approval` | `conversation`, `id` (the card's `ts`), `timeout_s?` | `{ conversation, id, approval }` once answered or closed, or `{ conversation, id, timedOut: true }` (with `approval` on a card that asks for several answers) |
 | `close_approval` | `conversation`, `id`, `text?`, `markdown?` | `{ conversation, id, approval }` — `closed`, or `answered` |
 | `set_panel` | `conversation`, `text`, `title?`, `markdown?` (default `true`) | `{ conversation, pending: true }` |
@@ -790,6 +860,10 @@ message whose content looks like an internal id withheld, as the local API does 
   (`answered`) or when the card is closed (`closed`), with `needed` and `answers`. On the timeout it answers
   `{ conversation, id, timedOut: true, approval }`, the state so far. `close_approval` answers `needed` and
   `answers` too.
+- **Cards that name who may answer.** `request_approval` takes `answerers` (1 to 25 person ids, `U…`) with
+  the local API's rules (see "Cards that name who may answer" above): only those people's answers count,
+  they are mentioned, and the answer carries `approval.answerers`. A refused list answers
+  `invalid_argument` and nothing is sent.
 - **`react`** runs the same content check as the other writes: an emoji that looks like an internal id is
   `content_refused` (field `emoji`), and nothing is sent.
 - **Pinned panel** (`set_panel`, `clear_panel`) follows the local API's rules (see "Pinned panel" above): the

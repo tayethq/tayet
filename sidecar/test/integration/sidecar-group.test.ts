@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { WebClient } from '@slack/web-api'
-import { ESCROW_URL, HS_URL, mintOidcSession, stackUp, startWellKnown, until } from '../support/stack'
+import { ESCROW_URL, HS_URL, joinOrgChannel, mintOidcSession, stackUp, startWellKnown, until } from '../support/stack'
 import { evt, startSidecar, type SidecarProcess } from '../support/sidecar-process'
 import { startHuman, type Human } from '../support/human'
 import { conversationToken, serverNameOf } from '../../src/api/ids'
@@ -37,6 +37,7 @@ describe.skipIf(!STACK)('sidecar ↔ stack: a group conversation born outside th
 
   beforeAll(async () => {
     alice = (await mintOidcSession('alice', 'alicepass123')).accessToken
+    await joinOrgChannel(alice)
     const res = await escrow('POST', '', { name: `Sidecar Group ${rand()}` })
     expect(res.status).toBe(201)
     agent = (await res.json()) as NonNullable<typeof agent>

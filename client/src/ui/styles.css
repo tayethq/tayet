@@ -886,8 +886,32 @@ body {
   padding: var(--space-16) var(--space-4) var(--space-8);
   margin-bottom: calc(var(--space-20) * -1);
 }
-.message__group + .timeline__day {
+.message__group + .timeline__day,
+.agent-exit + .timeline__day {
   margin-top: calc(var(--space-20) * -1);
+}
+/* An agent's exit (workspace.md §39 item 2; ADR-120 Proposto dec. 9): a line of the conversation that is not a
+   message — centred, muted, the 22 agent avatar inline before the text. The 560 cap is the manifest's. */
+.agent-exit {
+  display: flex;
+  justify-content: center;
+  padding: var(--space-16) var(--space-16) var(--space-4);
+}
+.agent-exit__text {
+  margin: 0;
+  max-width: 560px;
+  font-size: var(--font-size-meta);
+  line-height: var(--font-line-height-body);
+  color: var(--color-muted);
+  text-align: center;
+}
+.agent-exit__text > .agent-avatar {
+  display: inline-flex;
+  vertical-align: middle;
+  margin-right: var(--space-8);
+}
+.agent-exit__name {
+  font-weight: var(--font-weight-medium);
 }
 .timeline__day-rule {
   flex: 1;
@@ -2037,6 +2061,27 @@ body {
   font-size: var(--font-size-meta);
   line-height: var(--font-line-height-meta);
   color: var(--color-muted);
+}
+/* ADR-121 dec. 9 (Proposto), workspace.md §41.1 and §41.2: the line of who may answer — meta, muted, the
+   counter's line-height, no margin of its own (the card's gap). */
+.approval__who {
+  font-size: var(--font-size-meta);
+  line-height: var(--font-line-height-meta);
+  color: var(--color-muted);
+}
+/* The options of a viewer the card does not name (§41.2): the Button's disabled state — opacity .5, the
+   default cursor, no hover or press change in any variant the card uses. Local to the card, not the
+   primitive (fork C10): a general [aria-disabled='true'] rule would drop the press background of the
+   OrgAdmin transfer commit (fill + aria-disabled), which today still shows it. */
+.approval__options > .ui-button[aria-disabled='true'] {
+  opacity: 0.5;
+  cursor: default;
+}
+.approval__options > .ui-button[data-variant='fill'][aria-disabled='true']:active {
+  background: var(--color-accent);
+}
+.approval__options > .ui-button[data-variant='danger'][aria-disabled='true']:hover {
+  background: transparent;
 }
 
 /* The click moves focus to the card's group (its button goes away with the state): programmatic focus
@@ -3231,10 +3276,12 @@ body {
   line-height: var(--font-line-height-body);
   color: var(--color-muted);
 }
-.account-settings__access-section {
+/* Direção B (account-access.md §18.1; §18.7 as adjudicated): "Preferências" and "Sua conta" are section labels over
+   their block, at --space-12 (the narrow artboard's 14 and 10 follow the same element here, §13.3). */
+.account-settings__group {
   display: flex;
   flex-direction: column;
-  gap: var(--space-8);
+  gap: var(--space-12);
 }
 .account-settings__section-title {
   margin: 0;
@@ -3242,27 +3289,6 @@ body {
   font-weight: var(--font-weight-regular);
   color: var(--color-muted);
   text-transform: uppercase;
-}
-.account-settings__access-entry {
-  display: flex;
-  align-items: center;
-  gap: var(--space-12);
-  min-height: var(--density-cotidiano-row-height);
-  padding: var(--space-12);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  background: var(--color-surface);
-  cursor: pointer;
-  text-align: left;
-}
-.account-settings__access-entry:hover {
-  border-color: var(--color-border-strong);
-  background: var(--color-bg);
-}
-@media (pointer: coarse), (width < 728px) {
-  .account-settings__access-entry {
-    min-height: var(--density-touch-floor);
-  }
 }
 .account-settings__access-entry-text {
   flex: 1;
@@ -3282,6 +3308,108 @@ body {
 .account-settings__access-entry-chevron {
   color: var(--color-muted);
   font-size: var(--font-size-title);
+}
+/* The "Sua conta" list and "Seus agentes" (account-access.md §18.1 item 3, §18.3, §18.7 as adjudicated): the format B
+   list — the box carries the border, each row its title, summary and chevron (or its action). */
+.ui-dialog.account-settings-dialog--agents {
+  padding: var(--space-20);
+  gap: var(--space-16);
+}
+.account-settings--agents {
+  gap: var(--space-12);
+}
+.account-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  overflow: hidden;
+}
+.account-list__item + .account-list__item {
+  border-top: 1px solid var(--color-border);
+}
+.account-list__row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-12);
+  width: 100%;
+  min-height: var(--density-touch-floor);
+  padding: var(--space-8) var(--space-12);
+  margin: 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-text);
+  /* The artboard's rows keep the control's own line height, as the entry rows of "Sua conta" do. */
+  line-height: normal;
+  text-align: left;
+  cursor: pointer;
+}
+.account-list__row:hover {
+  background: var(--color-bg);
+}
+.account-list__row--static {
+  cursor: default;
+}
+.account-list__row > .ui-button {
+  flex: none;
+}
+.account-agents__need {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+/* The mark: the dot is raw, as the manifest adjudicated (§18.7). */
+.account-agents__flag {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  font-size: var(--font-size-meta);
+  font-weight: var(--font-weight-medium);
+  color: var(--color-warning);
+}
+.account-agents__flag::before {
+  content: '';
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-full);
+  background: var(--color-warning);
+}
+.account-agents__error {
+  margin: 0;
+  padding: 0 var(--space-12) var(--space-8);
+}
+/* The empty and the "creation off" lines (§18.3 items 6 and 7): muted, the body line height (§18.7). */
+.account-agents__text {
+  margin: 0;
+  font-size: var(--font-size-ui);
+  line-height: var(--font-line-height-body);
+  color: var(--color-muted);
+}
+.account-agents__text--off {
+  font-size: var(--font-size-meta);
+}
+/* "+ Criar agente" (§18.3 item 5): a quiet action in accent, --space-4 on both axes (§18.7), the body's line height as the
+   artboard's (aliased, §5). */
+.account-agents__add {
+  align-self: flex-start;
+  padding: var(--space-4);
+  border: 0;
+  background: transparent;
+  color: var(--color-accent);
+  font: inherit;
+  font-size: var(--font-size-ui);
+  font-weight: var(--font-weight-medium);
+  line-height: var(--font-line-height-body);
+  cursor: pointer;
+}
+.account-agents__add:hover {
+  text-decoration: underline;
+}
+.account-agents__add:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
 }
 .account-settings__identity {
   display: flex;
@@ -3410,9 +3538,8 @@ body {
 .account-settings__language-select:disabled {
   cursor: default;
 }
-/* "Notificações" (account-access.md §16): a section of its own between "Idioma" and "Acesso", in both widths. The
-   row is the language row's shape — title and state on the left, the button on the right, never wrapping — and the
-   help sits under it. The faded "Ativar" while turning on is inline (AccountSettings.tsx). */
+/* "Notificações neste aparelho" (account-access.md §18.2): a row of "Preferências", in both widths — title and state
+   on the left, the switch on the right, never wrapping — and the help under it, at --space-8 (§18.7). */
 .account-settings__notifications {
   display: flex;
   flex-direction: column;
@@ -3448,12 +3575,6 @@ body {
 }
 .account-settings__notifications[data-status='failed'] .account-settings__notifications-state {
   color: var(--color-danger);
-}
-.ui-button.account-settings__notifications-action {
-  flex: none;
-}
-.ui-button.account-settings__notifications-action--on {
-  font-weight: var(--font-weight-medium);
 }
 /* Reset voluntário: caixa descritiva (título + teaser), tom calmo — não alarme. O hover lava em
    danger pra prenunciar a consequência sem gritar antes da intenção. */
@@ -3729,6 +3850,53 @@ body {
 /* The reissue confirm's dot is the accent (a primary action), the removal's the danger (default). */
 .account-settings__confirm-dot.agent-dialog__dot--primary::before {
   background: var(--color-accent);
+}
+/* The operator's edit (account-access.md §18.4 item 1, §22; PLANO-ADMIN §8.19 X3): the Conversas list as the artboard's
+   (surface box, border, rows on --density-cotidiano-row-height, §18.7), five rows at most and scrolling inside. The box
+   is content-box so the five rows, each with its border inside, fit the ratified height exactly. */
+.agent-dialog__conversations {
+  box-sizing: content-box;
+  max-height: calc(5 * var(--density-cotidiano-row-height));
+  overflow-y: auto;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+}
+.agent-dialog__conversation {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  min-height: var(--density-cotidiano-row-height);
+  padding: 0 var(--space-8);
+  border-bottom: 1px solid var(--color-border);
+}
+.agent-dialog__conversation:last-child {
+  border-bottom: 0;
+}
+.agent-dialog__conversation-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--font-size-ui);
+  line-height: var(--font-line-height-ui);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agent-dialog__conversation .agent-dialog__alt {
+  align-self: center;
+}
+.agent-dialog__conversations-failed {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+/* "Remover agente": the secondary button of today, at the start, with the text in danger (local to the dialog, X7). */
+.ui-button[data-variant='secondary'].agent-dialog__remove {
+  align-self: flex-start;
+  color: var(--color-danger);
 }
 .people__mono-pending {
   flex: none;
@@ -4245,6 +4413,273 @@ body {
   font-size: var(--font-size-ui);
   line-height: var(--font-line-height-ui);
   color: var(--color-muted);
+}
+
+/* ── "Agentes" da Admin (organization-admin.md §8.3 items 5, 6 and 11; ADR-120 Proposto). The table is Pessoas's
+   with the Conversas column at 140 (raw, as layout). The policy switch is local markup (DS8, two uses, below the
+   tier's bar of ADR-036): 40×24 with an 18 knob, 3 in and 19 when on, raw as control measures; no shadow on the
+   knob; the transition is --motion-duration-fast. The same rule draws the switch of "Notificações neste aparelho" in
+   "Sua conta" (account-access.md §18.2 item 4), faded at the artboard's 0.45 while turning on or blocked. ── */
+.admin-agents__grid {
+  grid-template-columns: minmax(0, 1fr) 220px 140px var(--density-touch-floor);
+}
+.admin-agents__cell {
+  min-width: 0;
+  font-size: var(--font-size-ui);
+  line-height: var(--font-line-height-ui);
+}
+.admin-agents__setting {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-16);
+  padding: var(--space-16);
+  background: var(--color-surface-raised);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+.admin-agents__setting-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+.admin-agents__setting-label {
+  font-size: var(--font-size-ui);
+  line-height: var(--font-line-height-ui);
+  font-weight: var(--font-weight-medium);
+}
+.admin-agents__setting-body,
+.admin-agents__empty-body {
+  margin: 0;
+  font-size: var(--font-size-ui);
+  line-height: var(--font-line-height-body);
+  color: var(--color-muted);
+}
+.admin-agents__switch,
+.account-switch {
+  appearance: none;
+  flex: none;
+  position: relative;
+  width: 40px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-full);
+  background: var(--color-border-strong);
+  cursor: pointer;
+  transition: background var(--motion-duration-fast);
+}
+.admin-agents__switch::after,
+.account-switch::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: var(--radius-full);
+  background: var(--color-surface-raised);
+  transition: left var(--motion-duration-fast);
+}
+.admin-agents__switch[aria-checked='true'],
+.account-switch[aria-checked='true'] {
+  background: var(--color-accent);
+}
+.admin-agents__switch[aria-checked='true']::after,
+.account-switch[aria-checked='true']::after {
+  left: 19px;
+}
+.admin-agents__switch:focus-visible,
+.account-switch:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+.account-switch[aria-busy='true'],
+.account-switch[aria-disabled='true'] {
+  opacity: 0.45;
+  cursor: default;
+}
+.admin-agents__error {
+  margin-top: var(--space-8);
+}
+.admin-agents__empty {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: var(--space-24) var(--space-16);
+  background: var(--color-surface-raised);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+.admin-agents__empty-title {
+  margin: 0;
+  font-size: var(--font-size-ui);
+  line-height: var(--font-line-height-ui);
+  font-weight: var(--font-weight-medium);
+}
+
+/* ── Agents in the Admin (organization-admin.md §8.3 items 1 to 3; ADR-120 Proposto). The remove confirm's agents
+   block (the question, the list in a bordered box, the radios) and the transfer dialog's card; the operator picker
+   is shared by both (OperatorPicker). Local markup, below the tier's bar (ADR-036): 22 avatars at
+   --density-gestao-avatar, the radio's 3 top margin raw (optical alignment, §8.3 item 11), the commit at 0.45 when
+   aria-disabled (the artboard's value, as the raw 0.45 of the reaction picker). ── */
+.org-admin__agents-block,
+.org-admin__radios {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+}
+.org-admin__question {
+  margin: 0;
+  font-size: var(--font-size-ui);
+  line-height: var(--font-line-height-body);
+  font-weight: var(--font-weight-medium);
+  color: var(--color-text);
+}
+.org-admin__agents {
+  list-style: none;
+  margin: 0;
+  padding: var(--space-8) var(--space-12);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+}
+.org-admin__agents--card {
+  flex-direction: row;
+  align-items: center;
+}
+.org-admin__agent,
+.org-admin__radio {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  font-size: var(--font-size-ui);
+  line-height: var(--font-line-height-ui);
+  color: var(--color-text);
+}
+.org-admin__agent-text,
+.org-admin__radio-text,
+.operator-picker__option-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  font-size: var(--font-size-ui);
+  line-height: var(--font-line-height-ui);
+  color: var(--color-text);
+}
+/* "e mais {n}": meta size and colour on the list's line height (the artboard's li). */
+.org-admin__more {
+  font-size: var(--font-size-meta);
+  line-height: var(--font-line-height-ui);
+  color: var(--color-muted);
+}
+.org-admin__radio {
+  align-items: flex-start;
+  cursor: pointer;
+}
+.org-admin__radio input {
+  margin: 3px 0 0;
+  accent-color: var(--color-accent);
+}
+.ui-button.org-admin__commit[aria-disabled='true'] {
+  opacity: 0.45;
+  cursor: default;
+}
+.operator-picker {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+.operator-picker--indent {
+  padding-left: var(--space-20);
+}
+/* The Admin's create (account-access.md §18.4 item 4): the field is the AgentDialog's input (the Nome field's
+   .ui-field__input: --space-8 in, --color-surface, body size), the list is the picker's. */
+.agent-dialog__operator {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+.agent-dialog__operator .operator-picker__field {
+  padding: 0 var(--space-8);
+  background: var(--color-surface);
+  font-size: var(--font-size-body);
+}
+.operator-picker__label,
+.operator-picker__meta {
+  margin: 0;
+  font-size: var(--font-size-meta);
+  line-height: var(--font-line-height-meta);
+  color: var(--color-muted);
+}
+.operator-picker__field {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  min-height: var(--density-cotidiano-row-height);
+  padding: 0 var(--space-12);
+  background: var(--color-surface-raised);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-ui);
+  line-height: var(--font-line-height-ui);
+  color: var(--color-text);
+}
+.operator-picker__field--open {
+  border-color: var(--color-accent);
+}
+.operator-picker__input {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-text);
+  font: inherit;
+  outline: none;
+}
+.operator-picker__input::placeholder {
+  color: var(--color-muted);
+}
+.operator-picker__options {
+  list-style: none;
+  margin: 0;
+  /* R1: 240 and an inner scroll, the pair of .composer__suggest and .pinned-panel__list (no new token). */
+  max-height: 240px;
+  overflow-y: auto;
+  /* The options' offsetTop is measured against the list (OperatorPicker keeps the active one in view). */
+  position: relative;
+  padding: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  background: var(--color-surface-raised);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-overlay);
+}
+.operator-picker__option {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  padding: var(--space-8);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-ui);
+  line-height: var(--font-line-height-ui);
+  color: var(--color-text);
+  cursor: pointer;
+}
+.operator-picker__option[aria-selected='true'] {
+  background: var(--color-surface);
+}
+.operator-picker__counts {
+  margin: 0;
+  font-size: var(--font-size-ui);
+  line-height: var(--font-line-height-body);
+  color: var(--color-text);
 }
 
 /* ── Agent form (ADR-103 Proposto; workspace.md §25.5, §25.7, §26, §27; wide screen only). The tier's Dialog

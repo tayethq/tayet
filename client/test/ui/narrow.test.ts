@@ -56,7 +56,7 @@ describe('width signal: the CSS and the module use the same query', () => {
 
   it('every pointer query reads the width too, by block kind', () => {
     // Touch floor: coarse pointer or narrow window.
-    expect(mediaLines.filter((q) => q === COARSE_OR_NARROW)).toHaveLength(9)
+    expect(mediaLines.filter((q) => q === COARSE_OR_NARROW)).toHaveLength(8)
     // Inline buttons that drop the floor: fine pointer and normal width (the media retry since the M4).
     expect(mediaLines.filter((q) => q === '(not (pointer: coarse)) and (width >= 728px)')).toHaveLength(3)
     // Narrow window only.

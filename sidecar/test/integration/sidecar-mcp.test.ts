@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
 import type { Readable } from 'node:stream'
-import { ESCROW_URL, HS_URL, mintOidcSession, stackUp, startWellKnown, until, whoamiStatus } from '../support/stack'
+import { ESCROW_URL, HS_URL, joinOrgChannel, mintOidcSession, stackUp, startWellKnown, until, whoamiStatus } from '../support/stack'
 import { DIST_CLI, evt, SIDECAR_ROOT, startSidecar, type SidecarProcess } from '../support/sidecar-process'
 import { startHuman, type Human } from '../support/human'
 import { idLeaks } from '../support/slack-world'
@@ -78,6 +78,7 @@ describe.skipIf(!STACK)('sidecar S-g1 ↔ stack: the MCP tools (§0.3.13)', () =
 
   beforeAll(async () => {
     alice = (await mintOidcSession('alice', 'alicepass123')).accessToken
+    await joinOrgChannel(alice)
     const res = await escrow('POST', '', { name })
     expect(res.status).toBe(201)
     agent = (await res.json()) as NonNullable<typeof agent>

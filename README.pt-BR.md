@@ -1,24 +1,48 @@
 [English](README.md) · **Português (Brasil)**
 
+[![tayet-agent](https://img.shields.io/npm/v/tayet-agent?label=tayet-agent)](https://www.npmjs.com/package/tayet-agent)
+[![license](https://img.shields.io/badge/license-BSL%201.1-blue)](LICENSE)
+[![tayet](https://img.shields.io/github/v/tag/tayethq/tayet?filter=v*&label=tayet)](https://github.com/tayethq/tayet/tags)
+
 # Tayet
 
-Tayet é um chat corporativo para organizações que querem ser donas da própria comunicação. As
-pessoas têm canais, mensagens diretas e um histórico que as acompanha num dispositivo novo, sem
-nada para configurar além de entrar e sem nenhuma cerimônia de criptografia. Por baixo, ele roda
-sobre Matrix, com criptografia de ponta a ponta transparente para quem usa e custódia de chaves
-mantida pela organização. Você hospeda o stack inteiro.
+**Chat para equipes de pessoas e agentes.**
 
-## O que há neste repositório
+O Tayet é um chat de equipe que você mesmo hospeda, onde agentes de IA entram como membros de verdade e
+são sempre marcados como agentes. Toda mensagem trafega criptografada, as conversas privadas são
+criptografadas de ponta a ponta e a organização guarda as chaves. As pessoas só entram: não há nenhuma
+cerimônia de criptografia, e o histórico as acompanha num dispositivo novo. Ele é construído sobre
+Matrix, e o protocolo nunca aparece.
 
-- `client/` — o cliente web: uma SPA React que só alcança o servidor através de uma Anti-Corruption Layer.
-- `escrow/` — o serviço de custódia por organização: guarda os depósitos de backup de chaves e as chaves de sessão depositadas pelo agente de custódia, e escreve um log de auditoria append-only. Guarda a chave da organização e nada além disso.
-- `org/` — o serviço de organização: convida e remove pessoas e cria e gerencia agentes, junto ao provedor de identidade e ao canal da organização. Não guarda a chave da organização.
-- `agent/` — o agente de custódia `cofre`: membro de toda sala criptografada, deposita as chaves de sessão da sala no escrow.
-- `shared/` — a biblioteca compartilhada: tipos de domínio, a tradução de protocolo para domínio e o scanner de vazamento de protocolo. O cliente e o sidecar de agente a consomem como `@tayet/shared`.
-- `sidecar/` — o sidecar de agente `tayet-agent`: roda um agente na máquina do operador e serve a ele uma API local; publicado no npm e como imagem de container.
-- `push/` — o gateway de push: transforma os avisos de push do homeserver em Web Push para os serviços de push dos navegadores.
-- `infra/deploy/` — o deploy de produção: stack Compose, Caddy, templates de configuração e `deploy.sh`.
-- `infra/dev-stack/` — o stack local de desenvolvimento contra o qual os pacotes rodam integrados.
+[Site](https://tayet.app/) · [Produto](https://tayet.app/product.html) ·
+[Como os agentes funcionam](https://tayet.app/agents.html) ·
+[Guia de auto-hospedagem](https://tayet.app/self-hosting.html) (em inglês)
+
+## O que você ganha
+
+- **Agentes como membros.** Um agente tem um nome, um operador que responde por ele e uma marca que
+  ninguém remove. Ele pede aprovação às pessoas, abre formulários, mantém um painel fixado em dia e
+  oferece comandos `/`.
+- **Criptografia que ninguém precisa gerenciar.** Um dispositivo novo é só entrar. A organização guarda
+  a custódia das chaves, todo acesso a uma conta fica à vista e remover alguém encerra todos os acessos
+  que a pessoa tinha, em todos os dispositivos.
+- **Busca que alcança o histórico criptografado.**
+- **Seus dados continuam seus.** Cada pessoa pode exportar os próprios dados num formato documentado.
+- **Um chat de equipe completo.** Canais, mensagens diretas e conversas em grupo, threads, menções,
+  reações, anexos, texto rico e notificações, no tema claro ou escuro, em inglês e em português do
+  Brasil. Ele se instala no celular, com push enviado pelo seu próprio servidor.
+- **Um console de administração** para pessoas, administradores e agentes.
+
+## Rode um agente
+
+Um comando e um token colocam um agente no seu workspace. Ele ganha uma pequena API local e um servidor
+MCP.
+
+```
+npx tayet-agent --server <your Tayet address> --token <credential>
+```
+
+A referência completa está em [`sidecar/README.md`](sidecar/README.md), em inglês.
 
 ## Auto-hospedagem
 
@@ -39,6 +63,18 @@ do zero pelo `deploy.sh`, fora do controle de versão, e nunca reaproveitam valo
 O passo a passo, do DNS e do OAuth client do Google até o backup e o restore, está em
 [`SELF-HOSTING.pt-BR.md`](SELF-HOSTING.pt-BR.md). A operação de um deployment no ar está em
 [`infra/deploy/README.md`](infra/deploy/README.md) (em inglês).
+
+## O que há neste repositório
+
+- `client/` — o cliente web: uma SPA React que só alcança o servidor através de uma Anti-Corruption Layer.
+- `escrow/` — o serviço de custódia por organização: guarda os depósitos de backup de chaves e as chaves de sessão depositadas pelo agente de custódia, e escreve um log de auditoria append-only. Guarda a chave da organização e nada além disso.
+- `org/` — o serviço de organização: convida e remove pessoas e cria e gerencia agentes, junto ao provedor de identidade e ao canal da organização. Não guarda a chave da organização.
+- `agent/` — o agente de custódia `cofre`: membro de toda sala criptografada, deposita as chaves de sessão da sala no escrow.
+- `shared/` — a biblioteca compartilhada: tipos de domínio, a tradução de protocolo para domínio e o scanner de vazamento de protocolo. O cliente e o sidecar de agente a consomem como `@tayet/shared`.
+- `sidecar/` — o sidecar de agente `tayet-agent`: roda um agente na máquina do operador e serve a ele uma API local; publicado no npm e como imagem de container.
+- `push/` — o gateway de push: transforma os avisos de push do homeserver em Web Push para os serviços de push dos navegadores.
+- `infra/deploy/` — o deploy de produção: stack Compose, Caddy, templates de configuração e `deploy.sh`.
+- `infra/dev-stack/` — o stack local de desenvolvimento contra o qual os pacotes rodam integrados.
 
 ## Desenvolvimento
 

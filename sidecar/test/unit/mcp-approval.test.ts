@@ -48,6 +48,7 @@ function fakeApprovals(initial: ApiApprovalStatus = OPEN) {
   let failState: Error | undefined
   const card = (over: Partial<ApiMessage> = {}): ApiMessage => message({ id: CARD, author: ME.id, text: 'Publicar?', approval: { options: OPTIONS, state: 'open' }, ...over })
   const approvals: ApprovalFacade = {
+    checkAnswerers: () => Promise.resolve(),
     request: (c, r: ApprovalRequest) => {
       calls.push(['request', c, r])
       return Promise.resolve(card({ conversation: c, text: r.text }))
@@ -398,5 +399,46 @@ describe.each<Era>(['legacy', 'modern'])('approval card tools with `needed` (%s 
     expect(h.world.calls.filter((x) => x.op === 'react')).toHaveLength(0)
     ok(await callTool(c, 'react', { conversation: GENERAL.id, message: '1730000200.000200', emoji: '👍' }))
     expect(h.world.calls.filter((x) => x.op === 'react')).toHaveLength(1)
+  })
+})
+
+// A card that names who may answer it, through the MCP: `answerers` on request_approval, with the native
+// rules on its shape before the facade.
+const BIA_ID = 'UBIAAAAAAAA'
+describe.each<Era>(['legacy', 'modern'])('request_approval with `answerers` (%s era)', (era) => {
+  it('passes the list to the facade and answers with it; a malformed list is refused before the facade', async () => {
+    const f = fakeApprovals()
+    f.approvals.request = (c, r) => {
+      f.calls.push(['request', c, r])
+      return Promise.resolve(message({ id: CARD, conversation: c, author: ME.id, text: r.text, approval: { options: OPTIONS, state: 'open', ...(r.answerers !== undefined && { answerers: r.answerers }) } }))
+    }
+    h = await startMcp({ approvals: f.approvals })
+    const c = await h.client(era)
+    const m = ok(await callTool(c, 'request_approval', { conversation: GENERAL.id, text: 'Publicar?', options: OPTIONS, answerers: [ALICE.id, BIA_ID], needed: 2, markdown: false }))
+    expect(m).toMatchObject({ approval: { answerers: [ALICE.id, BIA_ID] } })
+    expect(f.calls).toEqual([['request', GENERAL.id, { text: 'Publicar?', options: OPTIONS, needed: 2, answerers: [ALICE.id, BIA_ID] }]])
+    // The schema: 1 to 25 strings.
+    for (const answerers of [[], Array.from({ length: 26 }, () => ALICE.id), 'UAAAAAAAAAA', [1]]) {
+      expect(refused(await callTool(c, 'request_approval', { conversation: GENERAL.id, text: 'Publicar?', options: OPTIONS, answerers })), JSON.stringify(answerers)).toMatch(/answerers/)
+    }
+    // The native rules: repeated, not a person token, shorter than needed.
+    for (const [answerers, needed] of [
+      [[ALICE.id, ALICE.id], undefined],
+      [['@alice:tayet.local'], undefined],
+      [[ALICE.id], 2],
+    ] as Array<[string[], number | undefined]>) {
+      const args = { conversation: GENERAL.id, text: 'Publicar?', options: OPTIONS, answerers, ...(needed !== undefined && { needed }) }
+      expect(refused(await callTool(c, 'request_approval', args)), JSON.stringify(answerers)).toBe('invalid_argument')
+    }
+    expect(f.calls).toHaveLength(1)
+  })
+
+  it('the tool tells what the field does', async () => {
+    h = await startMcp({ approvals: fakeApprovals().approvals })
+    const c = await h.client(era)
+    const tools = (await c.listTools()).tools
+    const tool = tools.find((x) => x.name === 'request_approval')
+    expect(tool?.description).toMatch(/answerers/)
+    expect(JSON.stringify(tool?.inputSchema)).toMatch(/only people/)
   })
 })

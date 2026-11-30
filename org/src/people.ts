@@ -12,6 +12,8 @@
 
 import { randomBytes } from 'node:crypto'
 import { adminLock, type Serialize } from './admins.ts'
+import type { AgentCascade } from './agents.ts'
+import { StepError } from './exits.ts'
 import { errorReason, type AuditLog } from './audit.ts'
 import { AGENT_LOCALPART, type MasUser, type PeopleAdmin, type RoleAdmin } from './mas-admin.ts'
 import type { OrgHomeserver } from './synapse.ts'
@@ -58,9 +60,12 @@ export type CompletedStep = 'email' | 'link' | 'org'
 export interface People {
   me(actor: Actor): Promise<PeopleResult>
   invitePerson(request: InviteRequest, actor: Actor): Promise<PeopleResult>
-  // `target` é o mxid: é o que o client tem, no state_key de io.tayet.member.
-  removePerson(target: string, actor: Actor): Promise<PeopleResult>
+  // `target` é o mxid: é o que o client tem, no state_key de io.tayet.member. `choice` é o destino dos
+  // agentes que a pessoa opera (ADR-120 dec. 4); sem ele, quem opera agente vivo recebe 409.
+  removePerson(target: string, actor: Actor, choice?: AgentChoice): Promise<PeopleResult>
 }
+
+export type AgentChoice = { agents: 'remove' } | { agents: 'transfer'; to: string }
 
 const ORG_ALIAS_LOCALPART = 'all'
 export const ORG_MEMBER_EVENT = 'io.tayet.member'
@@ -135,6 +140,8 @@ export function createPeople(deps: {
   asSystem?: AsSystem
   // The lock shared with demote: removing a person can leave the organization without an admin.
   serialize?: Serialize
+  // The person's agents on removal (ADR-120 dec. 4).
+  agents: AgentCascade
 }): People {
   const { masAdmin, synapse, audit, randomId, serverName, providerId, custodyUsername } = deps
   const mxidOf = (username: string): string => `@${username}:${serverName}`
@@ -203,7 +210,7 @@ export function createPeople(deps: {
   }
 
   const unlocked = {
-    async removePerson(target: string, actor: Actor): Promise<PeopleResult> {
+    async removePerson(target: string, actor: Actor, choice?: AgentChoice): Promise<PeopleResult> {
       const entry = { sub: actor.sub, actor: actor.username, verb: 'people.remove' as const, target }
       if (!(await masAdmin.isAdmin(actor.username))) {
         await audit.record({ ...entry, outcome: 'forbidden' })
@@ -237,8 +244,30 @@ export function createPeople(deps: {
         return { status: 409, body: { reason: 'last_admin', userId: target } }
       }
 
-      let step = 'deactivate'
+      // W4: quem opera agente vivo só sai com a escolha. O destino de uma transferência opera agente
+      // (membro vivo que entrou em #all) e nunca é a própria pessoa removida (K7).
+      const operated = await deps.agents.operatedBy(username[1]!)
+      if (choice === undefined && operated.length > 0) {
+        await audit.record({ ...entry, outcome: 'conflict', reason: 'operates_agents', count: operated.length })
+        return { status: 409, body: { reason: 'operates_agents', agents: operated.length } }
+      }
+      if (choice?.agents === 'transfer' && (choice.to === target || !(await deps.agents.canOperate(choice.to)))) {
+        await audit.record({ ...entry, outcome: 'conflict', reason: 'not_member', agents: 'transfer', to: choice.to })
+        return { status: 409, body: { reason: 'not_member', userId: choice.to } }
+      }
+      const reached =
+        choice === undefined
+          ? {}
+          : { agents: choice.agents, count: operated.length, ...(choice.agents === 'transfer' ? { to: choice.to } : {}) }
+
+      // O acesso dos agentes muda antes da remoção da pessoa; as saídas seguem no trabalho de cada um.
+      let step = 'agents'
       try {
+        for (const agent of operated) {
+          if (choice?.agents === 'transfer') await deps.agents.transfer(agent, choice.to)
+          else await deps.agents.remove(agent)
+        }
+        step = 'deactivate'
         await masAdmin.deactivate(user.id, { skipErase: true })
         step = 'link'
         for (const link of await masAdmin.linksOf(user.id)) await masAdmin.deleteUpstreamLink(link.id)
@@ -250,10 +279,11 @@ export function createPeople(deps: {
         })
       } catch (err) {
         if (err instanceof KindRefused) return refused({ sub: actor.sub, actor: actor.username }, 'people.remove', target, err)
-        await audit.record({ ...entry, outcome: 'error', step, reason: errorReason(err) })
+        const at = err instanceof StepError ? `agents.${err.step}` : step
+        await audit.record({ ...entry, ...reached, outcome: 'error', step: at, reason: errorReason(err) })
         return { status: 502, body: { error: 'partial', step } }
       }
-      await audit.record({ ...entry, outcome: 'removed' })
+      await audit.record({ ...entry, ...reached, outcome: 'removed' })
       return { status: 200, body: { removed: true } }
     },
   }
@@ -335,6 +365,6 @@ export function createPeople(deps: {
       }
     },
 
-    removePerson: (target, actor) => serialize(() => unlocked.removePerson(target, actor)),
+    removePerson: (target, actor, choice) => serialize(() => unlocked.removePerson(target, actor, choice)),
   }
 }

@@ -66,19 +66,22 @@ export function AccountSurface({
   title,
   onBack,
   onClose,
+  covered = false,
   footer,
   children,
 }: {
   narrow: boolean
-  name: 'access' | 'profile'
+  name: 'access' | 'profile' | 'agents'
   title: string
   onBack: () => void
   onClose: () => void
+  // The narrow screen has another in front ("Seus agentes" under the `agente` screen).
+  covered?: boolean
   footer?: ReactNode
   children: ReactNode
 }) {
   return narrow ? (
-    <AccountScreen title={title} onBack={onBack} footer={footer}>
+    <AccountScreen title={title} onBack={onBack} covered={covered} footer={footer}>
       {children}
     </AccountScreen>
   ) : (

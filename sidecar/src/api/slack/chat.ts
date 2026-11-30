@@ -10,6 +10,11 @@
 //   (slack/cards.ts) before the answer. Preflight before any effect: the card's probe (request + options) and
 //   the content scan of every `action_id`, `value` and `block_id`. Without the facade, `actions` is dropped
 //   with `blocks_unsupported:actions`, as before.
+// - Who may answer the card (with the facade, on a call that has a card): `event_payload.approvers` of a
+//   `metadata` whose `event_type` is `approval` (or `slack_approval`), read by slack/actions.ts `readApprovers`.
+//   The list goes to the facade as the request's `answerers`; the core checks who they are (a person joined
+//   to the conversation now) before anything is sent. No list → any person answers. On a call with no card the
+//   metadata is ignored. No other field of the metadata is read.
 // - chat.update on one of the agent's own cards, no `actions` block: the request is edited (the core keeps
 //   the close as it is), then the card is closed when it is still open (after the automatic seal, it is only
 //   the edit). The response_url (slack/router.ts) takes this same path.
@@ -25,6 +30,10 @@
 //     chat.update and the response_url on the origin or on any card of the chain act on the live card;
 //     chat.update answers the `ts` the app passed, with the live card in `message`. chat.delete acts on the
 //     literal `ts`.
+//   - Who may answer: the call's list, else (no approval metadata, or one with no list) the live card's. The
+//     same options and the same list (as a set) on an open card edit in place; a different list is another
+//     card. The list a new card would take is checked first (the facade's `checkAnswerers`): a refusal comes
+//     before any close, edit or send. The response_url passes no metadata, so it keeps the live card's list.
 //   On any other message, an `actions` block → `invalid_blocks`.
 // - `thread_ts` → the native `thread` (a reply's ts names its thread, as the native write does).
 // - `reply_broadcast`, `username`, `icon_url`, `icon_emoji` and `as_user` are ignored with a warning: the
@@ -35,7 +44,7 @@ import { ReadError } from '../../core/read'
 import { WriteError } from '../../core/write'
 import type { ApiMessage } from '../contract'
 import { logLeaks, scanApprovalProbe, scanContent } from '../edge'
-import { readActions, type CardSpec } from './actions'
+import { readActions, readApprovers, type CardSpec } from './actions'
 import { flattenBlocks, type BlockResolve } from './blocks'
 import { emojiOf } from './emoji'
 import { personName, viewOf } from './conversations'
@@ -67,6 +76,8 @@ interface Content extends Parsed {
   actions: boolean
   // The approval card of an `actions` block (with the facade, A3-4).
   card?: CardSpec
+  // Who may answer the card, from the call's approval metadata (read only with a card); absent → no list.
+  approvers?: string[]
 }
 
 const hasMarkdownBlock = (blocks: readonly unknown[]): boolean =>
@@ -100,6 +111,10 @@ function contentOf(args: SlackArgs, ctx: SlackCtx): Content {
     out = { ...flattenBlocks(blocks, resolve), actions: false }
   }
   if (actions !== undefined) out = { ...out, warnings: [...out.warnings, ...actions.warnings], actions: actions.present, ...(actions.card !== undefined && { card: actions.card }) }
+  if (out.card !== undefined) {
+    const approvers = readApprovers(nested(args, 'metadata'))
+    if (approvers !== undefined) out = { ...out, approvers }
+  }
   if (out.text.trim() === '') throw new SlackError('no_text')
   if (Buffer.byteLength(out.text, 'utf8') > SLACK_TEXT_MAX) throw new SlackError('msg_too_long')
   return out
@@ -130,8 +145,9 @@ function preflightCard(ctx: SlackCtx, channel: string, text: string, card: CardS
 
 const entryOf = (card: CardSpec) => card.buttons.map((b) => ({ option: b.option.id, action_id: b.action_id, ...(b.value !== undefined && { value: b.value }) }))
 
-// A card through the facade, then its entry in the layer's file (before the caller answers).
-async function sendCard(ctx: SlackCtx, channel: string, content: Content & { card: CardSpec }, thread: string | undefined): Promise<ApiMessage> {
+// A card through the facade, then its entry in the layer's file (before the caller answers). `answerers`:
+// who may answer it (absent → anyone of the conversation).
+async function sendCard(ctx: SlackCtx, channel: string, content: Content & { card: CardSpec }, thread: string | undefined, answerers: readonly string[] | undefined): Promise<ApiMessage> {
   const approvals = ctx.approvals
   if (approvals === undefined) throw new SlackError('internal_error')
   const { card } = content
@@ -143,6 +159,7 @@ async function sendCard(ctx: SlackCtx, channel: string, content: Content & { car
       options: card.buttons.map((b) => b.option),
       ...(content.mentions.length > 0 && { mentions: content.mentions }),
       ...(thread !== undefined && { thread }),
+      ...(answerers !== undefined && { answerers: [...answerers] }),
     })
   } catch (err) {
     if (thread !== undefined && err instanceof ReadError && err.code === 'message_not_found') throw new SlackError('thread_not_found')
@@ -155,7 +172,7 @@ async function sendCard(ctx: SlackCtx, channel: string, content: Content & { car
 // chat.postMessage with a card: the preflight, the facade's request, then the layer's file, then the answer.
 async function postCard(ctx: SlackCtx, channel: string, content: Content & { card: CardSpec }, thread: string | undefined, warnings: string[]) {
   preflightCard(ctx, channel, content.text, content.card)
-  const sent = await sendCard(ctx, channel, content, thread)
+  const sent = await sendCard(ctx, channel, content, thread, content.approvers)
   return { channel, ts: sent.id, message: await shown(ctx, sent, 'chat.postMessage'), ...metadata(warnings) }
 }
 
@@ -173,6 +190,12 @@ async function ownCard(ctx: SlackCtx, channel: string, ts: string): Promise<ApiM
 type Option = CardSpec['buttons'][number]['option']
 const sameOptions = (a: readonly Option[], b: readonly Option[]): boolean =>
   a.length === b.length && a.every((o, i) => o.id === b[i]?.id && o.label === b[i]?.label && o.style === b[i]?.style)
+// Two lists of who may answer, as sets (no list = an empty one).
+const sameAnswerers = (a: readonly string[] | undefined, b: readonly string[] | undefined): boolean => {
+  const x = new Set(a ?? [])
+  const y = new Set(b ?? [])
+  return x.size === y.size && [...x].every((v) => y.has(v))
+}
 
 // chat.update with buttons on one of the agent's own cards (`live`, the chain's live card; `ts`, what the
 // app passed). Preflight before any effect.
@@ -183,7 +206,9 @@ async function updateCard(ctx: SlackCtx, channel: string, ts: string, live: ApiM
   preflightCard(ctx, channel, content.text, card)
   const options = card.buttons.map((b) => b.option)
   const status = (await approvals.state(channel, live.id)).approval
-  if (status.state === 'open' && sameOptions(status.options, options)) {
+  // The call's list, else the live card's.
+  const answerers = content.approvers ?? status.answerers
+  if (status.state === 'open' && sameOptions(status.options, options) && sameAnswerers(answerers, status.answerers)) {
     // The same card, still open: edit the request in place; the click gives back the new fields.
     const edited = await ctx.write.edit(channel, live.id, content.text, content.rich)
     const entry = ctx.cards.get(channel, live.id)
@@ -194,7 +219,9 @@ async function updateCard(ctx: SlackCtx, channel: string, ts: string, live: ApiM
     const message = await shown(ctx, edited, 'chat.update')
     return { channel, ts, text: message.text, message, ...metadata(content.warnings) }
   }
-  // Another card: close this one if still open (an answer is never hidden), then a new one in its place.
+  // Another card. The list it would take is checked before any effect.
+  if (answerers !== undefined) await approvals.checkAnswerers(channel, answerers)
+  // Close this one if still open (an answer is never hidden), then a new one in its place.
   if (status.state === 'open') {
     const closed = await approvals.close(channel, live.id)
     if (closed.approval?.state === 'closed') await ctx.cards.remove(channel, live.id)
@@ -208,7 +235,7 @@ async function updateCard(ctx: SlackCtx, channel: string, ts: string, live: ApiM
       // The origin is gone (chat.delete acts on the literal ts): every card of a chain shares its thread.
     }
   }
-  const sent = await sendCard(ctx, channel, content, thread)
+  const sent = await sendCard(ctx, channel, content, thread, answerers)
   await ctx.cards.alias({ conversation: channel, origin, live: sent.id, at: ctx.now() })
   const message = await shown(ctx, sent, 'chat.update')
   return { channel, ts, text: message.text, message, ...metadata(content.warnings) }

@@ -11,9 +11,10 @@ import { en } from '../../src/ui/i18n/en'
 import { noExport } from '../support/data-export-fake'
 import { idleLanguage } from '../support/language-fake'
 
-// The "Notificações" section of "Sua conta" (account-access.md §16; PR 5b, F1 and F3): between "Idioma" and
-// "Acesso", in both widths, with the divider before it, the section title, the row "Neste aparelho" with its state
-// (a live status) and the button on the right, and the help under the row. And the P1 render-scan of "Sua conta".
+// "Notificações neste aparelho" in "Sua conta" (account-access.md §18.2, superseding §16.1 items 1 to 3; PLANO-ADMIN
+// §8.17 S8): the last row of "Preferências", in both widths, with its state (a live status) under the title, the switch on
+// the right and the help under the row. The switch takes the paths "Ativar" and "Desativar" took. And the P1 render-scan
+// of "Sua conta".
 
 const copy = ptBR.account
 
@@ -45,7 +46,7 @@ function account(notifications: DeviceNotificationsRow | undefined, props: Parti
 
 const section = (root: HTMLElement) => root.querySelector<HTMLElement>('.account-settings__notifications')
 const state = (root: HTMLElement) => section(root)!.querySelector('[role="status"]')!
-const buttons = (root: HTMLElement) => [...section(root)!.querySelectorAll('button')]
+const toggle = (root: HTMLElement) => section(root)!.querySelector<HTMLButtonElement>('[role="switch"]')!
 const help = (root: HTMLElement) => section(root)!.querySelector('.account-settings__notifications-help')!.textContent
 
 afterEach(() => {
@@ -56,71 +57,91 @@ afterEach(() => {
 describe.each([
   ['wide', false],
   ['narrow', true],
-] as const)('the section, %s', (_name, narrow) => {
-  it('sits between "Idioma" and "Acesso", with a divider before it and the one before "Acesso" after it', () => {
+] as const)('the row, %s', (_name, narrow) => {
+  it('is the last of "Preferências", after "Idioma", with no divider; the divider after the block opens the list', () => {
     const { container } = account(row('off'), { narrow })
     const language = container.querySelector('.account-settings__language')!
-    expect(language.nextElementSibling?.tagName).toBe('HR')
-    expect(language.nextElementSibling?.nextElementSibling).toBe(section(container))
-    expect(section(container)!.nextElementSibling?.tagName).toBe('HR')
-    expect(section(container)!.nextElementSibling?.nextElementSibling?.textContent).toContain(copy.accessSection)
-    expect(section(container)!.querySelector('h3')!.textContent).toBe(copy.notifications)
-    expect(section(container)!.querySelector('h4')!.textContent).toBe(copy.notificationsDevice)
+    expect(language.nextElementSibling).toBe(section(container))
+    expect(section(container)!.nextElementSibling).toBeNull()
+    const group = section(container)!.parentElement!
+    expect(group.querySelector('h3')!.textContent).toBe(copy.preferences)
+    expect(group.nextElementSibling?.tagName).toBe('HR')
+    expect(section(container)!.querySelector('h3')).toBeNull()
+    expect(section(container)!.querySelector('h4')!.textContent).toBe(copy.notificationsTitle)
+    // The switch is named by the title and described by the state.
+    const sw = toggle(container)
+    expect(document.getElementById(sw.getAttribute('aria-labelledby')!)!.textContent).toBe(copy.notificationsTitle)
+    expect(document.getElementById(sw.getAttribute('aria-describedby')!)).toBe(state(container))
+    expect(section(container)!.querySelectorAll('button')).toHaveLength(1)
   })
 
-  it('off: "Desativadas" and "Ativar"; the click turns them on', () => {
+  it('off: "Desativadas" and the switch off; the click turns them on', () => {
     const r = row('off')
     const { container } = account(r, { narrow })
     expect(state(container).textContent).toBe(copy.notificationsOff)
-    expect(buttons(container).map((b) => b.textContent)).toEqual([copy.notificationsTurnOn])
+    expect(toggle(container).getAttribute('aria-checked')).toBe('false')
+    expect(toggle(container).hasAttribute('aria-busy')).toBe(false)
+    expect(toggle(container).hasAttribute('aria-disabled')).toBe(false)
     expect(help(container)).toBe(copy.notificationsHelp)
-    fireEvent.click(buttons(container)[0]!)
+    fireEvent.click(toggle(container))
     expect(r.onEnable).toHaveBeenCalledTimes(1)
+    expect(r.onDisable).not.toHaveBeenCalled()
   })
 
-  it('enabling: "Ativando…" and "Ativar" faded and inert, the look inline', () => {
+  it('enabling: "Ativando…", the switch on and busy (faded by its rule), not disabled; the click does nothing', () => {
     const r = row('enabling')
     const { container } = account(r, { narrow })
     expect(state(container).textContent).toBe(copy.notificationsEnabling)
-    const [turnOn] = buttons(container)
-    expect(turnOn!.textContent).toBe(copy.notificationsTurnOn)
-    expect(turnOn!.getAttribute('aria-disabled')).toBe('true')
-    expect(turnOn!.style.opacity).toBe('0.5')
-    expect(turnOn!.style.cursor).toBe('default')
-    fireEvent.click(turnOn!)
+    const sw = toggle(container)
+    expect(sw.getAttribute('aria-checked')).toBe('true')
+    expect(sw.getAttribute('aria-busy')).toBe('true')
+    expect(sw.hasAttribute('aria-disabled')).toBe(false)
+    expect(sw.disabled).toBe(false)
+    fireEvent.click(sw)
     expect(r.onEnable).not.toHaveBeenCalled()
+    expect(r.onDisable).not.toHaveBeenCalled()
   })
 
-  it('failed: the state in danger (data-status) and "Ativar" again', () => {
-    const { container } = account(row('failed'), { narrow })
+  it('failed: the state in danger (data-status) and the switch off; the click tries again', () => {
+    const r = row('failed')
+    const { container } = account(r, { narrow })
     expect(state(container).textContent).toBe(copy.notificationsFailed)
     expect(section(container)!.dataset.status).toBe('failed')
-    expect(buttons(container).map((b) => b.textContent)).toEqual([copy.notificationsTurnOn])
+    expect(toggle(container).getAttribute('aria-checked')).toBe('false')
+    fireEvent.click(toggle(container))
+    expect(r.onEnable).toHaveBeenCalledTimes(1)
   })
 
-  it('on: "Ativadas" and "Desativar"; the click turns them off', () => {
+  it('on: "Ativadas" and the switch on; the click turns them off', () => {
     const r = row('on')
     const { container } = account(r, { narrow })
     expect(state(container).textContent).toBe(copy.notificationsOn)
-    expect(buttons(container).map((b) => b.textContent)).toEqual([copy.notificationsTurnOff])
-    fireEvent.click(buttons(container)[0]!)
+    expect(toggle(container).getAttribute('aria-checked')).toBe('true')
+    expect(toggle(container).hasAttribute('aria-busy')).toBe(false)
+    fireEvent.click(toggle(container))
     expect(r.onDisable).toHaveBeenCalledTimes(1)
+    expect(r.onEnable).not.toHaveBeenCalled()
   })
 
-  it('blocked: no button, and the help of its own', () => {
-    const { container } = account(row('blocked'), { narrow })
+  it('blocked: the switch off and aria-disabled, the click does nothing, and the help of its own', () => {
+    const r = row('blocked')
+    const { container } = account(r, { narrow })
     expect(state(container).textContent).toBe(copy.notificationsBlocked)
-    expect(buttons(container)).toEqual([])
+    expect(toggle(container).getAttribute('aria-checked')).toBe('false')
+    expect(toggle(container).getAttribute('aria-disabled')).toBe('true')
+    fireEvent.click(toggle(container))
+    expect(r.onEnable).not.toHaveBeenCalled()
+    expect(r.onDisable).not.toHaveBeenCalled()
     expect(help(container)).toBe(copy.notificationsHelpBlocked)
   })
 
-  it('hidden, or no row given: no section and a single divider between "Idioma" and "Acesso"', () => {
+  it('hidden, or no row given: no row, and "Preferências" ends at "Idioma"', () => {
     for (const r of [row('hidden'), undefined]) {
       const { container } = account(r, { narrow })
       expect(section(container)).toBeNull()
+      expect(container.querySelector('[role="switch"]')).toBeNull()
       const language = container.querySelector('.account-settings__language')!
-      expect(language.nextElementSibling?.tagName).toBe('HR')
-      expect(language.nextElementSibling?.nextElementSibling?.textContent).toContain(copy.accessSection)
+      expect(language.nextElementSibling).toBeNull()
       cleanup()
     }
   })
@@ -134,7 +155,7 @@ describe.each([
   })
 })
 
-describe('the focus when the button changes (round 1b, R2)', () => {
+describe('the focus when the state changes (round 1b, R2)', () => {
   function rerenderWith(view: ReturnType<typeof account>, r: DeviceNotificationsRow) {
     view.rerender(
       <AccountSettings
@@ -156,47 +177,44 @@ describe('the focus when the button changes (round 1b, R2)', () => {
     )
   }
 
-  it('off → enabling → on, and on → off: one button element keeps the focus; medium weight only on "Ativar"', () => {
+  it('off → enabling → on → off → failed: one switch element keeps the focus', () => {
     const view = account(row('off'))
-    const button = buttons(view.container)[0]!
-    button.focus()
-    expect(button.classList.contains('account-settings__notifications-action--on')).toBe(true)
-    for (const [status, label] of [
-      ['enabling', copy.notificationsTurnOn],
-      ['on', copy.notificationsTurnOff],
-      ['off', copy.notificationsTurnOn],
-      ['failed', copy.notificationsTurnOn],
+    const sw = toggle(view.container)
+    sw.focus()
+    for (const [status, checked] of [
+      ['enabling', 'true'],
+      ['on', 'true'],
+      ['off', 'false'],
+      ['failed', 'false'],
     ] as const) {
       rerenderWith(view, row(status))
-      expect(buttons(view.container)).toEqual([button])
-      expect(button.textContent).toBe(label)
-      expect(document.activeElement).toBe(button)
-      expect(button.classList.contains('account-settings__notifications-action--on')).toBe(status !== 'on')
+      expect(toggle(view.container)).toBe(sw)
+      expect(sw.getAttribute('aria-checked')).toBe(checked)
+      expect(document.activeElement).toBe(sw)
     }
   })
 
-  it('the action follows the label on the same element', () => {
+  it('the action follows the state on the same element', () => {
     const r = row('on')
     const view = account(r)
-    const button = buttons(view.container)[0]!
-    fireEvent.click(button)
+    const sw = toggle(view.container)
+    fireEvent.click(sw)
     expect(r.onDisable).toHaveBeenCalledTimes(1)
     const r2 = row('off')
     rerenderWith(view, r2)
-    fireEvent.click(button)
+    fireEvent.click(sw)
     expect(r2.onEnable).toHaveBeenCalledTimes(1)
   })
 
-  it('enabling → blocked with the focus on the button: the focus goes to the state line', () => {
+  it('enabling → blocked with the focus on the switch: the focus goes to the state line', () => {
     const view = account(row('enabling'))
-    buttons(view.container)[0]!.focus()
+    toggle(view.container).focus()
     rerenderWith(view, row('blocked'))
-    expect(buttons(view.container)).toEqual([])
     expect(document.activeElement).toBe(state(view.container))
     expect(state(view.container).getAttribute('tabindex')).toBe('-1')
   })
 
-  it('blocked with the focus outside the section: nothing moves', () => {
+  it('blocked with the focus outside the row: nothing moves', () => {
     const view = account(row('enabling'))
     const outside = view.getByRole('button', { name: ptBR.dialog.close })
     outside.focus()
@@ -237,12 +255,12 @@ describe('opening and closing "Sua conta"', () => {
 })
 
 describe('copy (F8)', () => {
-  it('English: the section and the states', () => {
+  it('English: the row and the states', () => {
     applyLocale('en')
     const { container } = account(row('off'))
-    expect(section(container)!.querySelector('h3')!.textContent).toBe(en.account.notifications)
+    expect(section(container)!.querySelector('h4')!.textContent).toBe('Notifications on this device')
+    expect(section(container)!.parentElement!.querySelector('h3')!.textContent).toBe('Preferences')
     expect(state(container).textContent).toBe('Off')
-    expect(buttons(container)[0]!.textContent).toBe('Turn on')
     expect(help(container)).toBe(en.account.notificationsHelp)
   })
 

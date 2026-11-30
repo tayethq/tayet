@@ -112,10 +112,14 @@ export type {
 } from './export'
 
 export {
+  AgentBusyError,
+  AgentPolicyError,
   ConnectionError,
   LastAdminError,
   NameInUseError,
   NotMemberError,
+  NotOperatorError,
+  OperatesAgentsError,
   OrgAccessDeniedError,
   PeopleUnavailableError,
   PersonExistsError,

@@ -29,7 +29,7 @@ import { roleOf } from './role-mapping'
 import { brandChannelId, brandUserId, brandMessageId } from './protocol-ids'
 import { richFromContent, stripReplyFallback } from './rich-text'
 import { editAppliesTo } from './edit-author'
-import { approvalClosed, isAgentSender, readApprovalNeeded, readApprovalOptions } from './approval'
+import { approvalClosed, isAgentSender, readApprovalAnswerers, readApprovalNeeded, readApprovalOptions } from './approval'
 import { readCommandMarker, startsWithCommand } from './commands'
 import {
   APPROVAL_MSGTYPE,
@@ -144,6 +144,8 @@ export interface ApprovalCardFacts {
   // How many answers the card asks for, from its original content; absent on a card its first answer
   // resolves.
   needed?: number
+  // The only people whose answer counts, from its original content; absent when any person may answer.
+  answerers?: readonly string[]
 }
 
 // The card behind a translation: its ORIGINAL content (the options come only from there — an edit never
@@ -788,6 +790,8 @@ function approvalBody(
   if (!options) return unsupported(shape, 'message-content', ctx)
   const needed = readApprovalNeeded(card.original)
   if (needed === null) return unsupported(shape, 'message-content', ctx)
+  const answerers = readApprovalAnswerers(card.original)
+  if (answerers === null) return unsupported(shape, 'message-content', ctx)
   const raw = typeof content.body === 'string' ? content.body : ''
   const text = isReply ? stripReplyFallback(raw) : raw
   const request = richFromContent(content)
@@ -801,6 +805,7 @@ function approvalBody(
     bornClosedAt,
     edited: card?.editedAt !== undefined,
     ...(needed !== undefined && { needed }),
+    ...(answerers !== undefined && { answerers }),
   }
   const unread: ApprovalState =
     needed !== undefined
@@ -809,7 +814,7 @@ function approvalBody(
         ? { kind: 'closed' }
         : { kind: 'open' }
   const state: ApprovalState = (realId !== undefined ? ctx.approvalStateFor?.(realId, facts) : undefined) ?? unread
-  return { kind: 'approval', text, ...(request && { request }), options, state }
+  return { kind: 'approval', text, ...(request && { request }), options, ...(answerers !== undefined && { answerers: answerers.map(brandUserId) }), state }
 }
 
 // ADR-091 dec. 2/12; PLANO-AGENTES §0.3.16 item 8: an answer to a card and a panel never become

@@ -483,3 +483,15 @@ describe('the reaction write probe (ADR-104 dec. 23)', () => {
     expect(refusedOf(scanReactionProbe('!sala:servidor.local', '👍'))).toBeNull()
   })
 })
+
+// A card that names who may answer it: `answerers` are person tokens, structural like `by`.
+describe('edge scan — the list of who may answer a card', () => {
+  it('person tokens pass; an account id or a denied word in the list withholds it, with no content mark', () => {
+    expect(patterns(message({ text: 'Publicar?', approval: { options: [{ id: 'ok', label: 'OK' }], answerers: ['UB', 'UC'], state: 'open' } }))).toEqual([])
+    const found = scanEdge(message({ approval: { options: [], answerers: ['UB', '@bob:tayet.local'] } }))
+    expect(found.map((l) => `${l.path} ${l.pattern}`)).toEqual(['$.approval.answerers[1] mxid'])
+    expect(found[0]?.content).toBeUndefined()
+    expect(patterns(message({ approval: { options: [], answerers: ['verified'] } }))).toEqual(['$.approval.answerers[0] verify'])
+    expect(CONTENT_FIELDS.some((f) => f.includes('answerers'))).toBe(false)
+  })
+})

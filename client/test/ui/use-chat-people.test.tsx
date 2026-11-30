@@ -24,6 +24,7 @@ function fakeAcl(admin: boolean | Error, listPeople: () => Promise<Person[]>) {
   const acl = {
     isOrgAdmin,
     listPeople,
+    getAgentPolicy: () => 'members' as const,
     getChannels: async () => [],
     getArchivedChannels: async () => [],
     getDevices: async () => [],
@@ -60,7 +61,7 @@ describe('useChat — pessoas (ADR-083)', () => {
     expect(isOrgAdmin).toHaveBeenCalledTimes(1)
   })
 
-  it('quem não é admin não lê a lista nem assina o evento', async () => {
+  it('quem não é admin não lê a lista nem a relê no people.changed', async () => {
     const listPeople = vi.fn(async () => [person('Ana')])
     const { acl, isOrgAdmin, emit } = fakeAcl(false, listPeople)
     const { result } = renderHook(() => useChat(acl))
@@ -82,6 +83,49 @@ describe('useChat — pessoas (ADR-083)', () => {
 
 // ADR-118 dec. 6 (R6, C2, C6; fatia 1c): o orgAdmin cai sem recarregar num 403 de leitura ou de verbo de
 // organização, e depois de rebaixar a si mesmo; a ACL já derrubou o memo, o estado segue.
+describe('useChat — a política de agentes (ADR-120 dec. 2, PLANO-ADMIN §8.16)', () => {
+  it('admin: lê a política do estado e segue o agentPolicy.changed; createAgent leva o operador', async () => {
+    const { acl, emit } = fakeAcl(true, async () => [person('Ana')])
+    const createAgent = vi.fn(async () => ({ userId: '@a:t' }))
+    Object.assign(acl, { getAgentPolicy: () => 'admins', createAgent })
+    const { result } = renderHook(() => useChat(acl))
+    await waitFor(() => expect(result.current.orgAdmin).toBe(true))
+    expect(result.current.agentPolicy).toBe('admins')
+    await act(async () => emit({ t: 'agentPolicy.changed', policy: 'members' }))
+    expect(result.current.agentPolicy).toBe('members')
+    await act(async () => {
+      await result.current.createAgent('R', 'areia', '@b:t' as never)
+    })
+    expect(createAgent).toHaveBeenCalledWith('R', 'areia', '@b:t')
+  })
+
+  // S2 (PLANO-ADMIN §8.17): every session reads the policy and follows it, not only the admin's.
+  it('quem não é admin: lê a política na montagem, antes de saber o papel, e segue o agentPolicy.changed', async () => {
+    const listPeople = vi.fn(async () => [person('Ana')])
+    const { acl, isOrgAdmin, emit } = fakeAcl(false, listPeople)
+    const getAgentPolicy = vi.fn(() => 'members' as const)
+    Object.assign(acl, { getAgentPolicy })
+    const { result } = renderHook(() => useChat(acl))
+    expect(result.current.agentPolicy).toBe('members')
+    expect(getAgentPolicy).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(isOrgAdmin).toHaveBeenCalled())
+    expect(result.current.orgAdmin).toBe(false)
+    await act(async () => emit({ t: 'agentPolicy.changed', policy: 'admins' }))
+    expect(result.current.agentPolicy).toBe('admins')
+    await act(async () => emit({ t: 'agentPolicy.changed', policy: 'members' }))
+    expect(result.current.agentPolicy).toBe('members')
+    expect(listPeople).not.toHaveBeenCalled()
+  })
+
+  it('a leitura do papel que falha não impede a política', async () => {
+    const { acl, isOrgAdmin, emit } = fakeAcl(new Error('down'), async () => [])
+    const { result } = renderHook(() => useChat(acl))
+    await waitFor(() => expect(isOrgAdmin).toHaveBeenCalled())
+    await act(async () => emit({ t: 'agentPolicy.changed', policy: 'admins' }))
+    expect(result.current.agentPolicy).toBe('admins')
+  })
+})
+
 describe('useChat — R6', () => {
   function roleAcl(over: Partial<Acl>) {
     let admin = true
@@ -109,7 +153,7 @@ describe('useChat — R6', () => {
     expect(result.current.orgAdmin).toBe(false)
   })
 
-  it.each(['setOrgAdmin', 'invitePerson', 'removePerson', 'createAgent', 'removeAgent'] as const)(
+  it.each(['setOrgAdmin', 'invitePerson', 'removePerson', 'createAgent', 'removeAgent', 'setAgentPolicy'] as const)(
     '403 no verbo %s: orgAdmin cai',
     async (verb) => {
       const box: { drop?: () => void } = {}

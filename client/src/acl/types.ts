@@ -106,6 +106,9 @@ export type DomainEvent =
   // ADR-083: the organization's people list changed. No payload: the consumer re-reads listPeople.
   // Fires per state change, so a burst of them is normal (the first sync, a migration).
   | { t: 'people.changed' }
+  // ADR-120 (Proposto) dec. 2: the organization's agent-creation policy changed — through the stream, or at
+  // once on this session's own successful setAgentPolicy. Carries the new value. Global stream only.
+  | { t: 'agentPolicy.changed'; policy: AgentPolicy }
   // ADR-074 dec. 4: how complete the local message search is, for the UI's "preparing" and "partial
   // coverage" notices (workspace.md §8 items 7–8). `preparing` = some conversation still has older
   // messages to load AND budget left in this session; `partial` = some conversation still has older
@@ -118,6 +121,10 @@ export type DomainEvent =
   // (agents that are members, not cleared) and ordered (the agents the person operates first, then by
   // name), exactly as listPanels hands it. Emitted only when the list changes. Channel stream (and global).
   | { t: 'panels.changed'; channelId: ChannelId; panels: AgentPanel[] }
+  // ADR-120 (Proposto) dec. 9: the conversation's agent exits moved — the WHOLE list in time order, exactly as
+  // listAgentExits hands it; also when an agent's operator changes in the organization channel (the person is
+  // resolved at read time). Channel stream (and global).
+  | { t: 'agentExits.changed'; channelId: ChannelId; exits: AgentExit[] }
   // ADR-093 (Proposto) (A4-1): the conversation's `/` commands moved — the WHOLE flat list (agents that are
   // members, not cleared), ordered by the command's name and then the agent's name, exactly as
   // listCommands hands it. Emitted only when the list changes. Channel stream (and global).
@@ -258,6 +265,69 @@ export interface OrgAccess {
   withoutAccess: UserId[]
 }
 
+// ADR-120 (Proposto) dec. 2: who creates agents — every member of the organization, or only its admins.
+export type AgentPolicy = 'members' | 'admins'
+
+// ADR-120 (Proposto) dec. 11, admin only: one live agent of the organization. `operator` is read from the
+// organization channel (absent when it records none or names no one there); `conversations` and `orphan`
+// come from the organization service.
+export interface OrgAgent {
+  agent: UserId
+  operator?: UserId
+  conversations: number
+  orphan: boolean
+}
+
+// ADR-120 (Proposto) dec. 11: one agent this session operates. Name and colour still come from listOwnAgents.
+export interface OwnAgent {
+  agent: UserId
+  conversations: number
+  needsCredential: boolean
+}
+
+// ADR-120 (Proposto) dec. 10 (PLANO-ADMIN §8.19 X1, X2): one conversation of an agent, for its operator. `kind` is the
+// conversation's marker ('channel' when it has none). Without `name`, `members` are the other members the organization
+// names (`self` marks this session's own person) and `others` how many more there are; the screen composes the label.
+export type AgentConversationKind = 'direct' | 'group' | 'channel'
+export interface AgentConversationMember {
+  user: UserId
+  name: string
+  self: boolean
+}
+export interface AgentConversation {
+  id: ChannelId
+  kind: AgentConversationKind
+  name?: string
+  members?: AgentConversationMember[]
+  others?: number
+}
+
+// ADR-120 (Proposto) dec. 3 (G9): where the agent stays and where it leaves on a transfer, numbers only.
+export interface AgentTransferCounts {
+  stays: number
+  leaves: number
+}
+
+// ADR-120 (Proposto) dec. 4: what happens to the agents of a person who is removed — one destination for all.
+export type AgentsOnRemoval = { kind: 'remove' } | { kind: 'transfer'; to: UserId }
+
+// ADR-120 (Proposto) dec. 8 and 9: why an agent left a conversation it did not ask to leave.
+export type AgentExitCode = 'transfer' | 'removal' | 'operator'
+
+// ADR-120 (Proposto) dec. 9: an agent's exit, a line of the conversation that is not a message. `agentAt` is
+// the agent as it was in the conversation (its name from the exit itself; no colour once it is removed).
+// `person` is the agent's current operator, only when the exit names that person and the session can confirm
+// it (never for a guest); `byYou` is true only for the operator's own exit read by that operator.
+export interface AgentExit {
+  id: MessageId
+  at: Timestamp
+  agent: UserId
+  agentAt: { name: string; color?: AgentColor }
+  code: AgentExitCode
+  person?: UserId
+  byYou: boolean
+}
+
 // ADR-083: `kind` is what the admin chose; `channels` are the admin's own to add the person to.
 export interface NewPerson {
   name: string
@@ -269,12 +339,13 @@ export interface NewPerson {
   channels: ChannelId[]
 }
 
-// ADR-086 (Proposto): the agent the admin just created. `token` is the agent's credential, an opaque
-// string shown ONCE by the UI (to be pasted into the agent's process) — never logged, never stored by
-// the client, never read back: the service does not keep it either.
+// ADR-086 (Proposto): the agent just created. `token` is the agent's credential, an opaque string shown
+// ONCE by the UI (to be pasted into the agent's process) — never logged, never stored by the client, never
+// read back: the service does not keep it either. ADR-120 (Proposto) dec. 1: absent when the agent was
+// created for someone else, who generates it in "Your account".
 export interface NewAgent {
   userId: UserId
-  token: string
+  token?: string
 }
 
 // ADR-086: what the admin may change on an agent. The kind and the operator are not editable.
@@ -363,6 +434,22 @@ export interface Acl {
   // kept. OrgAccessDeniedError when the session is not an admin; PeopleUnavailableError when the
   // service did not answer.
   getOrgAccess(): Promise<OrgAccess>
+  // ADR-120 (Proposto) dec. 11, admin of the organization only: the live agents, each with its operator (from
+  // the organization channel), its number of conversations and whether it is an orphan. OrgAccessDeniedError
+  // when the session is not an admin; PeopleUnavailableError when the service did not answer.
+  getOrgAgents(): Promise<OrgAgent[]>
+  // ADR-120 (Proposto) dec. 11: the agents this session operates, with the number of conversations and whether
+  // each needs a new credential. PeopleUnavailableError when the service did not answer.
+  getOwnAgents(): Promise<OwnAgent[]>
+  // ADR-120 (Proposto) dec. 10, the agent's current operator only: the conversations the agent is in, read with a
+  // short session of the agent each time (nothing is kept). NotOperatorError when this session is not the operator
+  // (the organization role does not change); PeopleUnavailableError when the service did not answer.
+  getAgentConversations(agent: UserId): Promise<AgentConversation[]>
+  // ADR-120 (Proposto) dec. 2: the organization's agent-creation policy, from the organization channel the
+  // sync already delivered (no event: 'members'; unreadable: 'admins'). A guest, without that channel, always
+  // reads 'admins'. After this session's own successful setAgentPolicy, the value written until the stream
+  // brings a policy event. Synchronous: no network. Changes arrive as agentPolicy.changed.
+  getAgentPolicy(): AgentPolicy
   // ADR-056: point read from the ACL-side presence map (solves the late subscriber —
   // a dialog opened after the EDUs passed). Unknown resolves 'offline'. Synchronous by
   // design: it is a Map lookup, no network.
@@ -465,6 +552,11 @@ export interface Acl {
   // Read through the conversation's anchor, in the background; updates arrive as commands.changed. Rejects
   // ('channel not found') like listPanels.
   listCommands(channelId: ChannelId): Promise<AgentCommand[]>
+  // ADR-120 (Proposto) dec. 9: the agent exits this session has seen in the conversation's main timeline, in
+  // time order; more arrive as agentExits.changed while pages load and the live tail moves. An exit is never a
+  // message: no unread, no notification, outside threads, search and getMessage. Rejects ('channel not found')
+  // like listPanels.
+  listAgentExits(channelId: ChannelId): Promise<AgentExit[]>
 
   // ADR-099: observe the approval cards that still take this person's answer, in every conversation;
   // the list arrives as approvals.awaiting on the global stream (subscribe before calling). The first
@@ -529,15 +621,35 @@ export interface Acl {
   // ADR-083. PersonExistsError when nothing was missing; PeopleUnavailableError when the service did
   // not finish, and repeating the call completes it.
   invitePerson(person: NewPerson): Promise<PersonInvite>
-  removePerson(user: UserId): Promise<void>
+  // ADR-120 (Proposto) dec. 4: `agents` says what happens to the agents the person operates. OperatesAgentsError
+  // when the person operates agents and `agents` is absent; NotMemberError when the destination cannot
+  // operate agents.
+  removePerson(user: UserId, agents?: AgentsOnRemoval): Promise<void>
   // ADR-086 (Proposto), admin of the organization only (the service decides). NameInUseError on a
   // normalised name collision (dec. 6); PeopleUnavailableError when the service did not finish
   // (repeating completes). The agent appears in listPeople through the stream like a person.
-  createAgent(name: string, color: AgentColor): Promise<NewAgent>
+  // ADR-120 (Proposto) dec. 1: `operator` is who operates the agent (absent, or this session's own user: this
+  // session, and the credential comes back; anyone else: only an admin, and no credential). NotMemberError
+  // when the operator cannot operate agents; AgentPolicyError when the policy is 'admins' (the surface stays).
+  createAgent(name: string, color: AgentColor, operator?: UserId): Promise<NewAgent>
+  // ADR-120 (Proposto) dec. 2, admin of the organization only: write the policy. agentPolicy.changed goes out
+  // on success. OrgAccessDeniedError when the session is not an admin; PeopleUnavailableError when the
+  // service did not answer.
+  setAgentPolicy(policy: AgentPolicy): Promise<void>
   updateAgent(user: UserId, patch: AgentPatch): Promise<void>
   // The current credential stops working now; the new one is returned once.
   reissueAgent(user: UserId): Promise<{ token: string }>
   removeAgent(user: UserId): Promise<void>
+  // ADR-120 (Proposto) dec. 10, the agent's current operator only: the agent leaves that conversation, with the line
+  // that its operator took it out. Resolves too when it was not there any more. NotOperatorError when this session is
+  // not the operator; AgentBusyError while the agent is still leaving other conversations (repeating later works);
+  // PeopleUnavailableError when the service did not finish (repeating is safe).
+  removeAgentFromConversation(agent: UserId, conversation: ChannelId): Promise<void>
+  // ADR-120 (Proposto) dec. 3, admin of the organization only: the numbers of a transfer, and the transfer
+  // itself (the credential stops working and the operator changes now; the exits follow in the background).
+  // NotMemberError when `to` cannot operate agents; any other refusal (the current operator) rejects.
+  previewAgentTransfer(agent: UserId, to: UserId): Promise<AgentTransferCounts>
+  transferAgent(agent: UserId, to: UserId): Promise<AgentTransferCounts>
   // ADR-118 dec. 5, admin of the organization only: give (true) or take (false) the admin role; both are
   // idempotent. LastAdminError when taking it would leave no admin; NotMemberError when the person is not a
   // member (a guest, a removed account); OrgAccessDeniedError when the session is not an admin;

@@ -59,7 +59,9 @@ describe('the language row (account-access.md §14.1)', () => {
     const { container } = account(language())
     const appearance = container.querySelector('.account-settings__appearance')!
     expect(appearance.nextElementSibling).toBe(row(container))
-    expect(row(container).nextElementSibling?.tagName).toBe('HR')
+    // Without the notifications row it ends "Preferências"; the divider follows the block (§18.1 item 1).
+    expect(row(container).nextElementSibling).toBeNull()
+    expect(row(container).parentElement!.nextElementSibling?.tagName).toBe('HR')
   })
 
   it('is a native select named "Idioma" with Automático, Português and English', () => {

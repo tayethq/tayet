@@ -503,3 +503,69 @@ staticPasswords:
     username: "mila"
     userID: "tayet-mila-0097"
     hash: "$2y$12$KcDM7Xwo9A04/7d/B44C0Or.Q6MQZqRKXn/vmxy/GTGiT3wT5djPa"
+  # lara, teo, rosa and joao: org-admin-agents.spec.ts only (PLANO-ADMIN 2a-2 and 2a-3), passwords larapass123,
+  # teopass123, rosapass123 and joaopass123, hashes by the recipe above. lara is the organization admin (pre-created
+  # by `up` for the flag, like mel); teo receives agents; rosa reads as a member; joao is a guest (ORG_GUESTS).
+  - email: "lara@tayet.local"
+    username: "lara"
+    userID: "tayet-lara-0098"
+    hash: "$2y$12$QR1E8wnThkARn6PMczwuSuhfspBIozgNNKw07EetEMWfeY1RtXvMC"
+  - email: "teo@tayet.local"
+    username: "teo"
+    userID: "tayet-teo-0099"
+    hash: "$2y$12$Ds5Aegyjl9HrxsB/b34lx.oWtgo1CAn.NW5jaRJIaty1sso5/eK.K"
+  - email: "rosa@tayet.local"
+    username: "rosa"
+    userID: "tayet-rosa-0100"
+    hash: "$2y$12$nojVlWT8xRyzkaJ0wY4wf.bxGDTAV.SNSZehy7.Bb2yvD.ne0VU0a"
+  - email: "joao@tayet.local"
+    username: "joao"
+    userID: "tayet-joao-0101"
+    hash: "$2y$12$T7OPkyeztyY.z4IC08SRLu29957W/gUCbJOpcOd2ul8cjOlDDeRMO"
+  # caue and dina: agent-answerers.spec.ts only (ADR-121 dec. 9), passwords cauepass123 and dinapass123, hashes by
+  # the recipe above. caue is an organization admin (pre-created by `up` for the flag, like mel) and creates the
+  # agent; dina is the person the card names. elza and fabi: agent-answerers.narrow.spec.ts only (phone project),
+  # passwords elzapass123 and fabipass123; elza is the admin, for the same reason, and the person named; fabi is
+  # outside the list.
+  - email: "caue@tayet.local"
+    username: "caue"
+    userID: "tayet-caue-0102"
+    hash: "$2y$12$mxgXXzr3v0tq.XN1k5TYv.R/JxNOB0pFCbYhmPCIxuRHr9L4XP7wG"
+  - email: "dina@tayet.local"
+    username: "dina"
+    userID: "tayet-dina-0103"
+    hash: "$2y$12$t94hZkYkibwWms1LbsBVnOdvtSnB64FLJP74b8/zYgKtmbmPebcj6"
+  - email: "elza@tayet.local"
+    username: "elza"
+    userID: "tayet-elza-0104"
+    hash: "$2y$12$OPojxkcOXyUdV2B76Iz7meyqHL4Efjd9qav65zld9Du/UPJpGau8C"
+  - email: "fabi@tayet.local"
+    username: "fabi"
+    userID: "tayet-fabi-0105"
+    hash: "$2y$12$SgJbSVunO0r3L8X8Gi2cTOf4CnxSBO/ZuWcmXbf8NVgrFKAt/lAvi"
+  # nara, otto and ravi: own-agent-edit.spec.ts only (PLANO-ADMIN 2c-2), passwords narapass123, ottopass123 and
+  # ravipass123, hashes by the recipe above. nara operates the agent; otto is the other member of the channel; ravi is
+  # a member who does not operate it (pre-created by `up`, so the spec can mint his token before his first login).
+  - email: "nara@tayet.local"
+    username: "nara"
+    userID: "tayet-nara-0106"
+    hash: "$2y$12$w0.RuUIRsh2u5WEx3Q6aFOs3425I4.VFxOJDq/Lrlpp7YznpqeZEa"
+  - email: "otto@tayet.local"
+    username: "otto"
+    userID: "tayet-otto-0107"
+    hash: "$2y$12$s.FGm9MfvI23PoMh6N7viuzYh2Sy8XsaNJeanY5Q.n7FWJ6zZaPNu"
+  - email: "ravi@tayet.local"
+    username: "ravi"
+    userID: "tayet-ravi-0108"
+    hash: "$2y$12$tyu/hPEoufhg0ZB3D3C6teLs2B/nTOILXUfj992N2VApcgMpI2XQe"
+  # dora and egon: own-agent-edit.narrow.spec.ts only (PLANO-ADMIN 2c-3), passwords dorapass123 and egonpass123, hashes
+  # by the recipe above. dora operates the agent, on a fine and on a coarse pointer; egon is the other member of the
+  # channel the agent is taken out of.
+  - email: "dora@tayet.local"
+    username: "dora"
+    userID: "tayet-dora-0109"
+    hash: "$2y$12$s3FfVZU8tYghftDUetv3ZuCPv6dwFZO84rBUQcgKHI.C7Gsd6Di22"
+  - email: "egon@tayet.local"
+    username: "egon"
+    userID: "tayet-egon-0110"
+    hash: "$2y$12$Z6c.fsmWceHfA8FDYZ4n2.zHqvjyGzX4b2hqX6rsdovWDCSmaQK3y"

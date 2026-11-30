@@ -89,14 +89,14 @@ const menuItems = (ui: ReturnType<typeof render>) =>
   within(ui.getByRole('menu')).getAllByRole('menuitem').map((i) => i.firstElementChild?.textContent)
 
 describe('casca (§2.1, C1, V3)', () => {
-  it('topo, navegação "Visão geral" e "Pessoas" (aria-current), coluna; "Voltar às conversas" chama onBack', async () => {
+  it('topo, navegação "Visão geral", "Pessoas" e "Agentes" (aria-current), coluna; "Voltar às conversas" chama onBack', async () => {
     const onBack = vi.fn()
     const { ui } = mount({ onBack })
     const nav = ui.getByRole('navigation', { name: copy.admin.nav })
     expect(within(nav).getByRole('heading', { level: 1 }).textContent).toBe(copy.admin.title)
     const items = within(nav).getAllByRole('button')
-    expect(items.map((b) => b.textContent)).toEqual([copy.admin.overview, copy.people.title])
-    expect(items.map((b) => b.getAttribute('aria-current'))).toEqual([null, 'page'])
+    expect(items.map((b) => b.textContent)).toEqual([copy.admin.overview, copy.people.title, copy.admin.agents])
+    expect(items.map((b) => b.getAttribute('aria-current'))).toEqual([null, 'page', null])
     expect(ui.container.querySelector('.org-admin__main .org-admin__column')).toBeTruthy()
     fireEvent.click(ui.getByRole('button', { name: copy.admin.back }))
     expect(onBack).toHaveBeenCalled()

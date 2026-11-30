@@ -146,6 +146,8 @@ describe('chat state: commands and SendOpts.command (§0.3.24 items 1 and 4)', (
       listPanels: async () => [],
       listCommands,
       sendMessage,
+      // ADR-120 dec. 2 (PLANO-ADMIN §8.17 S2): useChat reads the policy for every session.
+      getAgentPolicy: () => 'admins' as const,
       subscribe: () => () => {},
       subscribeChannel: (_id: ChannelId, h: (e: DomainEvent) => void) => {
         handlers.add(h)

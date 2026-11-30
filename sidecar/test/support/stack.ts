@@ -56,6 +56,30 @@ export async function whoamiStatus(token: string): Promise<number> {
   return res.status
 }
 
+// Joins the organization channel (#all) with the account's own token. Idempotent: an account already
+// in `join` there gets no write and no new event. The dev-stack invites the directory's people at `up`
+// and they join only when a client of theirs connects; whoever creates an agent for themself has to
+// have joined #all (ADR-120 dec. 1), so every suite that creates one calls this first.
+export async function joinOrgChannel(token: string): Promise<void> {
+  const auth = { Authorization: `Bearer ${token}` }
+  const who = await fetch(`${HS_URL}/_matrix/client/v3/account/whoami`, { headers: auth })
+  if (!who.ok) throw new Error(`join #all: whoami ${who.status}`)
+  const me = ((await who.json()) as { user_id: string }).user_id
+  const alias = `#all:${me.slice(me.indexOf(':') + 1)}`
+  const dir = await fetch(`${HS_URL}/_matrix/client/v3/directory/room/${encodeURIComponent(alias)}`)
+  if (!dir.ok) throw new Error(`join #all: alias ${dir.status}`)
+  const room = `${HS_URL}/_matrix/client/v3/rooms/${encodeURIComponent(((await dir.json()) as { room_id: string }).room_id)}`
+  const own = await fetch(`${room}/state/m.room.member/${encodeURIComponent(me)}`, { headers: auth })
+  if (own.ok && ((await own.json()) as { membership?: unknown }).membership === 'join') return
+  for (;;) {
+    const res = await fetch(`${room}/join`, { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: '{}' })
+    if (res.ok) return
+    if (res.status !== 429) throw new Error(`join #all: ${res.status}`)
+    const { retry_after_ms: wait } = (await res.json().catch(() => ({}))) as { retry_after_ms?: number }
+    await new Promise((r) => setTimeout(r, (wait ?? 1000) + 250))
+  }
+}
+
 export async function until<T>(get: () => T | undefined | Promise<T | undefined>, timeoutMs: number, what: string): Promise<T> {
   const deadline = Date.now() + timeoutMs
   for (;;) {

@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { ESCROW_URL, HS_URL, mintOidcSession, stackUp, startWellKnown, until } from '../support/stack'
+import { ESCROW_URL, HS_URL, joinOrgChannel, mintOidcSession, stackUp, startWellKnown, until } from '../support/stack'
 import { evt, startSidecar, type SidecarProcess } from '../support/sidecar-process'
 import { startHuman, type CommandsRead, type Human } from '../support/human'
 import { conversationToken } from '../../src/api/ids'
@@ -98,6 +98,7 @@ describe.skipIf(!STACK)('sidecar A4-2a ↔ stack: commands (§0.3.22)', () => {
 
   beforeAll(async () => {
     alice = (await mintOidcSession('alice', 'alicepass123')).accessToken
+    await joinOrgChannel(alice)
     const res = await escrow('POST', '', { name: `Sidecar Commands ${rand()}` })
     expect(res.status).toBe(201)
     agent = (await res.json()) as { userId: string; token: string }

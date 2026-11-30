@@ -26,8 +26,9 @@ const actionsName = (name: string | RegExp): RegExp =>
 // session knows it is an admin (read once per connect).
 export async function openAdminOverview(page: Page): Promise<void> {
   const account = await accountSettings(page)
-  await expect(account.getByText(PEOPLE.section, { exact: true })).toBeVisible({ timeout: 30_000 })
-  await account.getByRole('button', { name: new RegExp(`^${ADMIN.entry}`) }).click()
+  const entry = account.getByRole('button', { name: new RegExp(`^${ADMIN.entry}`) })
+  await expect(entry).toBeVisible({ timeout: 30_000 })
+  await entry.click()
   await expect(adminNav(page)).toBeVisible()
   await expect(adminNav(page).getByRole('button', { name: ADMIN.overview })).toHaveAttribute('aria-current', 'page')
 }

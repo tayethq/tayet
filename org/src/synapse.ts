@@ -1,6 +1,8 @@
 // Cliente mínimo do Synapse para o provisionamento de pessoas (ADR-083): lê o alias e escreve o state
 // de #all com o token de `system`. Client-API, rede interna; nada de admin API (ADR-054).
 
+import { randomUUID } from 'node:crypto'
+
 export interface OrgHomeserver {
   roomIdOfAlias(alias: string): Promise<string>
   // null quando o evento não existe.
@@ -12,7 +14,19 @@ export interface OrgHomeserver {
   // O displayname da conta do token (o rename de agente, ADR-086 dec. 7 escopada). O Synapse propaga
   // o nome para o evento de membro das salas em que a conta está.
   setDisplayName(token: string, mxid: string, name: string): Promise<void>
+  // Lidos com a sessão curta do próprio agente (ADR-120 dec. 3 e 5): as salas em que ele está em
+  // `join`, quem está em `join` numa delas e os convites pendentes dele.
+  joinedRooms(token: string): Promise<string[]>
+  joinedMembers(token: string, roomId: string): Promise<string[]>
+  pendingInvites(token: string): Promise<string[]>
+  // A saída com motivo (ADR-120 dec. 8): PUT do próprio m.room.member com `leave`, sem `reason` e com
+  // `io.tayet.exit`. Também recusa convite pendente. Sem retry aqui: o trabalho de saídas decide (K2).
+  leaveWithExit(token: string, roomId: string, mxid: string, exit: { code: string; person?: string }): Promise<LeaveOutcome>
 }
+
+export type LeaveOutcome = { ok: true } | { ok: false; status: number; retryAfterMs?: number }
+
+export const EXIT_FIELD = 'io.tayet.exit'
 
 // `rc_message` de `system` é um balde só, compartilhado por todos os admins, e o ADR-054 veta o
 // override_ratelimit no `up` (ADR-083, addendum): espera o retry_after, como o org_room_call dos
@@ -52,6 +66,12 @@ export function homeserver(opts: {
       if (waited > MAX_RATELIMIT_WAIT_MS) throw new Error('synapse: rate limited')
       await sleep(ms)
     }
+  }
+
+  async function read<T>(token: string, url: string, what: string): Promise<T> {
+    const res = await fetchFn(url, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(timeoutMs) })
+    if (!res.ok) throw new Error(`${what}: ${res.status}`)
+    return (await res.json()) as T
   }
 
   return {
@@ -95,5 +115,43 @@ export function homeserver(opts: {
 
     setDisplayName: (token, mxid, name) =>
       write('PUT', `${base}/profile/${encodeURIComponent(mxid)}/displayname`, token, { displayname: name }),
+
+    async joinedRooms(token) {
+      const body = await read<{ joined_rooms?: unknown }>(token, `${base}/joined_rooms`, 'joined rooms')
+      return Array.isArray(body.joined_rooms) ? body.joined_rooms.filter((r): r is string => typeof r === 'string') : []
+    },
+
+    async joinedMembers(token, roomId) {
+      const body = await read<{ joined?: unknown }>(token, `${base}/rooms/${encodeURIComponent(roomId)}/joined_members`, 'joined members')
+      return typeof body.joined === 'object' && body.joined !== null ? Object.keys(body.joined) : []
+    },
+
+    // /sync com filtro mínimo. O Synapse guarda por 2 min a resposta de um /sync idêntico sem `since`:
+    // um tipo descartável e único no filtro torna cada leitura distinta.
+    async pendingInvites(token) {
+      const none = { types: [] as string[] }
+      const filter = {
+        presence: none,
+        account_data: none,
+        room: { timeline: { limit: 0, not_types: [`io.tayet.nonce.${randomUUID()}`] }, state: none, ephemeral: none, account_data: none },
+      }
+      const url = `${base}/sync?timeout=0&filter=${encodeURIComponent(JSON.stringify(filter))}`
+      const body = await read<{ rooms?: { invite?: unknown } }>(token, url, 'sync')
+      const invite = body.rooms?.invite
+      return typeof invite === 'object' && invite !== null ? Object.keys(invite) : []
+    },
+
+    async leaveWithExit(token, roomId, mxid, exit) {
+      const res = await fetchFn(stateUrl(roomId, 'm.room.member', mxid), {
+        method: 'PUT',
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ membership: 'leave', [EXIT_FIELD]: exit }),
+        signal: AbortSignal.timeout(timeoutMs),
+      })
+      if (res.ok) return { ok: true }
+      if (res.status !== 429) return { ok: false, status: res.status }
+      const { retry_after_ms: retryAfter } = (await res.json().catch(() => ({}))) as { retry_after_ms?: unknown }
+      return { ok: false, status: 429, retryAfterMs: typeof retryAfter === 'number' ? retryAfter : DEFAULT_RETRY_AFTER_MS }
+    },
   }
 }

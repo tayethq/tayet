@@ -4,12 +4,17 @@
 import type { ApprovalFacade, ApprovalRequest } from '../../src/core/approvals'
 import type { ApiApproval, ApiMessage } from '../../src/api/contract'
 import { ReadError } from '../../src/core/read'
+import { WriteError } from '../../src/core/write'
 import { ME, message, type Call, type World } from './slack-world'
 
 export interface FakeApprovals extends ApprovalFacade {
   calls: Call[]
   // The person answered (the state the core would read).
   answer(conversation: string, ts: string, option: string, by: string, at: number): void
+  // Who the core would refuse in `answerers` (not a person joined to the conversation), and whether its read
+  // of the members fails.
+  refused: Set<string>
+  membersFail: boolean
 }
 
 let n = 0
@@ -22,10 +27,16 @@ export function fakeApprovals(world: World): FakeApprovals {
     if (m?.approval === undefined) throw new ReadError('message_not_found')
     return m as ApiMessage & { approval: ApiApproval }
   }
-  return {
+  const self: FakeApprovals = {
     calls,
+    refused: new Set(),
+    membersFail: false,
     request(conversation, req: ApprovalRequest) {
       world.read.conversation(conversation)
+      if (req.answerers !== undefined) {
+        const refusal = check(req.answerers)
+        if (refusal !== undefined) return Promise.reject(refusal)
+      }
       if (req.thread !== undefined && !(world.messages.get(conversation) ?? []).some((m) => m.id === req.thread)) return Promise.reject(new ReadError('message_not_found'))
       const fail = world.failNext.shift()
       if (fail !== undefined) return Promise.reject(fail)
@@ -38,7 +49,7 @@ export function fakeApprovals(world: World): FakeApprovals {
         ...(req.rich !== undefined && { rich: req.rich as unknown as Record<string, unknown> }),
         ...(req.thread !== undefined && { thread: req.thread }),
         ...(req.mentions !== undefined && { mentions: req.mentions }),
-        approval: { options: req.options.map((o) => ({ ...o })), state: 'open' },
+        approval: { options: req.options.map((o) => ({ ...o })), state: 'open', ...(req.answerers !== undefined && { answerers: [...req.answerers] }) },
       })
       world.messages.set(conversation, [m, ...(world.messages.get(conversation) ?? [])])
       return Promise.resolve(m)
@@ -55,10 +66,24 @@ export function fakeApprovals(world: World): FakeApprovals {
       const m = card(conversation, ts)
       return Promise.resolve({ conversation, id: ts, approval: m.approval })
     },
+    checkAnswerers(conversation, answerers) {
+      world.read.conversation(conversation)
+      calls.push({ op: 'checkAnswerers', conversation, answerers: [...answerers] })
+      const refusal = check(answerers)
+      return refusal !== undefined ? Promise.reject(refusal) : Promise.resolve()
+    },
     answer(conversation, ts, option, by, at) {
       const m = card(conversation, ts)
       m.approval.state = 'answered'
       m.approval.answer = { option, by, at }
     },
   }
+  // The core's check of a list: the shape, then the members (a failed read → upstream_failed).
+  function check(answerers: readonly string[]): WriteError | undefined {
+    if (answerers.length < 1 || answerers.length > 25 || new Set(answerers).size !== answerers.length || !answerers.every((a) => /^U[A-Z2-7]{10}$/.test(a))) return new WriteError('invalid_argument')
+    if (self.membersFail) return new WriteError('upstream_failed')
+    if (answerers.some((a) => self.refused.has(a))) return new WriteError('invalid_argument')
+    return undefined
+  }
+  return self
 }

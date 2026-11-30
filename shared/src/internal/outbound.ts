@@ -141,14 +141,23 @@ export function buildApprovalAnswerContent(cardEventId: string, option: string, 
 // client shows the request, and the options are the block's); the block carrying the options (`style`
 // only when set) and, for a card that asks for several answers (ADR-104), `needed` beside them; the
 // intentional mentions and the thread relation, last, as in buildTextContent. Without `needed` the content
-// is the one of a card resolved by its first answer, byte for byte.
-export function buildApprovalContent(text: string, rich: RichDoc | undefined, options: readonly ApprovalOption[], mentions?: UserId[], thread?: string, needed?: number) {
+// is the one of a card resolved by its first answer, byte for byte. `answerers`, when given, names the only
+// people whose answer counts and goes beside `needed`; without it the content is unchanged.
+export function buildApprovalContent(
+  text: string,
+  rich: RichDoc | undefined,
+  options: readonly ApprovalOption[],
+  mentions?: UserId[],
+  thread?: string,
+  needed?: number,
+  answerers?: readonly UserId[],
+) {
   const fragment = richTextContent(text, rich)
   const mentionsFragment = mentions?.length ? { 'm.mentions': { user_ids: mentions.map(userIdToRaw) } } : undefined
   return {
     msgtype: APPROVAL_MSGTYPE,
     ...fragment,
-    [APPROVAL_BLOCK]: { options: approvalOptionsOf(options), ...(needed !== undefined && { needed }) },
+    [APPROVAL_BLOCK]: { options: approvalOptionsOf(options), ...(needed !== undefined && { needed }), ...answerersOf(answerers) },
     ...mentionsFragment,
     ...(thread !== undefined && { 'm.relates_to': { rel_type: RelationType.Thread, event_id: thread } }),
   }
@@ -158,8 +167,16 @@ export function buildApprovalContent(text: string, rich: RichDoc | undefined, op
 // new content keeps the card's type and block — the ORIGINAL options (an edit never changes them; the
 // reader takes them from the original anyway), the original `needed` when the card has it (ADR-104 dec. 13)
 // and, when `closed`, the closing mark. The top-level body is the `* `-prefixed fallback, as in
-// buildEditContent.
-export function buildApprovalEditContent(text: string, rich: RichDoc | undefined, options: readonly ApprovalOption[], closed: boolean, targetEventId: string, needed?: number) {
+// buildEditContent. The original `answerers` is repeated the same way as `needed`.
+export function buildApprovalEditContent(
+  text: string,
+  rich: RichDoc | undefined,
+  options: readonly ApprovalOption[],
+  closed: boolean,
+  targetEventId: string,
+  needed?: number,
+  answerers?: readonly UserId[],
+) {
   const fragment = richTextContent(text, rich)
   return {
     msgtype: APPROVAL_MSGTYPE,
@@ -167,11 +184,19 @@ export function buildApprovalEditContent(text: string, rich: RichDoc | undefined
     'm.new_content': {
       msgtype: APPROVAL_MSGTYPE,
       ...fragment,
-      [APPROVAL_BLOCK]: { options: approvalOptionsOf(options), ...(needed !== undefined && { needed }), ...(closed && { closed: true }) },
+      [APPROVAL_BLOCK]: {
+        options: approvalOptionsOf(options),
+        ...(needed !== undefined && { needed }),
+        ...answerersOf(answerers),
+        ...(closed && { closed: true }),
+      },
     },
     'm.relates_to': { rel_type: RelationType.Replace, event_id: targetEventId },
   }
 }
+
+const answerersOf = (answerers: readonly UserId[] | undefined) =>
+  answerers !== undefined && answerers.length > 0 ? { answerers: answerers.map(userIdToRaw) } : {}
 
 const approvalOptionsOf = (options: readonly ApprovalOption[]) =>
   options.map((o) => ({ id: o.id, label: o.label, ...(o.style !== undefined && { style: o.style }) }))

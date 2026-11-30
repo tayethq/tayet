@@ -72,8 +72,15 @@ import type {
   RosterEntry,
   NewPerson,
   NewAgent,
+  AgentPolicy,
   AgentPatch,
   OrgAccess,
+  OrgAgent,
+  OwnAgent,
+  AgentConversation,
+  AgentExit,
+  AgentTransferCounts,
+  AgentsOnRemoval,
   PersonInvite,
   DataExportOptions,
   DataExportPart,
@@ -184,10 +191,14 @@ import { parseSessionBlob, makeRenewer, renewOnBoot, revokeSessionTokens } from 
 import { guarded } from './handler-guard'
 import { ServerUnreadStore } from './server-unread'
 import {
+  AgentBusyError,
+  AgentPolicyError,
   ConnectionError,
   LastAdminError,
   NameInUseError,
   NotMemberError,
+  NotOperatorError,
+  OperatesAgentsError,
   OrgAccessDeniedError,
   PeopleUnavailableError,
   PersonExistsError,
@@ -225,10 +236,13 @@ import {
   hasDirectMarker,
   EDIT_REDACTION_FIELD,
   undecryptedArrival,
+  AGENT_POLICY_EVENT,
+  agentPolicyOf,
 } from '@tayet/shared/internal'
 import { ApprovalAggregator, PendingAnswers, answerFactOf, answeredCardOf, editFactOf, fetchAnswerPage, fetchEditPage, takesAnswer, type PendingAnswer } from './approval-state'
 import { AwaitingApprovals } from './awaiting-approvals'
 import { PanelAggregator, fetchPanelPage } from './panel-state'
+import { AgentExitStore, exitRecordOf, type ExitRecord } from './agent-exits'
 import { CommandAggregator, fetchCommandsPage } from './command-state'
 import { FormReplies, FormSession, fetchFormPage, formRelatedOf, realClock, type FormClock, type SubmitOutcome } from './form-state'
 import { isReaderCopy } from './anchored-state'
@@ -413,6 +427,7 @@ function channelKeyOf(e: DomainEvent): string | undefined {
     case 'member.changed':
     case 'content.unsupported':
     case 'panels.changed':
+    case 'agentExits.changed':
     case 'commands.changed':
     case 'form.opened':
     case 'form.changed':
@@ -432,6 +447,7 @@ function channelKeyOf(e: DomainEvent): string | undefined {
     case 'account.accessRecognized':
     case 'device.attention':
     case 'people.changed':
+    case 'agentPolicy.changed':
     case 'approvals.awaiting':
       return undefined
     // ADR-056: presence is a fact of the person, not of any membership — global stream only,
@@ -745,6 +761,11 @@ export class MatrixGateway {
   // ADR-083: undefined when no escrow is provisioned. The admin flag is asked once per connect.
   private people: PeopleClient | undefined
   private orgAdmin: Promise<boolean> | undefined
+  // ADR-120 (Proposto) dec. 2: the value this session wrote, read back until the stream brings a policy event
+  // (so the switch does not flip back), and the last value reported on the stream (agentPolicy.changed goes
+  // out only on a change).
+  private writtenPolicy: AgentPolicy | undefined
+  private reportedPolicy: AgentPolicy | undefined
 
   // Devices the user has already acknowledged a new-access notification for (ADR-018 §4). Seeded
   // from account data at connect (read BEFORE the first device-list delta — PF-2 cold-start
@@ -846,6 +867,9 @@ export class MatrixGateway {
     changed: (roomId, panels) => this.emit({ t: 'panels.changed', channelId: brandChannelId(roomId), panels }),
     detach: (work) => this.detach(work),
   })
+  // ADR-120 (Proposto) dec. 9: the agent exits per conversation (agent-exits.ts), fed by every page of the main
+  // timeline that answers and by the live tail. Cleared on disconnect.
+  private readonly agentExits = new AgentExitStore()
   // ADR-093 (Proposto) (A4-1): the agents' `/` commands per conversation (command-state.ts), the second
   // adapter of the anchored aggregator — the same hooks as the panels (a live manifest event, its late
   // decrypt or removal, an agent joining or leaving). commands.changed only when the list moves. Cleared on
@@ -1828,6 +1852,8 @@ export class MatrixGateway {
       // Local echoes (our own in-flight sends) carry a non-null status and ARE emitted now —
       // as message.received with status 'pending' (ADR-010 optimistic echo). The stable id
       // (txn) keeps it consistent with the later sent/received view.
+      // ADR-120 (Proposto) dec. 9: an agent's exit is a state event; noted before the discard below.
+      if (event.getType() === EventType.RoomMember) this.noteAgentExits(room.roomId, [event])
       if (event.getType() !== 'm.room.message') return // state events: noise
       // Suppress the SDK re-emit of our own optimistic ATTACHMENT echo. We already emitted
       // message.received with the LOCAL preview in sendMessage; skipping here (both the pending and
@@ -2118,7 +2144,19 @@ export class MatrixGateway {
         return
       }
       if (event.getType() === ORG_MEMBER_EVENT) {
-        if (state.roomId === this.joinedOrgChannel()?.roomId) this.emit({ t: 'people.changed' })
+        if (state.roomId === this.joinedOrgChannel()?.roomId) {
+          this.emit({ t: 'people.changed' })
+          // ADR-120 (Proposto) dec. 9: the person of an exit is resolved at read time against the operator.
+          const key = event.getStateKey()
+          if (key) for (const roomId of this.agentExits.roomsWith(`@${key}`)) this.emitAgentExits(roomId)
+        }
+        return
+      }
+      if (event.getType() === AGENT_POLICY_EVENT) {
+        if (state.roomId === this.joinedOrgChannel()?.roomId && event.getStateKey() === '') {
+          this.writtenPolicy = undefined
+          this.reportPolicy()
+        }
         return
       }
       if (event.getType() === 'm.room.canonical_alias') this.checkOrgChannel()
@@ -2392,6 +2430,8 @@ export class MatrixGateway {
     this.custodyImportedSessions = undefined
     this.people = undefined
     this.orgAdmin = undefined
+    this.writtenPolicy = undefined
+    this.reportedPolicy = undefined
     for (const off of this.disposers.splice(0)) off()
     // ADR-114: the connection state dies with the session (the listeners went with the disposers).
     this.syncConnection = 'connecting'
@@ -2405,6 +2445,7 @@ export class MatrixGateway {
     this.approvalCards.clear()
     this.pendingAnswers.clear()
     this.panels.clear()
+    this.agentExits.clear()
     this.commands.clear()
     this.forms.clear()
     this.formReplies.clear()
@@ -3311,22 +3352,55 @@ export class MatrixGateway {
     return { user: { id, displayName: name, kind: outcome.personKind }, failedChannels }
   }
 
-  async removePerson(user: UserId): Promise<void> {
-    const outcome = await (this.people?.remove(userIdToRaw(user)) ?? { kind: 'unavailable' as const })
+  async removePerson(user: UserId, agents?: AgentsOnRemoval): Promise<void> {
+    const choice = agents === undefined ? undefined : agents.kind === 'remove' ? { agents: 'remove' as const } : { agents: 'transfer' as const, to: userIdToRaw(agents.to) }
+    const outcome = await (this.people?.remove(userIdToRaw(user), choice) ?? { kind: 'unavailable' as const })
     if (outcome.kind === 'unavailable') throw new PeopleUnavailableError()
     if (outcome.kind === 'forbidden') this.orgAccessDenied()
+    if (outcome.kind === 'operates_agents') throw new OperatesAgentsError()
+    if (outcome.kind === 'not_member') throw new NotMemberError()
     if (outcome.kind === 'rejected') throw new Error('Removal rejected')
   }
 
   // ADR-086 (Proposto): the escrow creates, edits, reissues and removes the agent; `system` writes #all,
   // so the list follows through the stream. The token crosses once, as an opaque string.
-  async createAgent(name: string, color: AgentColor): Promise<NewAgent> {
-    const outcome = await (this.people?.createAgent({ name, color }) ?? { kind: 'unavailable' as const })
+  // ADR-120 (Proposto) dec. 1: the operator travels only when it is someone else; then no credential comes back.
+  async createAgent(name: string, color: AgentColor, operator?: UserId): Promise<NewAgent> {
+    const raw = operator === undefined ? undefined : userIdToRaw(operator)
+    const other = raw !== undefined && raw !== this.client?.getUserId() ? raw : undefined
+    const outcome = await (this.people?.createAgent({ name, color, ...(other !== undefined && { operator: other }) }) ?? { kind: 'unavailable' as const })
     if (outcome.kind === 'name_taken') throw new NameInUseError()
+    if (outcome.kind === 'not_member') throw new NotMemberError()
+    if (outcome.kind === 'policy') throw new AgentPolicyError()
     if (outcome.kind === 'unavailable') throw new PeopleUnavailableError()
     if (outcome.kind === 'forbidden') this.orgAccessDenied()
     if (outcome.kind === 'rejected') throw new Error('Agent rejected')
-    return { userId: brandUserId(outcome.userId), token: outcome.token }
+    return { userId: brandUserId(outcome.userId), ...(outcome.token !== undefined && { token: outcome.token }) }
+  }
+
+  // ADR-120 (Proposto) dec. 2: from the organization channel's state (no network). A guest, without it, reads
+  // 'admins'; the value this session wrote wins until the stream brings a policy event.
+  getAgentPolicy(): AgentPolicy {
+    if (this.writtenPolicy !== undefined) return this.writtenPolicy
+    const org = this.joinedOrgChannel()
+    if (!org) return 'admins'
+    return agentPolicyOf(org.currentState.getStateEvents(AGENT_POLICY_EVENT, '')?.getContent())
+  }
+
+  async setAgentPolicy(policy: AgentPolicy): Promise<void> {
+    const outcome = await (this.people?.setPolicy(policy) ?? { kind: 'unavailable' as const })
+    if (outcome.kind === 'forbidden') this.orgAccessDenied()
+    if (outcome.kind === 'unavailable') throw new PeopleUnavailableError()
+    if (outcome.kind === 'rejected') throw new Error('Policy rejected')
+    this.writtenPolicy = policy
+    this.reportPolicy()
+  }
+
+  private reportPolicy(): void {
+    const policy = this.getAgentPolicy()
+    if (policy === this.reportedPolicy) return
+    this.reportedPolicy = policy
+    this.emit({ t: 'agentPolicy.changed', policy })
   }
 
   async updateAgent(user: UserId, patch: AgentPatch): Promise<void> {
@@ -3350,6 +3424,78 @@ export class MatrixGateway {
     if (outcome.kind === 'unavailable') throw new PeopleUnavailableError()
     if (outcome.kind === 'forbidden') this.orgAccessDenied()
     if (outcome.kind === 'rejected') throw new Error('Agent removal rejected')
+  }
+
+  // ADR-120 (Proposto) dec. 3: the transfer's numbers, and the transfer.
+  async previewAgentTransfer(agent: UserId, to: UserId): Promise<AgentTransferCounts> {
+    return this.transferResult(await (this.people?.previewTransfer(userIdToRaw(agent), userIdToRaw(to)) ?? { kind: 'unavailable' as const }))
+  }
+
+  async transferAgent(agent: UserId, to: UserId): Promise<AgentTransferCounts> {
+    return this.transferResult(await (this.people?.transfer(userIdToRaw(agent), userIdToRaw(to)) ?? { kind: 'unavailable' as const }))
+  }
+
+  private transferResult(outcome: Awaited<ReturnType<PeopleClient['transfer']>>): AgentTransferCounts {
+    if (outcome.kind === 'forbidden') this.orgAccessDenied()
+    if (outcome.kind === 'unavailable') throw new PeopleUnavailableError()
+    if (outcome.kind === 'not_member') throw new NotMemberError()
+    if (outcome.kind === 'rejected') throw new Error('Transfer rejected')
+    return { stays: outcome.stays, leaves: outcome.leaves }
+  }
+
+  // ADR-120 (Proposto) dec. 11: the organization's live agents, with the operator read from #all.
+  async getOrgAgents(): Promise<OrgAgent[]> {
+    const outcome = await (this.people?.orgAgents() ?? { kind: 'unavailable' as const })
+    if (outcome.kind === 'forbidden') this.orgAccessDenied()
+    if (outcome.kind === 'unavailable') throw new PeopleUnavailableError()
+    if (outcome.kind === 'rejected') throw new Error('Agents read rejected')
+    return outcome.agents.map((a) => {
+      const operator = this.operatorOf(a.userId)
+      return {
+        agent: brandUserId(a.userId),
+        ...(operator !== undefined && { operator: brandUserId(operator) }),
+        conversations: a.conversations,
+        orphan: a.orphan,
+      }
+    })
+  }
+
+  // ADR-120 (Proposto) dec. 11: the agents this session operates, from the organization service.
+  async getOwnAgents(): Promise<OwnAgent[]> {
+    const outcome = await (this.people?.ownAgents() ?? { kind: 'unavailable' as const })
+    if (outcome.kind === 'unavailable' || outcome.kind === 'forbidden') throw new PeopleUnavailableError()
+    if (outcome.kind === 'rejected') throw new Error('Agents read rejected')
+    return outcome.agents.map((a) => ({ agent: brandUserId(a.userId), conversations: a.conversations, needsCredential: a.needsCredential }))
+  }
+
+  // ADR-120 (Proposto) dec. 10 (PLANO-ADMIN §8.19 X1): the agent's conversations, for its current operator. The 403 is
+  // NotOperatorError and never orgAccessDenied: not operating an agent says nothing about the organization role.
+  async getAgentConversations(agent: UserId): Promise<AgentConversation[]> {
+    const outcome = await (this.people?.agentConversations(userIdToRaw(agent)) ?? { kind: 'unavailable' as const })
+    if (outcome.kind === 'forbidden') throw new NotOperatorError()
+    if (outcome.kind === 'unavailable') throw new PeopleUnavailableError()
+    if (outcome.kind === 'rejected') throw new Error('Agent conversations read rejected')
+    const me = this.client?.getUserId()
+    return outcome.conversations.map((c) => ({
+      id: brandChannelId(c.id),
+      kind: c.kind,
+      ...(c.name !== undefined && { name: c.name }),
+      ...(c.members !== undefined && {
+        members: c.members.map((m) => ({ user: brandUserId(m.userId), name: m.name, self: m.userId === me })),
+      }),
+      ...(c.others !== undefined && { others: c.others }),
+    }))
+  }
+
+  // The single exit (ADR-120 dec. 10). Gone already (404) resolves like the 200.
+  async removeAgentFromConversation(agent: UserId, conversation: ChannelId): Promise<void> {
+    const outcome = await (this.people?.leaveConversation(userIdToRaw(agent), channelIdToRaw(conversation)) ?? {
+      kind: 'unavailable' as const,
+    })
+    if (outcome.kind === 'forbidden') throw new NotOperatorError()
+    if (outcome.kind === 'busy') throw new AgentBusyError()
+    if (outcome.kind === 'unavailable') throw new PeopleUnavailableError()
+    if (outcome.kind === 'rejected') throw new Error('Agent exit rejected')
   }
 
   isOrgAdmin(): Promise<boolean> {
@@ -3790,6 +3936,18 @@ export class MatrixGateway {
     return { ...(color && { color }), ...(operatorName !== undefined && { operatorName }) }
   }
 
+  // ADR-120 (Proposto): the agent's current operator in #all as a raw id, or undefined (no #all — a guest —, no
+  // live record, no operator recorded). Never crosses the barrel raw.
+  private operatorOf(mxid: string): string | undefined {
+    const org = this.joinedOrgChannel()
+    if (!org || !mxid.includes(':')) return undefined
+    const content = org.currentState
+      .getStateEvents(ORG_MEMBER_EVENT, mxid.slice(1))
+      ?.getContent<{ operator?: unknown; removed?: unknown }>()
+    if (!content || isTombstone(content) || typeof content.operator !== 'string' || content.operator.length === 0) return undefined
+    return `@${content.operator}${mxid.slice(mxid.indexOf(':'))}`
+  }
+
   // ADR-086 dec. 6 (client UX): the names of the agents this session knows — the organization
   // channel's live agents and the agents met in shared rooms — normalized like the escrow does.
   private knownAgentNames(): Set<string> {
@@ -3816,6 +3974,7 @@ export class MatrixGateway {
     const appeared = current !== undefined && this.lastOrgChannelId === undefined
     this.lastOrgChannelId = current
     if (appeared) this.emit({ t: 'people.changed' })
+    if (appeared) this.reportPolicy()
   }
 
   // Memoized: kindOf runs once per roster line, and the roster of the organization channel is the
@@ -3915,9 +4074,14 @@ export class MatrixGateway {
           : kind === 'guest'
             ? seenIn.some((m) => m.membership === 'invite')
             : false
+      // Only a member event in `join` is the live name and avatar, as in listOwnAgents: a `leave` keeps the old
+      // displayname/avatar_url, and the first room in getRooms order varies between sessions. Without one, the
+      // line falls back to the recorded content.name, with no avatar (PLANO-ADMIN §8.20).
+      const live =
+        orgMember?.membership === 'join' ? orgMember : (seenIn.find((m) => m.membership === 'join') ?? null)
       return [
         orgEventToPerson(
-          { mxid, kind, content, member: orgMember ?? seenIn[0] ?? null },
+          { mxid, kind, content, member: live },
           { pending, self: mxid === me },
           ctx,
         ),
@@ -3941,7 +4105,10 @@ export class MatrixGateway {
         const mxid = `@${event.getStateKey() ?? ''}`
         if (!this.isOwnAgent(mxid)) return []
         const content = event.getContent<{ name?: unknown }>()
-        const member = shared.map((r) => r.getMember(mxid)).find((m) => m !== null) ?? null
+        // Only a member event in `join` is the live name: an agent taken out of a conversation leaves its old name in
+        // that room's `leave` event, and a rename after the exit reaches only the organization channel (PLANO-ADMIN
+        // §8.19).
+        const member = shared.map((r) => r.getMember(mxid)).find((m) => m !== null && m.membership === 'join') ?? null
         return [orgEventToPerson({ mxid, kind: 'agent', content: { name: content.name }, member }, { pending: false, self: false }, ctx).user]
       })
       .sort((a, b) => a.displayName.localeCompare(b.displayName))
@@ -4687,6 +4854,60 @@ export class MatrixGateway {
     return this.panels.list(room.roomId)
   }
 
+  // ADR-120 (Proposto) dec. 9: the exits seen in the conversation, the live window included (the read does not
+  // wait for the timeline's first page). Same precondition as listPanels.
+  async listAgentExits(channelId: ChannelId): Promise<AgentExit[]> {
+    const room = this.requireJoinedRoom(channelId)
+    this.noteAgentExits(room.roomId, room.getLiveTimeline().getEvents(), false)
+    return this.agentExitsOf(room.roomId)
+  }
+
+  // Notes the exits among `events` (any page of the main timeline, or the live tail) and emits the whole list
+  // when one is new.
+  private noteAgentExits(roomId: string, events: MatrixEvent[], emit = true): void {
+    let moved = false
+    for (const ev of events) {
+      if (ev.getType() !== EventType.RoomMember) continue
+      const record = exitRecordOf(
+        {
+          id: ev.getId(),
+          type: ev.getType(),
+          sender: ev.getSender(),
+          stateKey: ev.getStateKey(),
+          ts: ev.getTs(),
+          content: ev.getContent(),
+          prevContent: ev.getPrevContent(),
+        },
+        (mxid) => this.isAgentAccount(mxid),
+      )
+      if (record && this.agentExits.note(roomId, record)) moved = true
+    }
+    if (moved && emit) this.emitAgentExits(roomId)
+  }
+
+  private emitAgentExits(roomId: string): void {
+    this.emit({ t: 'agentExits.changed', channelId: brandChannelId(roomId), exits: this.agentExitsOf(roomId) })
+  }
+
+  // The domain exits: the person only when it is the agent's current operator in #all (S4, never for a guest),
+  // the colour from #all (absent once the agent is removed); `byYou` only for the operator code (P10).
+  private agentExitsOf(roomId: string): AgentExit[] {
+    const me = this.client?.getUserId()
+    return this.agentExits.list(roomId).map((r: ExitRecord) => {
+      const person = r.person !== undefined && r.person === this.operatorOf(r.agent) ? r.person : undefined
+      const color = this.agentOf(r.agent)?.color
+      return {
+        id: brandMessageId(r.id),
+        at: r.at as Timestamp,
+        agent: brandUserId(r.agent),
+        agentAt: { name: r.name, ...(color !== undefined && { color }) },
+        code: r.code,
+        ...(person !== undefined && { person: brandUserId(person) }),
+        byYou: r.code === 'operator' && person !== undefined && person === me,
+      }
+    })
+  }
+
   // ADR-093 (Proposto) (A4-1): the conversation's `/` commands, flat, filtered and ordered by the
   // aggregator. Same precondition as listPanels: known and joined, else 'channel not found'.
   async listCommands(channelId: ChannelId): Promise<AgentCommand[]> {
@@ -4796,6 +5017,7 @@ export class MatrixGateway {
     if (!opts?.cursor) {
       const timeline = room.getLiveTimeline()
       const events = timeline.getEvents()
+      this.noteAgentExits(room.roomId, events)
       await this.settleDecryption(events)
       const items = this.mainTimelineItems(events, ctx)
       const token = timeline.getPaginationToken(Direction.Backward)
@@ -4816,6 +5038,7 @@ export class MatrixGateway {
         await this.settleDecryption(now)
         const liveItems = this.mainTimelineItems(now, ctx)
         if (!older) return { items: liveItems, nextCursor: token as PageCursor }
+        this.noteAgentExits(room.roomId, older.events)
         const live = new Set(now.map((ev) => ev.getId()))
         const before = older.events.filter((ev) => !live.has(ev.getId()))
         // PR #515 review: the page enters only if all of it reads. Someone added to a private channel with history
@@ -4834,6 +5057,7 @@ export class MatrixGateway {
       Direction.Backward,
     )
     const older = await this.olderPage(res.chunk, res.end)
+    this.noteAgentExits(room.roomId, older.events)
     return { items: this.mainTimelineItems(older.events, ctx), nextCursor: older.nextCursor }
   }
 
@@ -5278,6 +5502,8 @@ export class MatrixGateway {
     if (body.state.kind === 'sending' && inFlight?.work) return inFlight.work
     if (body.state.kind === 'multi' && body.state.own?.status === 'sending' && inFlight?.work) return inFlight.work
     if (!takesAnswer(body.state, client.getUserId() ?? undefined)) throw new Error('approval card not open')
+    // A card that names who may answer it does not take the answer of anyone else.
+    if (body.answerers !== undefined && !body.answerers.some((a) => userIdToRaw(a) === client.getUserId())) throw new Error('approval card not open')
 
     const pending: PendingAnswer = { option, status: 'sending' }
     const txnId = client.makeTxnId()

@@ -8,7 +8,7 @@
 //   POST   /v1/conversations/:id/files?name=&thread=          body = the bytes → 200
 //   GET    /v1/files/:id                                       → the decrypted bytes
 // Approval cards (ADR-091, A3-3; core/approvals.ts), when the core hands the facade:
-//   POST   /v1/conversations/:id/approvals        { text, markdown?, options, thread?, mentions? } → 200
+//   POST   /v1/conversations/:id/approvals        { text, markdown?, options, thread?, mentions?, needed?, answerers? } → 200
 //   POST   /v1/conversations/:id/approvals/:ts/close  { text?, markdown? } → 200 (own cards; idempotent)
 //   GET    /v1/conversations/:id/approvals/:ts    → { conversation, id, approval } (own cards)
 // The PATCH of a message also edits the agent's own card (the request only). No route answers a card.
@@ -69,7 +69,7 @@ import type { ListenAddress } from '../args'
 import type { CoreState } from '../core/handle'
 import { ReadError, type ReadFacade } from '../core/read'
 import { WriteError, type WriteFacade } from '../core/write'
-import { approvalOptionsOf, type ApprovalFacade } from '../core/approvals'
+import { answerersOf, approvalOptionsOf, type ApprovalFacade } from '../core/approvals'
 import { APPROVAL_NEEDED_MAX, APPROVAL_NEEDED_MIN } from '../core/approval-limits'
 import type { FormFacade } from '../core/forms'
 import { PANEL_TEXT_MAX, type PanelFacade } from '../core/panels'
@@ -398,7 +398,7 @@ function editOf(raw: Buffer): ApiEditMessage {
 
 // ADR-091 (A3-3): the card's body. `options` are checked by the core's rule (the same one the MCP uses).
 function postApprovalOf(raw: Buffer): ApiPostApproval {
-  const body = jsonObject(raw, ['text', 'markdown', 'options', 'thread', 'mentions', 'needed'])
+  const body = jsonObject(raw, ['text', 'markdown', 'options', 'thread', 'mentions', 'needed', 'answerers'])
   const out: ApiPostApproval = { text: textOf(body), options: approvalOptionsOf(body.options) }
   if (body.needed !== undefined) {
     // ADR-104: an integer from 2 to 10.
@@ -406,6 +406,8 @@ function postApprovalOf(raw: Buffer): ApiPostApproval {
     if (typeof n !== 'number' || !Number.isInteger(n) || n < APPROVAL_NEEDED_MIN || n > APPROVAL_NEEDED_MAX) throw new ApiFail('invalid_argument')
     out.needed = n
   }
+  // The list's shape here; who the people are is the core's (the same one the MCP uses).
+  if (body.answerers !== undefined) out.answerers = answerersOf(body.answerers, out.needed)
   const markdown = markdownOf(body)
   if (markdown !== undefined) out.markdown = markdown
   const thread = optionalString(body.thread)

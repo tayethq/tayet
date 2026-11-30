@@ -8,6 +8,7 @@ import { createOrgServer } from '../../src/server.ts'
 import { jsonlAudit } from '../../src/audit.ts'
 import { masAdmin } from '../../src/mas-admin.ts'
 import { createAgents } from '../../src/agents.ts'
+import { exitWorker } from '../../src/exits.ts'
 import { createPeople, systemWriter } from '../../src/people.ts'
 import { adminLock, createAdmins, type Admins } from '../../src/admins.ts'
 import { runCli } from '../../src/cli.ts'
@@ -41,11 +42,13 @@ async function start(): Promise<void> {
   const serialize = adminLock()
   const common = { masAdmin: admin, synapse, audit, asSystem, serverName: SERVER, custodyUsername: 'cofre', serialize }
   admins = createAdmins(common)
+  const exits = exitWorker({ dir: join(dir, 'exits'), masAdmin: admin, synapse, sleep: () => new Promise((r) => setImmediate(r)) })
+  const agents = createAgents({ ...common, exits, randomId: () => 'agentlocalaaa' })
   server = createOrgServer({
     introspector: fakeIntrospector(fake),
     audit,
-    people: createPeople({ ...common, randomId: () => 'r1', providerId: PROVIDER }),
-    agents: createAgents({ ...common, randomId: () => 'agentlocalaaa' }),
+    people: createPeople({ ...common, randomId: () => 'r1', providerId: PROVIDER, agents: agents.cascade }),
+    agents,
     admins,
   })
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))

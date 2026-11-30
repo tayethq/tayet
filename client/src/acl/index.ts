@@ -63,6 +63,16 @@ export type {
   NewAgent, // ADR-086: resultado de createAgent (id + credencial exibida uma vez).
   AgentPatch, // ADR-086: input de updateAgent (nome, cor).
   OrgAccess, // ADR-118 dec. 4: resultado de getOrgAccess (admins e sem acesso válido).
+  AgentPolicy, // ADR-120 (Proposto) dec. 2: quem cria agentes (membros ou só admins).
+  OrgAgent, // ADR-120 (Proposto) dec. 11: linha de getOrgAgents (operador, conversas, órfão).
+  OwnAgent, // ADR-120 (Proposto) dec. 11: linha de getOwnAgents (conversas, precisa de credencial).
+  AgentConversation, // ADR-120 (Proposto) dec. 10: uma conversa do agente, para quem o opera (getAgentConversations).
+  AgentConversationKind, // ADR-120 (Proposto) dec. 10: o marcador da conversa (direta, grupo ou canal).
+  AgentConversationMember, // ADR-120 (Proposto) dec. 10: um dos outros membros da conversa sem nome (`self` = esta pessoa).
+  AgentTransferCounts, // ADR-120 (Proposto) dec. 3: os números da transferência (fica, sai).
+  AgentsOnRemoval, // ADR-120 (Proposto) dec. 4: o destino dos agentes de quem é removido.
+  AgentExit, // ADR-120 (Proposto) dec. 9: a saída de um agente, linha da conversa que não é mensagem.
+  AgentExitCode, // ADR-120 (Proposto) dec. 8: o motivo da saída.
   PageCursor,
   Page,
   AwaitingApproval, // ADR-099: one item of approvals.awaiting, for the "Aguardando você" screen (M9b).
@@ -100,6 +110,10 @@ export {
   PeopleUnavailableError,
   LastAdminError, // ADR-118 dec. 5: rebaixar deixaria a organização sem admin.
   NotMemberError, // ADR-118 dec. 5: promover quem não é membro (convidado, removido).
+  AgentPolicyError, // ADR-120 (Proposto) dec. 1: a política da organização é `admins`; não fecha a superfície.
+  OperatesAgentsError, // ADR-120 (Proposto) dec. 4: remover quem opera agentes sem dizer o que fazer com eles.
+  NotOperatorError, // ADR-120 (Proposto) dec. 10: as conversas do agente são só de quem o opera; não mexe no papel de admin.
+  AgentBusyError, // ADR-120 (Proposto) dec. 10: o agente ainda está saindo de outras conversas; repetir depois funciona.
   OrgAccessDeniedError, // ADR-118 dec. 6: o serviço recusou o verbo de organização (a superfície fecha).
   NameInUseError, // ADR-086 dec. 6: nome de agente em uso (criar/renomear) ou apelido igual a nome de agente.
 } from '@tayet/shared'

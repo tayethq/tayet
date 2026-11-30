@@ -53,6 +53,8 @@ export function createAcl(opts: AclOptions): Acl {
     getMessage: (channelId, messageId) => gateway.getMessage(channelId, messageId),
     // ADR-091 dec. 12 (A3-5): os painéis fixados da conversa, já filtrados e ordenados — pass-through.
     listPanels: (channelId) => gateway.listPanels(channelId),
+    // ADR-120 (Proposto) dec. 9: as saídas de agente da conversa, em ordem de horário — pass-through.
+    listAgentExits: (channelId) => gateway.listAgentExits(channelId),
     // ADR-093 (Proposto): os comandos `/` da conversa, lista plana já filtrada e ordenada — pass-through.
     listCommands: (channelId) => gateway.listCommands(channelId),
 
@@ -84,12 +86,20 @@ export function createAcl(opts: AclOptions): Acl {
     addMember: (channelId, user) => gateway.addMember(channelId, user),
     removeMember: (channelId, user) => gateway.removeMember(channelId, user),
     invitePerson: (person) => gateway.invitePerson(person),
-    removePerson: (user) => gateway.removePerson(user),
-    createAgent: (name, color) => gateway.createAgent(name, color),
+    removePerson: (user, agents) => gateway.removePerson(user, agents),
+    createAgent: (name, color, operator) => gateway.createAgent(name, color, operator),
+    setAgentPolicy: (policy) => gateway.setAgentPolicy(policy),
     updateAgent: (user, patch) => gateway.updateAgent(user, patch),
     reissueAgent: (user) => gateway.reissueAgent(user),
     removeAgent: (user) => gateway.removeAgent(user),
+    removeAgentFromConversation: (agent, conversation) => gateway.removeAgentFromConversation(agent, conversation),
     getOrgAccess: () => gateway.getOrgAccess(),
+    getOrgAgents: () => gateway.getOrgAgents(),
+    getOwnAgents: () => gateway.getOwnAgents(),
+    getAgentConversations: (agent) => gateway.getAgentConversations(agent),
+    getAgentPolicy: () => gateway.getAgentPolicy(),
+    previewAgentTransfer: (agent, to) => gateway.previewAgentTransfer(agent, to),
+    transferAgent: (agent, to) => gateway.transferAgent(agent, to),
     setOrgAdmin: (user, admin) => gateway.setOrgAdmin(user, admin),
     setRole: (channelId, user, role) => gateway.setRole(channelId, user, role),
     openDirectMessage: (user) => gateway.openDirectMessage(user),

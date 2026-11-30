@@ -490,7 +490,7 @@
     overflow-y: auto;
     padding: var(--space-20) var(--space-16) calc(var(--space-20) + env(safe-area-inset-bottom));
   }
-  .account-screen__body:has(> .account-settings--access, > .profile-editor) {
+  .account-screen__body:has(> .account-settings--access, > .account-settings--agents, > .account-settings--agent, > .profile-editor) {
     padding: var(--space-16) var(--space-16) calc(var(--space-16) + env(safe-area-inset-bottom));
   }
   .account-screen .account-settings__appearance {
@@ -503,27 +503,18 @@
   .account-screen .ui-segmented__segment {
     padding: 0 var(--space-16);
   }
-  .account-screen .account-settings__access-entry,
   .account-screen .account-settings__reset {
     min-height: var(--density-estreito-row-height);
+    padding: var(--space-12);
     background: var(--color-surface-raised);
   }
-  .account-screen .account-settings__access-entry {
-    padding: var(--space-8) var(--space-12);
-  }
-  .account-screen .account-settings__reset {
-    padding: var(--space-12);
-  }
   /* §23.1 item 6: no hover, --color-bg while pressed. */
-  .account-screen .account-settings__access-entry:hover,
   .account-screen .account-settings__reset:hover {
     border-color: var(--color-border);
   }
-  .account-screen .account-settings__access-entry:active,
   .account-screen .account-settings__reset:active {
     background: var(--color-bg);
   }
-  .account-screen .account-settings__access-entry:focus-visible,
   .account-screen .account-settings__reset:focus-visible {
     outline: 2px solid var(--color-accent);
     outline-offset: -2px;
@@ -537,11 +528,115 @@
     flex: none;
     transform: rotate(-90deg);
   }
+  /* The "Sua conta" list and "Seus agentes" on the narrow window (§18.1 item 3, §18.5 item 2): 56 rows on the raised
+     surface, --color-bg while pressed. */
+  .account-screen .account-list {
+    background: var(--color-surface-raised);
+  }
+  .account-screen .account-list__row {
+    min-height: var(--density-estreito-row-height);
+  }
+  .account-screen .account-list__row:hover {
+    background: transparent;
+  }
+  .account-screen .account-list__row:not(.account-list__row--static):active {
+    background: var(--color-bg);
+  }
+  .account-screen .account-list__row:focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: -2px;
+  }
+  /* "Notificações neste aparelho" (§18.2 item 4): the row on the touch floor, the switch at 48×28 with a 22 knob,
+     3 in and 23 when on, raw as control measures (§18.7). */
+  .account-screen .account-settings__notifications-row {
+    min-height: var(--density-touch-floor);
+  }
+  .account-screen .account-switch {
+    width: 48px;
+    height: 28px;
+  }
+  .account-screen .account-switch::after {
+    width: 22px;
+    height: 22px;
+  }
+  .account-screen .account-switch[aria-checked='true']::after {
+    left: 23px;
+  }
   .account-settings__desktop-only {
     display: flex;
     flex-direction: column;
     margin: 0;
     padding: var(--space-4) 0;
+  }
+  /* The `agente` screen (account-access.md §18.5 item 3, §18.7 as adjudicated; PLANO-ADMIN §8.21 Z3): --space-16 between
+     its blocks, the agent at the avatar's `cotidiano` size, the conversations in 56 rows with "Tirar" on the touch floor
+     in accent, and "Remover agente" across the width (local markup, the second use: below the bar of ADR-036). */
+  .account-settings--agent {
+    gap: var(--space-16);
+  }
+  .own-agent__who {
+    display: flex;
+    align-items: center;
+    gap: var(--space-12);
+  }
+  .own-agent__who-text {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .own-agent__name {
+    font-size: var(--font-size-title);
+    font-weight: var(--font-weight-medium);
+  }
+  .own-agent__role {
+    font-size: var(--font-size-meta);
+    color: var(--color-muted);
+  }
+  .own-agent__conversations {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .own-agent__conversation {
+    display: flex;
+    align-items: center;
+    gap: var(--space-12);
+    min-height: var(--density-estreito-row-height);
+    padding: 0 var(--space-4) 0 var(--space-12);
+  }
+  .own-agent__conversation-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    font-size: var(--font-size-ui);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .own-agent__take-out {
+    flex: none;
+    min-height: var(--density-touch-floor);
+    padding: 0 var(--space-12);
+    border: 0;
+    background: transparent;
+    color: var(--color-accent);
+    font: inherit;
+    font-size: var(--font-size-ui);
+    font-weight: var(--font-weight-medium);
+    /* The control's own line height, as the artboard's (and the rows of "Sua conta", styles.css). */
+    line-height: normal;
+    cursor: pointer;
+  }
+  .own-agent__take-out:focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: -2px;
+  }
+  /* "Tentar de novo" (§22.3) on the touch floor, as every touch target (workspace.md §23.10). */
+  .account-settings--agent .agent-dialog__alt {
+    min-height: var(--density-touch-floor);
+  }
+  .ui-button[data-variant='secondary'].own-agent__remove {
+    align-self: stretch;
+    color: var(--color-danger);
   }
   .account-screen .account-settings__signout {
     align-self: stretch;
@@ -1414,6 +1509,11 @@
      top (item 6). */
   .timeline > :nth-child(1 of :not(.timeline__jump, .timeline__older, .timeline__empty)) {
     margin-top: auto;
+  }
+  /* workspace.md §39 item 2: the artboard measures the exit line's 16px sides from the screen's edge; here the
+     timeline's own sides are those 16px. */
+  .agent-exit {
+    padding-inline: 0;
   }
   /* Item 5: the touch target on the text button. */
   .timeline__older {

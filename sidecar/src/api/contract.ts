@@ -129,6 +129,8 @@ export interface ApiApproval {
   // ...and, on the agent's own card, the answers that count (one per person, in the server's order, at
   // most `needed`); no `answer`.
   answers?: ApiApprovalAnswer[]
+  // The only people (`U…`) whose answer counts, on any card that names them.
+  answerers?: string[]
 }
 
 // GET /v1/conversations/:id/approvals/:ts — the current state of one of the agent's own cards.
@@ -237,7 +239,8 @@ export interface ApiPostMessage {
 
 // POST /v1/conversations/:id/approvals — an approval card: `text` is the request (`markdown` as in the
 // message POST), `options` 1–25 (ApiApprovalOption; more than one `primary` is refused, never demoted),
-// `needed` 2–10: the card asks for that many answers (absent: resolved by its first answer).
+// `needed` 2–10: the card asks for that many answers (absent: resolved by its first answer). `answerers`
+// 1–25 people (`U…`) of the conversation: only their answers count, and they are mentioned.
 export interface ApiPostApproval {
   text: string
   markdown?: boolean
@@ -245,6 +248,7 @@ export interface ApiPostApproval {
   thread?: string
   mentions?: string[]
   needed?: number
+  answerers?: string[]
 }
 
 // POST /v1/conversations/:id/approvals/:ts/close — closes the agent's own card; without `text` the

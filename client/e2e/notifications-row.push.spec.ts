@@ -67,14 +67,15 @@ async function serverHolds(endpoint: string): Promise<boolean> {
 }
 const serverEmpty = async (): Promise<boolean> => (await pushersOf(NINA_NAME)).filter((p) => p.appId === 'io.tayet.web').length === 0
 
-async function section(page: Page): Promise<{ dialog: Locator; state: Locator; turnOn: Locator; turnOff: Locator }> {
+// The row of "Preferências" (account-access.md §18.2): the switch is named by the title, the state is its status line.
+async function section(page: Page): Promise<{ dialog: Locator; state: Locator; toggle: Locator }> {
   const dialog = await accountSettings(page)
-  const region = dialog.locator('section').filter({ has: page.getByRole('heading', { name: DEVICE_NOTIFICATIONS.section }) })
+  // The innermost section with the title: "Preferências" is a section around the row.
+  const region = dialog.locator('section').filter({ has: page.getByRole('heading', { name: DEVICE_NOTIFICATIONS.title }) }).last()
   return {
     dialog,
     state: region.getByRole('status'),
-    turnOn: region.getByRole('button', { name: DEVICE_NOTIFICATIONS.turnOn, exact: true }),
-    turnOff: region.getByRole('button', { name: DEVICE_NOTIFICATIONS.turnOff, exact: true }),
+    toggle: region.getByRole('switch', { name: DEVICE_NOTIFICATIONS.title, exact: true }),
   }
 }
 
@@ -139,9 +140,10 @@ test('the "Notificações" row: on by the row and by the prompt, off, and the si
 
     await test.step('2. off by the row: the list is empty and a new DM does not notify the live tab', async () => {
       const row = await section(pageN)
-      await row.turnOff.click()
+      await expect(row.toggle).toHaveAttribute('aria-checked', 'true')
+      await row.toggle.click()
       await expect(row.state).toHaveText(DEVICE_NOTIFICATIONS.off)
-      await expect(row.turnOn).toBeVisible()
+      await expect(row.toggle).toHaveAttribute('aria-checked', 'false')
       await expect.poll(() => serverEmpty()).toBe(true)
       expect(await fakeSubscribed(pageN)).toBe(false)
       await closeAccount(pageN)
@@ -157,9 +159,9 @@ test('the "Notificações" row: on by the row and by the prompt, off, and the si
 
     await test.step('1. on by the row: the server holds the subscription again', async () => {
       const row = await section(pageN)
-      await row.turnOn.click()
+      await row.toggle.click()
       await expect(row.state).toHaveText(DEVICE_NOTIFICATIONS.on)
-      await expect(row.turnOff).toBeVisible()
+      await expect(row.toggle).toHaveAttribute('aria-checked', 'true')
       await expect.poll(() => serverHolds(sub.endpoint)).toBe(true)
       await closeAccount(pageN)
     })

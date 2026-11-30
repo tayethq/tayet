@@ -1,4 +1,4 @@
-import { HOMESERVER, invite, mintToken, whoami } from './synapse'
+import { HOMESERVER, invite, join, mintToken, whoami } from './synapse'
 import { liftMessageRatelimit, mintAdminToken, PROBE_USER } from './synapse-admin'
 
 // Admission to the organization (ADR-083), test side. A fresh user is a guest: it is not on the Dex
@@ -40,6 +40,21 @@ export async function putOrgMember(token: string, roomId: string, mxid: string):
     body: JSON.stringify({ kind: 'member' }),
   })
   return res.status
+}
+
+// Joins #all with the account's own token. Idempotent: an account already in `join` there gets no write
+// and no new event. The dev-stack invites the directory's people at `up` and they join only when a
+// client of theirs connects; whoever creates an agent for themself has to have joined #all (ADR-120
+// dec. 1), so every suite (integration and E2E) that creates one calls this first.
+export async function joinOrgChannel(token: string): Promise<void> {
+  const { roomId } = await orgSystemSession()
+  const me = await whoami(token)
+  const own = await fetch(
+    `${HOMESERVER}/_matrix/client/v3/rooms/${encodeURIComponent(roomId)}/state/m.room.member/${encodeURIComponent(me)}`,
+    { headers: { Authorization: `Bearer ${token}` } },
+  )
+  if (own.ok && ((await own.json()) as { membership?: unknown }).membership === 'join') return
+  await join(token, roomId)
 }
 
 export async function admitToOrg(...tokens: string[]): Promise<void> {
