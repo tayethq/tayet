@@ -156,4 +156,4 @@ The documents themselves live in the private development repository.
 
 ---
 
-105 architecture decision records, 36 plans, tree 27aeee743add4473576082325b1edbaba4bdee9c.
+105 architecture decision records, 36 plans, tree bbcd7b903b9ab8bbdd6807cd7c93b34f6aa64110.

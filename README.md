@@ -83,11 +83,6 @@ Package details are in [`client/README.md`](client/README.md),
 [`escrow/README.md`](escrow/README.md), [`agent/README.md`](agent/README.md),
 [`sidecar/README.md`](sidecar/README.md), [`push/README.md`](push/README.md) and [`org/README.md`](org/README.md).
 
-## Decisions
-
-[`DECISIONS.md`](DECISIONS.md) lists the architecture decisions and plans cited in the code; the
-full documents live in the private development repository.
-
 ## License
 
 Tayet is licensed under the [Business Source License 1.1](LICENSE), with Apache-2.0 as the Change
