@@ -316,10 +316,12 @@ ORG_CHANNEL_LOCALPART="all"
 ORG_SERVER_NAME="${TAYET_DOMAIN:-}"
 ORG_CHANNEL_ALIAS_ENC="%23${ORG_CHANNEL_LOCALPART}%3A${ORG_SERVER_NAME}"
 
-# Site institucional (ADR-050) é opt-in: o overlay compose.site.yaml (mount ../../site) entra
+# Site institucional (ADR-050) é opt-in: o overlay compose.site.yaml (mount ../../site/dist) entra
 # só quando o diretório existe ao lado do deploy.
+SITE_DIR="$REPO_ROOT/site"
+SITE_OUT="$SITE_DIR/dist"
 COMPOSE_FILES=(-f "$COMPOSE_FILE")
-if [[ -d "$REPO_ROOT/site" ]]; then COMPOSE_FILES+=(-f "$SCRIPT_DIR/compose.site.yaml"); fi
+if [[ -d "$SITE_DIR" ]]; then COMPOSE_FILES+=(-f "$SCRIPT_DIR/compose.site.yaml"); fi
 # Compose a mais, acrescentado por último (PLANO-DEPLOY-DOMINIO §0.3.3 item 6): só do ambiente, nunca
 # gravado. É o gancho da prova local (test/local-install.sh).
 if [[ -n "${TAYET_COMPOSE_OVERRIDE+x}" ]]; then
@@ -731,6 +733,28 @@ cmd_build() {
     VITE_PUSH_PUBLIC_KEY="$push_public" \
     npm run build )
   install_agent_deps
+}
+
+# The public site is built from site/ into site/dist (ignored by git), which the site overlay mounts.
+# The build runs in the pinned Node image, with no network and as the caller's user, so the output
+# belongs to whoever runs the deploy. site/dist is created here, before any compose: a missing bind
+# source would be created by Docker as root. The build keeps the folder and rewrites only changed
+# files, so Caddy serves the new site through the same mount without a restart. No site/: no-op.
+build_site() {
+  if [[ ! -d "$SITE_DIR" ]]; then return 0; fi
+  mkdir -p "$SITE_OUT"
+  echo "Site: building site/dist inside the pinned image…"
+  docker run --rm --network none --user "$(id -u):$(id -g)" \
+    -v "$REPO_ROOT:/repo:ro" -v "$SITE_OUT:/out" \
+    "$AGENT_IMAGE" node /repo/site/build/build.mjs --out /out
+}
+
+cmd_site() {
+  if [[ ! -d "$SITE_DIR" ]]; then
+    echo "No site/ next to the deploy: nothing to build." >&2
+    exit 0
+  fi
+  build_site
 }
 
 # Deps do agente de custódia (ADR-069): `npm ci --omit=dev` DENTRO da imagem pinada do serviço — o
@@ -2095,6 +2119,8 @@ cmd_up() {
   restart_mas_if_config_changed
   ensure_synapse_volume_owner
   restart_synapse_if_config_changed
+  # Before the first compose up: the site overlay mounts site/dist.
+  build_site
   # FASE 1 — tudo MENOS o agente (lista explícita; serviço novo entra aqui): o token do cofre nasce
   # do MAS, que precisa estar de pé antes do mint, e o bind de agent-token.secret precisa do arquivo
   # existente antes do container (senão o docker cria um diretório no lugar).
@@ -2781,5 +2807,6 @@ case "${1:-}" in
   backup)  shift; cmd_backup "$@";;
   restore) shift; cmd_restore "$@";;
   promote-admin) shift; cmd_promote_admin "$@";;
-  *) echo "usage: $0 {secrets|render|db-password|build|up|down|check|backup|restore|promote-admin}" >&2; exit 1;;
+  site)    shift; cmd_site "$@";;
+  *) echo "usage: $0 {secrets|render|db-password|build|up|down|check|backup|restore|promote-admin|site}" >&2; exit 1;;
 esac

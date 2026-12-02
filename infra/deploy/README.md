@@ -116,6 +116,7 @@ from source like the escrow, has no published port and no data volume.
 ./deploy.sh promote-admin EMAIL  # stack up: makes the active account with this email an organization admin,
                       # through the org service's own command in its container; refuses an account that
                       # is not a live member of #all (guest, removed, agent, deactivated or locked)
+./deploy.sh site      # only with ../../site: builds the public site into site/dist (up also does it)
 ```
 
 **Deployment parameters.** `TAYET_DOMAIN` is required by `secrets` and has no default (ADR-095).
@@ -233,10 +234,13 @@ Operation notes for `render`:
   header + `secrets/directory.extra.tsv` + the bootstrap admin's line). That is the copy `up`
   syncs, together with the allowlist read from `secrets/rendered/dex-config.yaml`. Changed →
   `./deploy.sh up` (no container to restart).
-- **Optional site:** `deploy.sh` adds `compose.site.yaml` (mount `../../site`) only when that
-  directory exists; without it the apex answers the `.well-known` paths and 404 for the rest. With
+- **Optional site:** `deploy.sh` adds `compose.site.yaml` (mount `../../site/dist`) only when
+  `../../site` exists; without it the apex answers the `.well-known` paths and 404 for the rest. With
   the overlay active, manual Compose commands need the same `-f compose.site.yaml` (`render` prints
-  the full command).
+  the full command). `site/dist` is the build output, outside git: `up` builds it before the first
+  compose, and `./deploy.sh site` rebuilds it alone after a `git pull` that only changes the site
+  (Caddy serves the new files with no restart). The build runs `site/build/build.mjs` in the pinned
+  Node image, with no network.
 
 **Zero drift:** a future `./deploy.sh secrets` (a new deployment) renders the same templates and
 produces the same result; `render` exists only for a deployment that is **already running**.

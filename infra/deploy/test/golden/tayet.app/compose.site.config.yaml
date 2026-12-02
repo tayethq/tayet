@@ -71,7 +71,7 @@ services:
         target: /config
         volume: {}
       - type: bind
-        source: /__REPO__/site
+        source: /__REPO__/site/dist
         target: /srv/site
         read_only: true
         bind: {}

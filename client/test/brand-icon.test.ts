@@ -88,7 +88,9 @@ describe.skipIf(!existsSync(SITE))('brand icon: site', () => {
   })
 
   it('every page links the three icons and sets theme-color to the light --color-bg', () => {
-    const bg = resolveRootVar(text(join(SITE, 'assets', 'tokens.css')), 'color-bg')
+    // The site's tokens.css is built from the same DTCG source as the client's, so the light
+    // --color-bg is read from the client's generated file.
+    const bg = resolveRootVar(text(CLIENT_TOKENS), 'color-bg')
     expect(bg).toMatch(/^#[0-9A-Fa-f]{6}$/)
     const pages = readdirSync(SITE).filter((f) => f.endsWith('.html'))
     expect(pages.length).toBeGreaterThan(0)
