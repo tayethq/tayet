@@ -1,6 +1,6 @@
 import { test, expect, type Locator, type Page } from '@playwright/test'
 import { HOMESERVER } from '../test/support/synapse'
-import { TAI, UGO, YURI } from './fixtures/users'
+import { LAIS, MALU, YURI } from './fixtures/users'
 import { expectNoProtocolLeak } from './support/assertions'
 import { ConsoleLedger, FIRST_LOGIN_404, recognizedSet404 } from './support/console'
 import { AGENTS, APPROVAL, MANAGE } from './support/labels'
@@ -9,8 +9,8 @@ import { signIn } from './support/login'
 import { addMember, closePicker, createChannel, deleteSharedRooms, openManage } from './support/rooms'
 import { channelRow, row } from './support/workspace'
 
-// A card that asks for several answers, end to end in three browsers, with no sidecar. tai creates the agent
-// through the UI and puts it in a PUBLIC channel with ugo and yuri; the spec plays the agent by raw fetch
+// A card that asks for several answers, end to end in three browsers, with no sidecar. lais creates the agent
+// through the UI and puts it in a PUBLIC channel with malu and yuri; the spec plays the agent by raw fetch
 // with the credential the UI showed — the cards and their close. A card asking for 2: all three see the
 // buttons and the counter; the first answer shows as "Você" on its author's screen, without buttons, and as
 // a line with the buttons and the counter on the others'; the second answer completes it: two lines on every
@@ -98,12 +98,12 @@ class Agent {
 
 test('several approvers: one line per answer, the counter, buttons only for who has not answered — three browsers, no sidecar', async ({ browser }) => {
   test.setTimeout(480_000)
-  await deleteSharedRooms('tai', 'ugo')
-  await deleteSharedRooms('tai', 'yuri')
+  await deleteSharedRooms('lais', 'malu')
+  await deleteSharedRooms('lais', 'yuri')
   const ctx = [await browser.newContext(), await browser.newContext(), await browser.newContext()]
   const ledgers = [
-    new ConsoleLedger('tai', [...FIRST_LOGIN_404, ...recognizedSet404(1)]),
-    new ConsoleLedger('ugo', [...FIRST_LOGIN_404, ...recognizedSet404(1)]),
+    new ConsoleLedger('lais', [...FIRST_LOGIN_404, ...recognizedSet404(1)]),
+    new ConsoleLedger('malu', [...FIRST_LOGIN_404, ...recognizedSet404(1)]),
     // yuri's page boots twice (the reload in step 4): one read of the recognized set per boot.
     new ConsoleLedger('yuri', [...FIRST_LOGIN_404, ...recognizedSet404(2)]),
   ]
@@ -114,20 +114,20 @@ test('several approvers: one line per answer, the counter, buttons only for who 
     const [pageA, pageB, pageC] = pages as [Page, Page, Page]
     ledgers.forEach((l, i) => l.watch(pages[i]!, 'ABC'[i]!))
 
-    await test.step('0a. the three enter; tai creates a public channel and adds ugo and yuri', async () => {
+    await test.step('0a. the three enter; lais creates a public channel and adds malu and yuri', async () => {
       await signIn(pageC, YURI)
-      await signIn(pageB, UGO)
-      await signIn(pageA, TAI)
+      await signIn(pageB, MALU)
+      await signIn(pageA, LAIS)
       await createChannel(pageA, { name: CHANNEL, kind: 'public' })
       await openManage(pageA, CHANNEL, 'public')
-      await addMember(pageA, 'ugo')
+      await addMember(pageA, 'malu')
       await addMember(pageA, 'yuri')
       await pageA.getByRole('button', { name: MANAGE.close }).click()
       for (const page of [pageB, pageC]) await expect(channelRow(page, CHANNEL)).toBeVisible({ timeout: SEEN_MS })
     })
 
     let agent!: Agent
-    await test.step('0b. tai creates the agent through the UI; the spec keeps the credential shown once', async () => {
+    await test.step('0b. lais creates the agent through the UI; the spec keeps the credential shown once', async () => {
       // Slice 1c: "Pessoas" lives in the Admin, opened from "Sua conta".
       await openAdmin(pageA)
       await pageA.getByRole('button', { name: AGENTS.add }).click()
@@ -142,7 +142,7 @@ test('several approvers: one line per answer, the counter, buttons only for who 
     })
 
     let roomId = ''
-    await test.step('0c. tai adds the agent to the channel through the UI; the agent joins', async () => {
+    await test.step('0c. lais adds the agent to the channel through the UI; the agent joins', async () => {
       await expect(async () => {
         if ((await pageA.getByRole('dialog').count()) > 0) await pageA.keyboard.press('Escape')
         await expect(pageA.getByRole('dialog')).toHaveCount(0, { timeout: 1_000 })
@@ -175,7 +175,7 @@ test('several approvers: one line per answer, the counter, buttons only for who 
       }
     })
 
-    await test.step('2. ugo answers: "Você" on ugo’s screen, no buttons; the others see ugo’s line, the buttons and the counter', async () => {
+    await test.step('2. malu answers: "Você" on malu’s screen, no buttons; the others see malu’s line, the buttons and the counter', async () => {
       await card(pageB, ask1).getByRole('button', { name: 'Aprovar' }).click()
       const own = card(pageB, ask1)
       await expect(lines(own)).toHaveText([new RegExp(`^Aprovar${APPROVAL.you} às \\d{2}:\\d{2}$`)], { timeout: SEEN_MS })
@@ -183,7 +183,7 @@ test('several approvers: one line per answer, the counter, buttons only for who 
       await expect(counter(own)).toHaveText(APPROVAL.progress(1, 2))
       for (const page of [pageA, pageC]) {
         const c = card(page, ask1)
-        await expect(lines(c)).toHaveText([/^Aprovarugo às \d{2}:\d{2}$/], { timeout: SEEN_MS })
+        await expect(lines(c)).toHaveText([/^Aprovarmalu às \d{2}:\d{2}$/], { timeout: SEEN_MS })
         await expect(optionButtons(c)).toHaveCount(2)
         await expect(counter(c)).toHaveText(APPROVAL.progress(1, 2))
       }
@@ -191,13 +191,13 @@ test('several approvers: one line per answer, the counter, buttons only for who 
 
     await test.step('3. yuri answers: two lines on every screen, no counter, no buttons, no "Pedido encerrado"', async () => {
       await card(pageC, ask1).getByRole('button', { name: 'Recusar' }).click()
-      for (const [page, ugo, yuri] of [
-        [pageA, 'ugo', 'yuri'],
+      for (const [page, malu, yuri] of [
+        [pageA, 'malu', 'yuri'],
         [pageB, APPROVAL.you, 'yuri'],
-        [pageC, 'ugo', APPROVAL.you],
+        [pageC, 'malu', APPROVAL.you],
       ] as const) {
         const c = card(page, ask1)
-        await expect(lines(c)).toHaveText([new RegExp(`^Aprovar${ugo} às \\d{2}:\\d{2}$`), new RegExp(`^Recusar${yuri} às \\d{2}:\\d{2}$`)], { timeout: SEEN_MS })
+        await expect(lines(c)).toHaveText([new RegExp(`^Aprovar${malu} às \\d{2}:\\d{2}$`), new RegExp(`^Recusar${yuri} às \\d{2}:\\d{2}$`)], { timeout: SEEN_MS })
         await expect(counter(c)).toHaveCount(0)
         await expect(optionButtons(c)).toHaveCount(0)
         await expect(c.getByText(APPROVAL.closed)).toHaveCount(0)
@@ -226,20 +226,20 @@ test('several approvers: one line per answer, the counter, buttons only for who 
       await expect(c.getByText(APPROVAL.closed)).toHaveCount(0)
     })
 
-    await test.step('5. a card asking for 3: tai answers, the agent closes it; the line and "Pedido encerrado" everywhere, no buttons', async () => {
+    await test.step('5. a card asking for 3: lais answers, the agent closes it; the line and "Pedido encerrado" everywhere, no buttons', async () => {
       const card2 = await agent.card(roomId, ask2, 3)
       for (const page of pages) await expect(counter(card(page, ask2))).toHaveText(APPROVAL.needs(3), { timeout: SEEN_MS })
       await card(pageA, ask2).getByRole('button', { name: 'Recusar' }).click()
       for (const page of pages) await expect(counter(card(page, ask2))).toHaveText(APPROVAL.progress(1, 3), { timeout: SEEN_MS })
       await agent.close(roomId, card2, ask2, 3)
-      for (const [page, tai] of [
+      for (const [page, lais] of [
         [pageA, APPROVAL.you],
-        [pageB, 'tai'],
-        [pageC, 'tai'],
+        [pageB, 'lais'],
+        [pageC, 'lais'],
       ] as const) {
         const c = card(page, ask2)
         await expect(counter(c)).toHaveText(APPROVAL.closed, { timeout: SEEN_MS })
-        await expect(lines(c)).toHaveText([new RegExp(`^Recusar${tai} às \\d{2}:\\d{2}$`)])
+        await expect(lines(c)).toHaveText([new RegExp(`^Recusar${lais} às \\d{2}:\\d{2}$`)])
         await expect(optionButtons(c)).toHaveCount(0)
       }
       for (const page of pages) await expect(lines(card(page, ask2)).first()).toHaveText(LINE)

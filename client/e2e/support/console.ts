@@ -222,6 +222,9 @@ const resource = (url: string): string => {
 export class ConsoleLedger {
   private readonly allowed: ExpectedResponse[] = []
   private readonly allowedMessages: ExpectedMessage[] = []
+  // Messages accepted only while the spec holds their window open (PLANO-CI-INTEGRACAO §8.R19, C2): a match after
+  // the window closed is unexpected; the cap counts the matches inside it.
+  private readonly windowMessages: Array<{ message: ExpectedMessage; open: boolean }> = []
   private readonly messageCounts = new Map<string, number>()
   private readonly counts = new Map<string, number>()
   // #247 (§8.62): the pages whose wipe timed out, with their label — expectClean attaches the probe.
@@ -243,6 +246,25 @@ export class ConsoleLedger {
     this.allowedMessages.push(...messages)
   }
 
+  /** Accept these messages from now until closeWindow (e.g. while the spec holds the context offline). */
+  openWindow(messages: ReadonlyArray<ExpectedMessage>): void {
+    for (const message of messages) {
+      const held = this.windowMessages.find((w) => w.message === message)
+      if (held) held.open = true
+      else this.windowMessages.push({ message, open: true })
+    }
+  }
+
+  /** Close every open window: a message matched from now on is unexpected. */
+  closeWindow(): void {
+    for (const w of this.windowMessages) w.open = false
+  }
+
+  /** How many times a windowed or allowed message was matched so far, over all watched pages. */
+  messagesSeen(text: string): number {
+    return [...this.messageCounts].filter(([key]) => key.startsWith(`${text} @ `)).reduce((n, [, seen]) => n + seen, 0)
+  }
+
   watch(page: Page, pageLabel: string): void {
     installWipeProbe(page)
     page.on('console', (msg) => {
@@ -254,7 +276,18 @@ export class ConsoleLedger {
         return
       }
       if (msg.type() !== 'error' || !onApp(page.url())) return
-      const sdk = this.allowedMessages.find((m) => msg.text().startsWith(m.text) && (!m.at || m.at.test(msg.location().url)))
+      const matches = (m: ExpectedMessage) => msg.text().startsWith(m.text) && (!m.at || m.at.test(msg.location().url))
+      const windowed = this.windowMessages.find((w) => matches(w.message))
+      if (windowed) {
+        if (!windowed.open) {
+          this.unexpected.push(`[${pageLabel}] outside its window (${windowed.message.why}): ${msg.text()} @ ${msg.location().url}`)
+          return
+        }
+        const key = `${windowed.message.text} @ ${pageLabel}`
+        this.messageCounts.set(key, (this.messageCounts.get(key) ?? 0) + 1)
+        return
+      }
+      const sdk = this.allowedMessages.find(matches)
       if (sdk) {
         const key = `${sdk.text} @ ${pageLabel}`
         this.messageCounts.set(key, (this.messageCounts.get(key) ?? 0) + 1)
@@ -308,7 +341,7 @@ export class ConsoleLedger {
       )
     }
     for (const [key, seen] of this.messageCounts) {
-      const rule = this.allowedMessages.find((m) => key.startsWith(`${m.text} @`))!
+      const rule = [...this.allowedMessages, ...this.windowMessages.map((w) => w.message)].find((m) => key.startsWith(`${m.text} @`))!
       expect(seen, `${this.label}: "${key}" seen ${seen}×, above the cap of ${rule.max} (${rule.why})`).toBeLessThanOrEqual(
         rule.max,
       )

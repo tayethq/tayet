@@ -1,6 +1,6 @@
 import { test, expect, type Locator, type Page } from '@playwright/test'
 import { HOMESERVER } from '../test/support/synapse'
-import { TAI, UGO } from './fixtures/users'
+import { PACO, QUEL } from './fixtures/users'
 import { adminNav, openAdmin } from './support/admin'
 import { expectNoProtocolLeak } from './support/assertions'
 import { ConsoleLedger, FIRST_LOGIN_404, recognizedSet404 } from './support/console'
@@ -10,9 +10,9 @@ import { addMember, closePicker, createChannel, deleteSharedRooms, openManage } 
 import { channelRow, messages, row } from './support/workspace'
 
 // Formulários 1b (ADR-103, Proposto; workspace.md §25.5, §26, §27; fork I6): the agent's form end to end in two
-// browsers, with no sidecar. tai creates the agent through the UI and puts it in a PUBLIC channel with ugo (in
+// browsers, with no sidecar. paco creates the agent through the UI and puts it in a PUBLIC channel with quel (in
 // the clear, so the spec reads what the client sends); the spec plays the agent by raw fetch with the
-// credential the UI showed — the card, the definition and the result. ugo clicks; only ugo's session opens
+// credential the UI showed — the card, the definition and the result. quel clicks; only quel's session opens
 // the form, with the mark, the title and the agent's name. An invalid submit shows the copy per field and the
 // server gets nothing; the checkbox list stops at its maximum; a valid submit reaches the agent with exactly
 // the values typed; the agent's error lands on its field (the hint stays); the agent accepts and the dialog
@@ -167,11 +167,11 @@ class Agent {
 
 test('agent forms: open for the one who clicked, validate, agent errors, done, no answer — two browsers, no sidecar', async ({ browser }) => {
   test.setTimeout(480_000)
-  await deleteSharedRooms('tai', 'ugo')
+  await deleteSharedRooms('paco', 'quel')
   const ctxA = await browser.newContext()
   const ctxB = await browser.newContext()
-  const consoleA = new ConsoleLedger('tai', [...FIRST_LOGIN_404, ...recognizedSet404(1)])
-  const consoleB = new ConsoleLedger('ugo', [...FIRST_LOGIN_404, ...recognizedSet404(1)])
+  const consoleA = new ConsoleLedger('paco', [...FIRST_LOGIN_404, ...recognizedSet404(1)])
+  const consoleB = new ConsoleLedger('quel', [...FIRST_LOGIN_404, ...recognizedSet404(1)])
   const ask1 = `Ajustar a publicação ${suffix}?`
   const ask2 = `Ajustar o aviso ${suffix}?`
   try {
@@ -180,18 +180,18 @@ test('agent forms: open for the one who clicked, validate, agent errors, done, n
     consoleA.watch(pageA, 'A')
     consoleB.watch(pageB, 'B')
 
-    await test.step('0a. the pair enters; tai creates a public channel and adds ugo', async () => {
-      await signIn(pageB, UGO)
-      await signIn(pageA, TAI)
+    await test.step('0a. the pair enters; paco creates a public channel and adds quel', async () => {
+      await signIn(pageB, QUEL)
+      await signIn(pageA, PACO)
       await createChannel(pageA, { name: CHANNEL, kind: 'public' })
       await openManage(pageA, CHANNEL, 'public')
-      await addMember(pageA, 'ugo')
+      await addMember(pageA, 'quel')
       await pageA.getByRole('button', { name: MANAGE.close }).click()
       await expect(channelRow(pageB, CHANNEL)).toBeVisible({ timeout: SEEN_MS })
     })
 
     let agent!: Agent
-    await test.step('0b. tai creates the agent through the UI; the spec keeps the credential shown once', async () => {
+    await test.step('0b. paco creates the agent through the UI; the spec keeps the credential shown once', async () => {
       await openAdmin(pageA)
       await pageA.getByRole('button', { name: AGENTS.add }).click()
       const dialog = pageA.getByRole('dialog', { name: AGENTS.createTitle })
@@ -205,7 +205,7 @@ test('agent forms: open for the one who clicked, validate, agent errors, done, n
     })
 
     let roomId = ''
-    await test.step('0c. tai adds the agent to the channel through the UI; the agent joins', async () => {
+    await test.step('0c. paco adds the agent to the channel through the UI; the agent joins', async () => {
       // Leave the Admin: back to the conversations.
       await pageA.getByRole('button', { name: ADMIN.back }).click()
       await expect(adminNav(pageA)).toHaveCount(0)
@@ -214,7 +214,7 @@ test('agent forms: open for the one who clicked, validate, agent errors, done, n
       await pageA.getByRole('button', { name: MANAGE.addMember }).click()
       await expect(candidate).toBeVisible({ timeout: 30_000 })
       // channel-management.md §13.1 item 2: the agent in two lines in the picker, its operator (the reader) below.
-      await expectTwoLines(candidate, AGENTS.operatedBy('tai'))
+      await expectTwoLines(candidate, AGENTS.operatedBy('paco'))
       await candidate.click()
       await closePicker(pageA, candidate)
       const member = pageA.getByRole('region', { name: MANAGE.members }).getByRole('listitem').filter({ hasText: NAME })
@@ -223,7 +223,7 @@ test('agent forms: open for the one who clicked, validate, agent errors, done, n
       await agent.join(roomId)
       await expect(member.getByText(MANAGE.awaiting)).toHaveCount(0, { timeout: SEEN_MS })
       // §13.1 item 1: and in the channel's list of people, the role on the right.
-      await expectTwoLines(member, AGENTS.operatedBy('tai'))
+      await expectTwoLines(member, AGENTS.operatedBy('paco'))
       await expect(member).toContainText(MANAGE.member)
       await pageA.getByRole('button', { name: MANAGE.close }).click()
       await channelRow(pageA, CHANNEL).click()
@@ -241,22 +241,22 @@ test('agent forms: open for the one who clicked, validate, agent errors, done, n
     })
 
     let definition1 = ''
-    await test.step('2. ugo clicks; the agent publishes the definition; the dialog opens only for ugo, with the mark, the title and the agent', async () => {
+    await test.step('2. quel clicks; the agent publishes the definition; the dialog opens only for quel, with the mark, the title and the agent', async () => {
       await card(pageB, ask1).getByRole('button', { name: 'Editar' }).click()
-      const answer = await poll(async () => (await agent.relations(roomId, card1, RESPONSE_REL))[0], "ugo's answer to the card")
+      const answer = await poll(async () => (await agent.relations(roomId, card1, RESPONSE_REL))[0], "quel's answer to the card")
       const sentAt = Date.now()
       definition1 = await agent.definition(roomId, card1, answer.event_id)
       const dialog = formDialog(pageB)
       await expect(dialog).toBeVisible({ timeout: SEEN_MS })
-      console.log(`[e2e] form open on ugo ${Date.now() - sentAt} ms after the definition`)
+      console.log(`[e2e] form open on quel ${Date.now() - sentAt} ms after the definition`)
       await expect(dialog.locator('.ui-dialog__title [data-agent-avatar]')).toHaveAttribute('aria-label', AGENTS.mark)
       await expect(dialog.locator('.agent-form__title')).toHaveText(TITLE)
       await expect(dialog.locator('.agent-form__agent')).toHaveText(NAME)
       await expect(dialog.getByLabel('Título da página')).toBeFocused()
       await expect(fieldOf(dialog, 'Título da página').locator('.ui-field__hint')).toHaveText('Aparece na aba do navegador.')
       await expect(dialog.getByText(`Mensagem de abertura ${FORMS.optional}`)).toBeVisible()
-      // Only the session that clicked: tai's never opens (a barrier: tai already sees the card's answer).
-      await expect(card(pageA, ask1).getByText(/^ugo às \d{2}:\d{2}$/)).toBeVisible({ timeout: SEEN_MS })
+      // Only the session that clicked: paco's never opens (a barrier: paco already sees the card's answer).
+      await expect(card(pageA, ask1).getByText(/^quel às \d{2}:\d{2}$/)).toBeVisible({ timeout: SEEN_MS })
       await expect(formDialog(pageA)).toHaveCount(0)
     })
 
@@ -345,7 +345,7 @@ test('agent forms: open for the one who clicked, validate, agent errors, done, n
       await expect(dialog).toHaveCount(0, { timeout: SEEN_MS })
       const time = hhmm(sub2.origin_server_ts)
       await expect(card(pageB, ask1).getByText(FORMS.replied(FORMS.you, time), { exact: true })).toBeVisible({ timeout: SEEN_MS })
-      await expect(card(pageA, ask1).getByText(FORMS.replied('ugo', time), { exact: true })).toBeVisible({ timeout: SEEN_MS })
+      await expect(card(pageA, ask1).getByText(FORMS.replied('quel', time), { exact: true })).toBeVisible({ timeout: SEEN_MS })
       await expect(messages(pageA).locator('article')).toHaveCount(rowsA)
       await expect(messages(pageB).locator('article')).toHaveCount(rowsB)
       await expectNoProtocolLeak(pageA, pageB)
@@ -357,7 +357,7 @@ test('agent forms: open for the one who clicked, validate, agent errors, done, n
       rowsA = await messages(pageA).locator('article').count()
       rowsB = await messages(pageB).locator('article').count()
       await card(pageB, ask2).getByRole('button', { name: 'Editar' }).click()
-      const answer = await poll(async () => (await agent.relations(roomId, card2, RESPONSE_REL))[0], "ugo's answer to the second card")
+      const answer = await poll(async () => (await agent.relations(roomId, card2, RESPONSE_REL))[0], "quel's answer to the second card")
       await agent.definition(roomId, card2, answer.event_id)
       const dialog = formDialog(pageB)
       await expect(dialog).toBeVisible({ timeout: SEEN_MS })

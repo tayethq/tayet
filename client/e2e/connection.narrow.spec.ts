@@ -1,6 +1,6 @@
 import { test, expect, type BrowserContext, type Locator, type Page } from '@playwright/test'
 import { HOMESERVER } from '../test/support/synapse'
-import { escapeRegExp } from '../test/support/stack-env'
+import { APP_URL, escapeRegExp } from '../test/support/stack-env'
 import { CRIS, DUDA } from './fixtures/users'
 import { expectNoProtocolLeak } from './support/assertions'
 import { ConsoleLedger, FIRST_LOGIN_404, recognizedSet404, type ExpectedMessage } from './support/console'
@@ -58,6 +58,24 @@ const OFFLINE_MESSAGES: ReadonlyArray<ExpectedMessage> = [
   },
 ]
 
+// A /sync that leaves during the cut fails, and the SDK logs it at error level (onSyncError in matrix-js-sdk's
+// lib/sync.js; the "sync" logger prefix keeps the %s raw). A new /sync leaves when the long poll comes back with an
+// event, so on the phone the agent writes in the middle of the cut and the spec waits for the line: the path is
+// covered every run instead of when some other event happens to land in the cut (PLANO-CI-INTEGRACAO §8.R18–R19).
+// Accepted only inside the window the spec opens at setOffline(true) and closes at setOffline(false). Cap 1 per
+// page: after the failure the SDK only pokes the server until the connection returns, with no new /sync; the
+// reproduction (§8.R19) saw exactly 1 line in each of 4 phone cuts with the write, and 0 in 10 cuts without it.
+const SYNC_ERROR_IN_CUT: ExpectedMessage = {
+  text: 'sync /sync error %s ConnectionError: fetch failed: Failed to fetch',
+  at: new RegExp(`^${escapeRegExp(APP_URL)}/assets/`),
+  max: 1,
+  why: 'a /sync that left during the cut (§8.R19)',
+}
+// How long the phone waits for that line after the agent's write (§8.R19, C5): 10 s. The reproduction saw the line
+// 54 to 82 ms after setOffline(true), the write included; 10 s is over 100× the largest, well above the 3× floor, and
+// leaves room for a loaded stack (the long poll only comes back once the server has fanned the event out).
+const SYNC_ERROR_MS = 10_000
+
 class Agent {
   private txn = 0
   constructor(private readonly token: string) {}
@@ -82,6 +100,10 @@ class Agent {
   }
   async join(room: string): Promise<void> {
     await this.call(`v3/join/${encodeURIComponent(room)}`, 'POST', {})
+  }
+  async say(room: string, text: string): Promise<void> {
+    this.txn += 1
+    await this.call(`v3/rooms/${encodeURIComponent(room)}/send/m.room.message/connsay${this.txn}_${suffix}`, 'PUT', { msgtype: 'm.text', body: text })
   }
   async card(room: string, text: string): Promise<void> {
     this.txn += 1
@@ -110,6 +132,12 @@ async function measure(what: string, done: () => Promise<boolean>, cap = 60_000)
   test.info().annotations.push({ type: 'connection-ms', description: `${what}: ${ms} ms` })
   return ms
 }
+// How many /sync error lines the window took, to the log and to the report (§8.R19).
+function windowCount(what: string, ledger: ConsoleLedger): void {
+  const n = ledger.messagesSeen(SYNC_ERROR_IN_CUT.text)
+  console.log(`SYNC_ERROR_LINES ${what} n=${n}`)
+  test.info().annotations.push({ type: 'sync-error-lines', description: `${what}: ${n}` })
+}
 const gone = (scope: Locator) => async () => (await connectionIn(scope).count()) === 0
 const showsOffline = (scope: Locator) => async () => (await connectionIn(scope).allTextContents()).includes(CONNECTION.offline)
 
@@ -117,6 +145,9 @@ const ledgers = { cris: new ConsoleLedger('cris', [...FIRST_LOGIN_404, ...recogn
 const contexts: Record<'cris' | 'duda', BrowserContext | undefined> = { cris: undefined, duda: undefined }
 let cris: Page
 let duda: Page
+// The agent and its room, for the write in the middle of the phone's cut.
+let agent: Agent
+let room: string
 
 test.describe.configure({ mode: 'serial' })
 
@@ -149,7 +180,7 @@ test.beforeAll(async ({ browser }) => {
   await expect(created.getByText(AGENTS.credentialOnce)).toBeVisible({ timeout: SEEN_MS })
   const credential = (await created.locator('[data-agent-credential]').textContent())?.trim() ?? ''
   expect(credential.length).toBeGreaterThan(20)
-  const agent = new Agent(credential)
+  agent = new Agent(credential)
   await created.getByRole('button', { name: AGENTS.done }).click()
   await expect(async () => {
     if ((await cris.getByRole('dialog').count()) > 0) await cris.keyboard.press('Escape')
@@ -163,7 +194,7 @@ test.beforeAll(async ({ browser }) => {
   await expect(candidate).toBeVisible({ timeout: 30_000 })
   await candidate.click()
   await closePicker(cris, candidate)
-  const room = await poll(() => agent.invitedRoom(CHANNEL), 'the invite reaches the agent')
+  room = await poll(() => agent.invitedRoom(CHANNEL), 'the invite reaches the agent')
   await agent.join(room)
   const member = cris.getByRole('region', { name: MANAGE.members }).getByRole('listitem').filter({ hasText: NAME })
   await expect(member).toBeVisible({ timeout: 30_000 })
@@ -195,10 +226,16 @@ test('the phone: no strip after a reload; offline on the list, in the conversati
     // from the server (ADR-099): the network is cut only after it, or the row never comes while offline.
     await expect(awaitingRow(duda)).toBeVisible({ timeout: SEEN_MS })
     ledgers.duda.allow([], OFFLINE_MESSAGES)
+    ledgers.duda.openWindow([SYNC_ERROR_IN_CUT])
     await contexts.duda!.setOffline(true)
     const ms = await measure('phone offline → strip', showsOffline(list(duda)))
     expect(ms, 'the offline strip on the list').toBeLessThanOrEqual(OFFLINE_MS)
     await expect(connectionIn(list(duda))).toHaveText(CONNECTION.offline)
+    // The write wakes duda's long poll; the /sync after it leaves into the cut and fails.
+    await agent.say(room, `Durante o corte ${suffix}`)
+    await expect
+      .poll(() => ledgers.duda.messagesSeen(SYNC_ERROR_IN_CUT.text), { message: 'the /sync error line in the cut', timeout: SYNC_ERROR_MS })
+      .toBeGreaterThanOrEqual(1)
 
     await channelRow(duda, CHANNEL).click({ timeout: 15_000 })
     await expect.poll(() => depth(duda)).toBe(1)
@@ -214,6 +251,8 @@ test('the phone: no strip after a reload; offline on the list, in the conversati
 
   await test.step('3. back online: the strip goes', async () => {
     await contexts.duda!.setOffline(false)
+    ledgers.duda.closeWindow()
+    windowCount('phone', ledgers.duda)
     const ms = await measure('phone online → strip gone', gone(awaitingScreen(duda)))
     expect(ms, 'the strip after the network came back').toBeLessThanOrEqual(ONLINE_MS)
     await duda.goBack()
@@ -237,7 +276,10 @@ test("the wide window: no sidebar line after a reload; offline within 3 s; back 
   })
 
   await test.step('2. offline: the line says so within 3 s', async () => {
+    // No write here: the cut lasts 50 to 80 ms, a write does not produce the line, and stretching the cut would change
+    // what the test measures (§8.R19, C4). The window covers an event from another worker landing in those ms.
     ledgers.cris.allow([], OFFLINE_MESSAGES)
+    ledgers.cris.openWindow([SYNC_ERROR_IN_CUT])
     await contexts.cris!.setOffline(true)
     const ms = await measure('wide offline → line', showsOffline(list(cris)))
     expect(ms, 'the offline line').toBeLessThanOrEqual(OFFLINE_MS)
@@ -246,6 +288,8 @@ test("the wide window: no sidebar line after a reload; offline within 3 s; back 
 
   await test.step('3. back online: the line goes', async () => {
     await contexts.cris!.setOffline(false)
+    ledgers.cris.closeWindow()
+    windowCount('wide', ledgers.cris)
     const ms = await measure('wide online → line gone', gone(list(cris)))
     expect(ms, 'the line after the network came back').toBeLessThanOrEqual(ONLINE_MS)
     await expectNoProtocolLeak(cris)

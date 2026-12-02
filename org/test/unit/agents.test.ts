@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import type { AddressInfo } from 'node:net'
 import type { Server } from 'node:http'
 import { createOrgServer } from '../../src/server.ts'
+import { createProfile } from '../../src/profile.ts'
 import { jsonlAudit } from '../../src/audit.ts'
 import { masAdmin } from '../../src/mas-admin.ts'
 import { createPeople, systemWriter } from '../../src/people.ts'
@@ -69,6 +70,7 @@ async function start(): Promise<void> {
     sleep,
   })
   server = createOrgServer({
+    profile: createProfile({ masAdmin: admin, synapse, audit, serverName: SERVER, storeDir: dir }),
     introspector: fakeIntrospector(fake),
     audit,
     admins: createAdmins({ masAdmin: admin, synapse, audit, asSystem, serverName: SERVER, custodyUsername: 'cofre' }),

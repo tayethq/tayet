@@ -1,5 +1,5 @@
 import { test, expect, type Locator, type Page } from '@playwright/test'
-import { TAI, UGO } from './fixtures/users'
+import { RAUL, SARA } from './fixtures/users'
 import { expectNoProtocolLeak, expectReadable } from './support/assertions'
 import { ConsoleLedger, FIRST_LOGIN_404, recognizedSet404 } from './support/console'
 import { AGENTS, GROUP, LIST, MANAGE, NEW_CONVERSATION } from './support/labels'
@@ -11,15 +11,15 @@ import { escapeRegExp } from '../test/support/stack-env'
 import { channelRow, conversations, groupWith, row } from './support/workspace'
 
 // ROTEIRO-U2 rev. 5 (PLANO-RELEASE-PUBLICA §8.123 D2): the operator's agent goes through the conversion of a
-// group into a channel (ADR-094 dec. 7, 9 and 12). tai (A, admin of the org) creates the agent and the command
-// shown starts the sidecar (as agent-panel.spec.ts); tai, its operator, opens "Nova conversa" in direct-message
-// mode and picks ugo (B) and the agent — two chips, the agent's with the agent avatar: a group of three is born
+// group into a channel (ADR-094 dec. 7, 9 and 12). raul (A, admin of the org) creates the agent and the command
+// shown starts the sidecar (as agent-panel.spec.ts); raul, its operator, opens "Nova conversa" in direct-message
+// mode and picks sara (B) and the agent — two chips, the agent's with the agent avatar: a group of three is born
 // and the sidecar accepts the invite. The local API lists it as a group. The agent writes in it; both read,
-// with the agent mark. ugo, who does not operate the agent, converts it into a channel with a name from
+// with the agent mark. sara, who does not operate the agent, converts it into a channel with a name from
 // "Detalhes da conversa". After the conversion both find the channel in "Canais" with the lock; the agent
 // writes again under the SAME conversation id (dec. 12) and both read the new message and the old one; the
 // local API lists the conversation as a private channel with that id; the channel's panel lists the agent,
-// marked. tai removes the agent from the channel's panel (dec. 7: the way to take an agent out of a group):
+// marked. raul removes the agent from the channel's panel (dec. 7: the way to take an agent out of a group):
 // it leaves the member list on both screens. P1 on both screens; console clean.
 //
 // Hermetic: the pair's shared rooms, their groups and every channel named after this spec are deleted at the
@@ -73,8 +73,8 @@ const listed = async (run: SidecarRun): Promise<Listed[]> =>
   ((await run.call('GET', '/v1/conversations')).json.conversations as Listed[] | undefined) ?? []
 
 const hermetic = async (): Promise<void> => {
-  await deleteSharedRooms('tai', 'ugo')
-  await deleteGroupsOf('tai', 'ugo')
+  await deleteSharedRooms('raul', 'sara')
+  await deleteGroupsOf('raul', 'sara')
   await deleteChannelsNamed(PREFIX)
 }
 test.beforeAll(hermetic)
@@ -86,8 +86,8 @@ test('agent across the conversion: born in a group with its operator, it stays w
   test.setTimeout(420_000)
   const ctxA = await browser.newContext()
   const ctxB = await browser.newContext()
-  const consoleA = new ConsoleLedger('tai', [...FIRST_LOGIN_404, ...recognizedSet404(1)])
-  const consoleB = new ConsoleLedger('ugo', [...FIRST_LOGIN_404, ...recognizedSet404(1)])
+  const consoleA = new ConsoleLedger('raul', [...FIRST_LOGIN_404, ...recognizedSet404(1)])
+  const consoleB = new ConsoleLedger('sara', [...FIRST_LOGIN_404, ...recognizedSet404(1)])
   const runs: SidecarRun[] = []
   const t1 = `agente no grupo ${suffix}`
   const t2 = `agente no canal ${suffix}`
@@ -99,9 +99,9 @@ test('agent across the conversion: born in a group with its operator, it stays w
     consoleB.watch(pageB, 'B')
 
     let run!: SidecarRun
-    await test.step('1. the pair enters; tai creates the agent and the command shown starts the sidecar', async () => {
-      await signIn(pageB, UGO)
-      await signIn(pageA, TAI)
+    await test.step('1. the pair enters; raul creates the agent and the command shown starts the sidecar', async () => {
+      await signIn(pageB, SARA)
+      await signIn(pageA, RAUL)
       // Slice 1c: "Pessoas" lives in the Admin, opened from "Sua conta".
       await openAdmin(pageA)
       await pageA.getByRole('button', { name: AGENTS.add }).click()
@@ -125,9 +125,9 @@ test('agent across the conversion: born in a group with its operator, it stays w
     })
 
     let conv = ''
-    await test.step('2. tai picks ugo and the agent in "Nova conversa" (two chips, the agent marked): a group of three; the sidecar joins', async () => {
+    await test.step('2. raul picks sara and the agent in "Nova conversa" (two chips, the agent marked): a group of three; the sidecar joins', async () => {
       const dialog = pageA.getByRole('dialog', { name: NEW_CONVERSATION.dialog })
-      const person = dialog.getByRole('button', { name: 'ugo', exact: true })
+      const person = dialog.getByRole('button', { name: 'sara', exact: true })
       // The row's accessible name opens with the agent mark ("Agente …"), so the name is not anchored.
       const agent = dialog.getByRole('button', { name: new RegExp(escapeRegExp(NAME)) })
       // The known set is read when the dialog opens; reopened until both are in it.
@@ -142,7 +142,7 @@ test('agent across the conversion: born in a group with its operator, it stays w
       await agent.click()
       const chips = dialog.getByRole('button', { name: new RegExp(`^${escapeRegExp(NEW_CONVERSATION.remove(''))}`) })
       await expect(chips).toHaveCount(2)
-      await expect(chips.nth(0)).toHaveAccessibleName(NEW_CONVERSATION.remove('ugo'))
+      await expect(chips.nth(0)).toHaveAccessibleName(NEW_CONVERSATION.remove('sara'))
       await expect(chips.nth(1)).toHaveAccessibleName(NEW_CONVERSATION.remove(NAME))
       // The chip is the remove button's parent: the agent's carries the agent avatar.
       await expect(chips.nth(1).locator('..').locator('[data-agent-avatar]')).toHaveCount(1)
@@ -150,7 +150,7 @@ test('agent across the conversion: born in a group with its operator, it stays w
       await dialog.getByRole('button', { name: NEW_CONVERSATION.startConversation }).click()
       await expect(dialog).toHaveCount(0)
 
-      const group = groupWith(pageA, [NAME, 'ugo'])
+      const group = groupWith(pageA, [NAME, 'sara'])
       await expect(group).toBeVisible({ timeout: SEEN_MS })
       await expect(group).toHaveAttribute('aria-current', 'true')
       await expect(group.getByRole('img', { name: GROUP.block(3) })).toBeVisible()
@@ -161,11 +161,11 @@ test('agent across the conversion: born in a group with its operator, it stays w
       await expectNoProtocolLeak(pageA)
     })
 
-    await test.step('3. the agent writes in the group; tai and ugo read it, with the agent mark', async () => {
+    await test.step('3. the agent writes in the group; raul and sara read it, with the agent mark', async () => {
       await ok(run, 'POST', `/v1/conversations/${conv}/messages`, { text: t1 })
       await expectReadable(pageA, t1)
       await expectAgentMark(row(pageA, t1))
-      const groupB = groupWith(pageB, [NAME, 'tai'])
+      const groupB = groupWith(pageB, [NAME, 'raul'])
       await expect(groupB).toBeVisible({ timeout: SEEN_MS })
       await groupB.click()
       await expectReadable(pageB, t1)
@@ -173,7 +173,7 @@ test('agent across the conversion: born in a group with its operator, it stays w
       await expectNoProtocolLeak(pageA, pageB)
     })
 
-    await test.step('4. ugo, who does not operate the agent, converts the group into a channel with a name', async () => {
+    await test.step('4. sara, who does not operate the agent, converts the group into a channel with a name', async () => {
       await pageB.getByRole('button', { name: GROUP.details }).click()
       const details = pageB.getByRole('dialog', { name: GROUP.details })
       await details.getByRole('button', { name: GROUP.convert, exact: true }).click()
@@ -209,13 +209,13 @@ test('agent across the conversion: born in a group with its operator, it stays w
       await expectNoProtocolLeak(pageA, pageB)
     })
 
-    await test.step('6. tai removes the agent from the channel panel: it leaves the member list on both screens', async () => {
+    await test.step('6. raul removes the agent from the channel panel: it leaves the member list on both screens', async () => {
       await removeMember(pageA, NAME)
       await expect(agentInRoster(pageA)).toHaveCount(0, { timeout: 30_000 })
-      await expect(roster(pageA)).toContainText('ugo')
+      await expect(roster(pageA)).toContainText('sara')
       await pageA.getByRole('button', { name: MANAGE.close }).click()
       await openManage(pageB, CHANNEL, 'private')
-      await expect(roster(pageB)).toContainText('tai', { timeout: 30_000 })
+      await expect(roster(pageB)).toContainText('raul', { timeout: 30_000 })
       await expect(agentInRoster(pageB)).toHaveCount(0, { timeout: 30_000 })
       await pageB.getByRole('button', { name: MANAGE.close }).click()
     })

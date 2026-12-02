@@ -28,6 +28,8 @@ export interface AuditEntry {
     | 'org.policy' // ADR-120 dec. 14: the admin writes the agent-creation policy, with `policy`
     | 'agents.conversations' // ADR-120 dec. 10: the operator's read; never a conversation, name or member
     | 'agents.leave' // ADR-120 dec. 10: the operator takes the agent out of one conversation; never which
+    | 'org.profile' // the admin saves the organization's name and logo, with `fields`; never the name or hash
+    | 'org.logo' // the admin uploads logo bytes; never the hash
   outcome:
     | 'created'
     | 'conflict'
@@ -61,7 +63,7 @@ export interface AuditEntry {
   agents?: 'remove' | 'transfer' // people.remove: the choice about the person's agents (ADR-120 dec. 4)
   count?: number // people.remove: how many agents the choice reached
   concurrent?: true // agents.reissue/transfer: a chamada esperou a trava do agente (ADR-087 dec. 9, K4)
-  fields?: string[] // agents.update: quais campos mudaram (nunca os valores)
+  fields?: string[] // agents.update and org.profile: which fields changed (never the values)
   reason?: string // por que falhou (errorReason); nunca email, token ou corpo de resposta
 }
 

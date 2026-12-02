@@ -1,7 +1,8 @@
 # @tayet/org
 
 The organization service of an installation (ADR-118). It invites and removes people and creates,
-edits, removes and reissues agents, against the MAS admin API and the organization channel `#all`.
+edits, removes and reissues agents, and keeps the organization's name and logo, against the MAS admin API and
+the organization channel `#all`.
 It authenticates every request by token introspection against the identity provider and writes an
 append-only audit log of each call. It holds no organization key and has no runtime dependency.
 
@@ -21,7 +22,7 @@ and unit tests.
 
 | Variable | Required | Meaning |
 |---|---|---|
-| `ORG_STORE_DIR` | yes | Data directory: `audit.jsonl` and `exits/` (the exits job, below) |
+| `ORG_STORE_DIR` | yes | Data directory: `audit.jsonl`, `exits/` (the exits job, below) and `logo/` (the organization's logo, below) |
 | `ORG_INTROSPECTION_URL` | yes | Token introspection endpoint (RFC 7662) |
 | `ORG_CLIENT_ID` / `ORG_CLIENT_SECRET` | yes | Introspection client credentials |
 | `ORG_MAS_ADMIN_URL` | yes | MAS admin API on the internal listener |
@@ -156,5 +157,24 @@ and rewritten after each room; it is resumed at boot and deleted at the end. It 
 exponential backoff up to 60 s, and counts 403 or 404 as done. A removal deactivates the agent account (without
 erasing it) only after the last exit. A new request on the same agent waits for the job in progress. No audit line
 per room; no token, session id or room in a log.
+
+## Organization name and logo
+
+| Route | Who | Body | Answer |
+|---|---|---|---|
+| `GET /v1/org/profile` | anyone, no token | none | 200 `{ name, logo }`; `{ name: null, logo: null }` when never saved; 503 `profile_unavailable` until the boot read lands |
+| `GET /v1/org/logo/<hash>` | anyone, no token | none | 200 with the original bytes, the format's `Content-Type` and `Cache-Control: public, max-age=31536000, immutable`; 404 for an unknown hash |
+| `POST /v1/org/logo` | admin | raw bytes, `Content-Type` `image/png`, `image/jpeg` or `image/webp`, up to 1 MB | 200 `{ logo }`, the sha256 hex of the bytes; 400 `bad_request` when the signature bytes and the `Content-Type` disagree or the format is another; 413 `too_large` |
+| `PUT /v1/org/profile` | admin | exactly `{ name, logo }` | 200 with the saved profile; 400 `bad_request` for a name outside 1 to 40 code points after trimming, or a `logo` that is not `null` nor an uploaded hash; 502 `admin_unavailable` when MAS or Synapse fails, and then nothing changed |
+
+The profile is the state event `io.tayet.organization` in `#all`, empty state key, content `{ name, logo }`, written
+only by `system`; writing it is the only point at which a change takes effect, and members get it by sync. The logo
+bytes are kept as uploaded, never re-encoded or cropped, in `$ORG_STORE_DIR/logo/<hash>`, written atomically. An upload
+stores bytes without referencing them; the save checks that the hash exists, writes the state, and then deletes every
+logo file the new state does not reference. A file left by an upload that was never saved goes on the next successful
+save, and at most 10 such files are kept: before an 11th is written, the oldest unreferenced one goes. The two public reads mint no MAS session and read no `Authorization`: they answer from an in-memory copy filled
+by one read of the state at boot (retried every 30 s until it succeeds) and replaced by each save, which runs under its
+own lock; a boot read still in flight never overwrites a save. The audit gets `org.logo` and `org.profile` with
+`actor`, the outcome and, for a save, `fields` (which of `name` and `logo` changed), never the name or the hash.
 
 `infra/dev-stack/` runs it integrated with the rest of the stack.

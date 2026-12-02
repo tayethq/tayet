@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test'
-import { VAL, WES, XIN } from './fixtures/users'
+import { GABI, HELE, INES } from './fixtures/users'
 import { expectNoProtocolLeak, expectReadable } from './support/assertions'
 import { ConsoleLedger, FIRST_LOGIN_404, recognizedSet404 } from './support/console'
 import { GROUP, LIST, MANAGE, NEW_CONVERSATION } from './support/labels'
@@ -9,7 +9,7 @@ import { escapeRegExp } from '../test/support/stack-env'
 import { channelRow, conversations, groupWith, mainComposer, send } from './support/workspace'
 
 // PR-5 (PLANO-CONVERSAS §0.3.6 item 4; ADR-094 dec. 9 and 13; manifest channel-management.md §10).
-// The trio of group-conversation.spec.ts — val (A), wes (B), xin (C). A opens the group with B and C
+// The trio of group-conversation.spec.ts — gabi (A), hele (B), ines (C). A opens the group with B and C
 // and writes in it. C opens "Detalhes da conversa", leaves and confirms: the conversation leaves C's
 // list, and A and B see the block "2" and "2 pessoas". B — who did not open it, admin by birth (PL 50,
 // dec. 6) — converts it into a channel with a name: A and B find it in "Canais" with the lock and the
@@ -18,9 +18,9 @@ import { channelRow, conversations, groupWith, mainComposer, send } from './supp
 // Hermetic: every group of the three and every channel named after this spec is deleted at the start
 // and at the end — the converted room is no longer a group, so it goes by its name.
 
-const A_NAME = 'val'
-const B_NAME = 'wes'
-const C_NAME = 'xin'
+const A_NAME = 'gabi'
+const B_NAME = 'hele'
+const C_NAME = 'ines'
 const PREFIX = 'grupo-c5-'
 
 async function openGroup(page: Page, picks: string[]): Promise<void> {
@@ -41,12 +41,12 @@ const header = (page: Page) => page.getByRole('main').getByRole('heading', { lev
 const dms = (page: Page) => conversations(page).getByRole('region', { name: LIST.dms })
 
 test.beforeAll(async () => {
-  await deleteGroupsOf('val', 'wes', 'xin')
+  await deleteGroupsOf('gabi', 'hele', 'ines')
   await deleteChannelsNamed(PREFIX)
 })
 
 test.afterAll(async () => {
-  await deleteGroupsOf('val', 'wes', 'xin')
+  await deleteGroupsOf('gabi', 'hele', 'ines')
   await deleteChannelsNamed(PREFIX)
 })
 
@@ -59,9 +59,9 @@ test('group conversation: one person leaves, the rest see the new count, and one
   const ctxA = await browser.newContext()
   const ctxB = await browser.newContext()
   const ctxC = await browser.newContext()
-  const consoleA = new ConsoleLedger('val', [...FIRST_LOGIN_404, ...recognizedSet404(1)])
-  const consoleB = new ConsoleLedger('wes', [...FIRST_LOGIN_404, ...recognizedSet404(1)])
-  const consoleC = new ConsoleLedger('xin', [...FIRST_LOGIN_404, ...recognizedSet404(1)])
+  const consoleA = new ConsoleLedger('gabi', [...FIRST_LOGIN_404, ...recognizedSet404(1)])
+  const consoleB = new ConsoleLedger('hele', [...FIRST_LOGIN_404, ...recognizedSet404(1)])
+  const consoleC = new ConsoleLedger('ines', [...FIRST_LOGIN_404, ...recognizedSet404(1)])
   try {
     const pageA = await ctxA.newPage()
     const pageB = await ctxB.newPage()
@@ -71,9 +71,9 @@ test('group conversation: one person leaves, the rest see the new count, and one
     consoleC.watch(pageC, 'C')
 
     await test.step('1. A opens a group with B and C and writes in it', async () => {
-      await signIn(pageB, WES)
-      await signIn(pageC, XIN)
-      await signIn(pageA, VAL)
+      await signIn(pageB, HELE)
+      await signIn(pageC, INES)
+      await signIn(pageA, GABI)
       await openGroup(pageA, [B_NAME, C_NAME])
       await expect(groupWith(pageA, [B_NAME, C_NAME])).toHaveAttribute('aria-current', 'true', { timeout: 60_000 })
       await mainComposer(pageA).click()

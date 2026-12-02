@@ -1252,6 +1252,15 @@ cmd_up() {
   # the same reason as mel — each creates the agent of its spec.
   provision_user caue cauepass123
   provision_user elza elzapass123
+  # jair, lais, olga, paco, raul and tina: admins only for agent-approval, agent-approvers, agent-commands,
+  # agent-forms, agent-group and agent-panel.spec.ts (PLANO-CI-INTEGRACAO §8.R18: a pair per agent spec, so the E2E
+  # can run on more than one worker), for the same reason as mel — each creates the agent of its spec.
+  provision_user jair jairpass123
+  provision_user lais laispass123
+  provision_user olga olgapass123
+  provision_user paco pacopass123
+  provision_user raul raulpass123
+  provision_user tina tinapass123
   # ravi: a member only for own-agent-edit.spec.ts (PLANO-ADMIN 2c-2), pre-created so the spec can mint his token
   # (the operator's routes answer him 403) before his first login; not an admin.
   provision_user ravi ravipass123
@@ -1266,6 +1275,12 @@ cmd_up() {
   promote_org_admin lara
   promote_org_admin caue
   promote_org_admin elza
+  promote_org_admin jair
+  promote_org_admin lais
+  promote_org_admin olga
+  promote_org_admin paco
+  promote_org_admin raul
+  promote_org_admin tina
   # FASE 2 — agente de custódia. Sem node_modules no host (caso CI: o runner não roda
   # `npm ci` em agent/) o serviço fica FORA do up, com aviso — nunca um container em
   # crash-loop mudo nem um up vermelho por dep de dev local.

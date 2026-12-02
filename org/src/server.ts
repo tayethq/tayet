@@ -21,6 +21,7 @@ import { adminLock, createAdmins, type Admins } from './admins.ts'
 import { createAgents, DEFAULT_AGENT_COLOR, isAgentColor, type AgentColor, type AgentPatch, type Agents } from './agents.ts'
 import { exitWorker } from './exits.ts'
 import { isAgentPolicy, type AgentPolicy } from './policy.ts'
+import { createProfile, isLogoHash, MAX_LOGO_BYTES, normalizeName, type Profile } from './profile.ts'
 import { createPeople, randomLocalpart, systemWriter, type AgentChoice, type InviteRequest, type People } from './people.ts'
 import { homeserver } from './synapse.ts'
 
@@ -32,6 +33,7 @@ export interface OrgDeps {
   people: People
   agents: Agents
   admins: Admins
+  profile: Profile
 }
 
 function send(
@@ -114,6 +116,23 @@ function parsePolicy(raw: Buffer): AgentPolicy | null {
   return Object.keys(parsed).join(',') === 'agents' && isAgentPolicy(agents) ? agents : null
 }
 
+// PUT /v1/org/profile: exactly { name, logo }; the name trimmed, 1 to 40 code points; `logo` a sha256 hex
+// hash or null.
+function parseProfile(raw: Buffer): { name: string; logo: string | null } | null {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw.toString('utf8'))
+  } catch {
+    return null
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null
+  if (Object.keys(parsed).sort().join(',') !== 'logo,name') return null
+  const { name, logo } = parsed as { name: unknown; logo: unknown }
+  const normalized = normalizeName(name)
+  if (normalized === null || (logo !== null && !isLogoHash(logo))) return null
+  return { name: normalized, logo }
+}
+
 // PATCH: { name?, color? }, pelo menos um; nada além (kind e operator não são editáveis).
 function parseAgentPatch(raw: Buffer): AgentPatch | null {
   let parsed: unknown
@@ -166,7 +185,7 @@ function bearerToken(req: IncomingMessage): string | null {
 }
 
 export function createOrgServer(deps: OrgDeps): Server {
-  const { introspector, audit, people, agents, admins } = deps
+  const { introspector, audit, people, agents, admins, profile } = deps
 
   // ── Pessoas (ADR-083): GET /v1/people/me, POST /v1/people, DELETE /v1/people/:userId ───
   // O chamador vem SÓ do token; ser admin da org quem decide é o people.ts. :userId é o mxid do alvo,
@@ -188,7 +207,9 @@ export function createOrgServer(deps: OrgDeps): Server {
       | 'agents.mine'
       | 'agents.conversations'
       | 'agents.leave'
-      | 'org.policy',
+      | 'org.policy'
+      | 'org.profile'
+      | 'org.logo',
     req: IncomingMessage,
     res: ServerResponse,
   ): Promise<{ sub: string; username: string } | null> {
@@ -430,6 +451,60 @@ export function createOrgServer(deps: OrgDeps): Server {
     }
   }
 
+  // ── The organization's name and logo. The two reads are public: no Authorization is read, nothing is
+  // introspected or audited, and they answer from the in-memory copy (503 until the boot read lands).
+  function handleProfileRead(res: ServerResponse): void {
+    const current = profile.current()
+    if (current === null) {
+      fail(res, 503, 'profile_unavailable')
+      return
+    }
+    send(res, 200, { ...current }, { 'cache-control': 'no-cache' })
+  }
+
+  async function handleLogoRead(hash: string, res: ServerResponse): Promise<void> {
+    const file = await profile.logo(hash)
+    if (file === null) {
+      fail(res, 404, 'not_found')
+      return
+    }
+    res.writeHead(200, {
+      'content-type': file.contentType,
+      'content-length': String(file.bytes.length),
+      'cache-control': 'public, max-age=31536000, immutable',
+      'x-content-type-options': 'nosniff',
+    })
+    res.end(file.bytes)
+  }
+
+  // POST /v1/org/logo: raw body up to 1 MB, admin only; the admin check runs before the body is read.
+  // PUT /v1/org/profile: { name, logo }, admin only; writing the state is the commit. 502 when MAS or
+  // Synapse is down, and then nothing changed.
+  async function handleProfileWrite(verb: 'org.profile' | 'org.logo', req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const actor = await peopleActor(verb, req, res)
+    if (actor === null) return
+    try {
+      if (verb === 'org.logo') {
+        const result = await profile.uploadLogo(actor, req.headers['content-type'], () => readBody(req, MAX_LOGO_BYTES))
+        send(res, result.status, result.body)
+        return
+      }
+      const raw = await readBody(req)
+      const isJson = req.headers['content-type']?.split(';')[0]?.trim() === 'application/json'
+      const next = raw === 'too_large' || !isJson ? null : parseProfile(raw)
+      if (next === null) {
+        await audit.record({ sub: actor.sub, actor: actor.username, verb, outcome: 'error' })
+        fail(res, 400, 'bad_request')
+        return
+      }
+      const result = await profile.save(next, actor)
+      send(res, result.status, result.body)
+    } catch (err) {
+      await audit.record({ sub: actor.sub, actor: actor.username, verb, outcome: 'error', reason: errorReason(err) })
+      fail(res, 502, 'admin_unavailable')
+    }
+  }
+
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url ?? '/', 'http://org.invalid')
 
@@ -461,6 +536,21 @@ export function createOrgServer(deps: OrgDeps): Server {
     }
     if (req.method === 'GET' && url.pathname === '/v1/org/access') {
       await handleAdmins({ verb: 'org.access' }, req, res)
+      return
+    }
+
+    if (url.pathname === '/v1/org/profile' && (req.method === 'GET' || req.method === 'PUT')) {
+      if (req.method === 'GET') handleProfileRead(res)
+      else await handleProfileWrite('org.profile', req, res)
+      return
+    }
+    if (req.method === 'POST' && url.pathname === '/v1/org/logo') {
+      await handleProfileWrite('org.logo', req, res)
+      return
+    }
+    const logo = /^\/v1\/org\/logo\/([^/]+)$/.exec(url.pathname)
+    if (req.method === 'GET' && logo) {
+      await handleLogoRead(logo[1]!, res)
       return
     }
 
@@ -528,7 +618,7 @@ export function createOrgServer(deps: OrgDeps): Server {
 }
 
 // ── Entry point: `node --experimental-strip-types src/server.ts` ──────────────────────
-// Env: ORG_PORT (0 = ephemeral port), ORG_BIND (default 127.0.0.1), ORG_STORE_DIR (audit.jsonl and exits/),
+// Env: ORG_PORT (0 = ephemeral port), ORG_BIND (default 127.0.0.1), ORG_STORE_DIR (audit.jsonl, exits/ and logo/),
 // ORG_INTROSPECTION_URL, ORG_CLIENT_ID, ORG_CLIENT_SECRET, ORG_MAS_ADMIN_URL,
 // ORG_MAS_ADMIN_CLIENT_ID, ORG_MAS_ADMIN_CLIENT_SECRET (MAS internal listener and admin client),
 // ORG_HS_URL, ORG_SERVER_NAME, ORG_PEOPLE_PROVIDER_ID (homeserver on the internal network, server_name
@@ -574,6 +664,7 @@ if (isMain) {
   // The exits job (ADR-120 dec. 5): one file per agent under <store>/exits, resumed below.
   const exits = exitWorker({ dir: join(storeDir, 'exits'), masAdmin: admin, synapse: org.synapse })
   const agents = createAgents({ masAdmin: admin, ...org, audit, exits, randomId: randomLocalpart })
+  const profile = createProfile({ masAdmin: admin, ...org, audit, storeDir })
   const server = createOrgServer({
     introspector: rfc7662Introspector({
       url: introspectionUrl,
@@ -593,7 +684,10 @@ if (isMain) {
     }),
     admins: createAdmins({ masAdmin: admin, ...org, audit, serialize, custodyUsername }),
     agents,
+    profile,
   })
+  // Outside the listen path: until it lands, GET /v1/org/profile answers 503 and the read retries.
+  void profile.start()
   agents.resumeExits().catch(() => {
     console.error('org: exits not resumed')
   })

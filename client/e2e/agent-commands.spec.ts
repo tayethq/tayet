@@ -1,17 +1,17 @@
 import { test, expect, type Locator, type Page } from '@playwright/test'
-import { TAI } from './fixtures/users'
+import { OLGA } from './fixtures/users'
 import { expectNoProtocolLeak } from './support/assertions'
 import { ConsoleLedger, FIRST_LOGIN_404, recognizedSet404 } from './support/console'
 import { AGENTS, COMMANDS, MANAGE, TIMELINE } from './support/labels'
 import { closeAdmin, openAdmin } from './support/admin'
 import { signIn } from './support/login'
-import { closePicker, createChannel, deleteChannelsNamed, deleteSharedRooms, openManage } from './support/rooms'
+import { closePicker, createChannel, deleteChannelsNamed, openManage } from './support/rooms'
 import { startSidecar, type SidecarRun } from './support/sidecar'
 import { channelRow, mainComposer, messages } from './support/workspace'
 
 // A4-4 (ADR-093, Proposto; PLANO-AGENTES §0.3.24; workspace.md §21): `/` commands end to end, from the real
-// sidecar to the browser and back. tai creates the agent and adds it to a private channel (as
-// agent-panel.spec.ts); the agent declares two commands (`PUT /v1/commands`); tai types `/` and sees the
+// sidecar to the browser and back. olga creates the agent and adds it to a private channel (as
+// agent-panel.spec.ts); the agent declares two commands (`PUT /v1/commands`); olga types `/` and sees the
 // popup, filters, picks with Enter, sees the chip and the hint, types the argument and sends; the timeline
 // shows the chip and "comando para {agente}"; the agent reads the message with `command: { name, args }` and
 // answers with a plain message; the command message offers no edit. Last, ↑ brings the command back with its chip
@@ -55,12 +55,11 @@ interface Listed {
 
 test('agent commands: declare, pick in the popup, send, the agent receives and answers', async ({ browser }, testInfo) => {
   test.setTimeout(420_000)
-  await deleteSharedRooms('tai', 'ugo')
-  // The channel holds tai and the agent, never ugo: deleteSharedRooms does not see it, so the spec deletes
-  // its own — earlier runs' at the start, this run's at the end (the next spec's first login of tai).
+  // The channel holds olga and the agent, no second person, so the spec deletes it by its name — earlier runs' at
+  // the start, this run's at the end (the next first login of olga).
   await deleteChannelsNamed(PREFIX)
   const ctx = await browser.newContext()
-  const ledger = new ConsoleLedger('tai', [...FIRST_LOGIN_404, ...recognizedSet404(1)])
+  const ledger = new ConsoleLedger('olga', [...FIRST_LOGIN_404, ...recognizedSet404(1)])
   const runs: SidecarRun[] = []
   const answer = `Fila da semana: 2 posts ${suffix}`
   let failed = true
@@ -68,13 +67,13 @@ test('agent commands: declare, pick in the popup, send, the agent receives and a
     const page = await ctx.newPage()
     ledger.watch(page, 'A')
 
-    await test.step('0a. tai enters and creates a private channel', async () => {
-      await signIn(page, TAI)
+    await test.step('0a. olga enters and creates a private channel', async () => {
+      await signIn(page, OLGA)
       await createChannel(page, { name: CHANNEL, kind: 'private' })
     })
 
     let run!: SidecarRun
-    await test.step('0b. tai creates the agent; the command shown starts the sidecar', async () => {
+    await test.step('0b. olga creates the agent; the command shown starts the sidecar', async () => {
       // Slice 1c: "Pessoas" lives in the Admin, opened from "Sua conta".
       await openAdmin(page)
       await page.getByRole('button', { name: AGENTS.add }).click()
@@ -91,7 +90,7 @@ test('agent commands: declare, pick in the popup, send, the agent receives and a
     })
 
     let conv = ''
-    await test.step('0c. tai adds the agent through the UI; it enters', async () => {
+    await test.step('0c. olga adds the agent through the UI; it enters', async () => {
       await expect(async () => {
         if ((await page.getByRole('dialog').count()) > 0) await page.keyboard.press('Escape')
         await expect(page.getByRole('dialog')).toHaveCount(0, { timeout: 1_000 })
@@ -148,7 +147,7 @@ test('agent commands: declare, pick in the popup, send, the agent receives and a
       await expect(composer.locator('p')).toHaveAttribute('data-command-hint', COMMANDS.placeholderHintFor(HINT, NAME))
     })
 
-    await test.step('3. tai types the argument and sends; the timeline shows the chip and the line', async () => {
+    await test.step('3. olga types the argument and sends; the timeline shows the chip and the line', async () => {
       await page.keyboard.type('semana')
       await page.keyboard.press('Enter')
       const row = messages(page).locator('article').filter({ hasText: '/status semana' })

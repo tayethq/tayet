@@ -14,8 +14,11 @@
 // agent-sidecar.spec.ts (a regra vale por PAR: o cenário é entre dois), val, wes e xin do
 // group-conversation.spec.ts (por TRIO: a conversa em grupo é entre três) e
 // fal, ada e bea do mas-login.spec.ts (sondas, uma por página: fal nunca entra — email não verificado).
-// Os specs de agente (agent-*.spec.ts) dividem o par tai/ugo, em série (projeto agent-pair do playwright.config.ts, workers: 1) e com as salas do par
-// apagadas no início e no fim; yuri é só do agent-approvers.spec.ts, a terceira pessoa do cartão; zak belongs only to
+// Cada spec de agente tem o seu par, com as salas do par apagadas no início e no fim: jair e zeca do
+// agent-approval.spec.ts, lais e malu do agent-approvers.spec.ts (com yuri, só dele, a terceira pessoa do cartão), olga
+// só do agent-commands.spec.ts (no canal, só olga e o agente), paco e quel do agent-forms.spec.ts, raul e sara do
+// agent-group.spec.ts e tina e vera do agent-panel.spec.ts; gabi, hele e ines do group-manage.spec.ts (por TRIO,
+// como val, wes e xin; PLANO-CI-INTEGRACAO §8.R18); zak belongs only to
 // login.narrow.spec.ts; lin only to language.spec.ts; nel and oli only to timeline.narrow.spec.ts; pat and ros
 // only to copy-text.spec.ts; ted and ula only to actions.narrow.spec.ts; ivy and joe only to composer.narrow.spec.ts; kit and lou only to
 // search.narrow.spec.ts; max and ned only to compose.narrow.spec.ts; gael, iris and noe only to
@@ -86,7 +89,7 @@ export const UGO: E2eUser = { email: 'ugo@tayet.local', password: 'ugopass123' }
 export const VAL: E2eUser = { email: 'val@tayet.local', password: 'valpass123' }
 export const WES: E2eUser = { email: 'wes@tayet.local', password: 'wespass123' }
 export const XIN: E2eUser = { email: 'xin@tayet.local', password: 'xinpass123' }
-// Terceira pessoa do agent-approvers.spec.ts (vários aprovadores), ao lado do par tai/ugo.
+// Terceira pessoa do agent-approvers.spec.ts (vários aprovadores), ao lado do par lais/malu.
 export const YURI: E2eUser = { email: 'yuri@tayet.local', password: 'yuripass123' }
 // Only for login.narrow.spec.ts (phone project): the login with the return from the provider in a new tab.
 export const ZAK: E2eUser = { email: 'zak@tayet.local', password: 'zakpass123' }
@@ -186,3 +189,27 @@ export const RAVI: E2eUser = { email: 'ravi@tayet.local', password: 'ravipass123
 // coarse pointer; egon is the other member of the channel she takes it out of.
 export const DORA: E2eUser = { email: 'dora@tayet.local', password: 'dorapass123' }
 export const EGON: E2eUser = { email: 'egon@tayet.local', password: 'egonpass123' }
+// Trio of group-manage.spec.ts only (ADR-094): gabi opens and manages the group (A), hele reads (B), ines completes the
+// set (C).
+export const GABI: E2eUser = { email: 'gabi@tayet.local', password: 'gabipass123' }
+export const HELE: E2eUser = { email: 'hele@tayet.local', password: 'helepass123' }
+export const INES: E2eUser = { email: 'ines@tayet.local', password: 'inespass123' }
+// One pair per agent spec (PLANO-CI-INTEGRACAO §8.R18). The first of each pair is an org admin, pre-created by `up` for
+// the flag (as tai), and creates the agent through the UI; the second is the pair's other person.
+// agent-approval.spec.ts only: jair creates the agent, zeca answers its card.
+export const JAIR: E2eUser = { email: 'jair@tayet.local', password: 'jairpass123' }
+export const ZECA: E2eUser = { email: 'zeca@tayet.local', password: 'zecapass123' }
+// agent-approvers.spec.ts only: lais creates the agent, malu answers beside yuri.
+export const LAIS: E2eUser = { email: 'lais@tayet.local', password: 'laispass123' }
+export const MALU: E2eUser = { email: 'malu@tayet.local', password: 'malupass123' }
+// agent-commands.spec.ts only: olga creates the agent and types its commands; the channel holds only olga and the agent.
+export const OLGA: E2eUser = { email: 'olga@tayet.local', password: 'olgapass123' }
+// agent-forms.spec.ts only: paco creates the agent, quel fills its forms.
+export const PACO: E2eUser = { email: 'paco@tayet.local', password: 'pacopass123' }
+export const QUEL: E2eUser = { email: 'quel@tayet.local', password: 'quelpass123' }
+// agent-group.spec.ts only: raul creates the agent, sara is the pair's other person.
+export const RAUL: E2eUser = { email: 'raul@tayet.local', password: 'raulpass123' }
+export const SARA: E2eUser = { email: 'sara@tayet.local', password: 'sarapass123' }
+// agent-panel.spec.ts only: tina creates the agent, vera joins after its writes.
+export const TINA: E2eUser = { email: 'tina@tayet.local', password: 'tinapass123' }
+export const VERA: E2eUser = { email: 'vera@tayet.local', password: 'verapass123' }

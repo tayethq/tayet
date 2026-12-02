@@ -233,7 +233,7 @@ Cinco coisas guardam o estado da sua organização. O `./deploy.sh backup` copia
 | Volume `escrowdata` | Depósitos de chaves | As pessoas não recuperam o histórico num dispositivo novo |
 | Postgres (bancos `synapse` e `mas`) | Contas, canais, mensagens | Tudo |
 | Volume `synapsedata` | Arquivos enviados e a chave de assinatura do servidor | Anexos |
-| Volume `orgdata` | A auditoria de convites, remoções e agentes | Essa auditoria |
+| Volume `orgdata` | A auditoria de convites, remoções e agentes, e o logo da organização | Essa auditoria e o logo |
 
 Regras:
 

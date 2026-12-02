@@ -7,6 +7,7 @@
 import * as sdk from 'matrix-js-sdk'
 import { decryptAttachment, encryptAttachment, type EncryptedFile } from '@tayet/shared/internal/attachment-crypto'
 import { buildApprovalAnswerContent, readCommandsBlock, readPanelBlock, type CommandsBlock, type PanelBlock } from '@tayet/shared/internal'
+import { resolveIdentity } from './mint'
 import { HS_URL, until } from './stack'
 
 export interface Received {
@@ -104,14 +105,14 @@ async function honouringLimit<T>(op: () => Promise<T>, deadlineMs = 120_000): Pr
 const noop = (): void => {}
 const silent = { trace: noop, debug: noop, info: noop, warn: noop, error: noop, getChild: (): unknown => silent }
 
-export async function startHuman(token: string): Promise<Human> {
-  const who = (await (
-    await fetch(`${HS_URL}/_matrix/client/v3/account/whoami`, { headers: { Authorization: `Bearer ${token}` } })
-  ).json()) as { user_id: string; device_id: string }
+// `label` names the person in a failure (issue #7): the token is probed (probeTokenActive) and whoami's
+// status checked before the client is built (resolveIdentity, test/support/mint.ts).
+export async function startHuman(token: string, label = 'person'): Promise<Human> {
+  const who = await resolveIdentity(token, label)
   const client = sdk.createClient({
     baseUrl: HS_URL,
-    userId: who.user_id,
-    deviceId: who.device_id,
+    userId: who.userId,
+    deviceId: who.deviceId,
     accessToken: token,
     logger: silent as never,
     // createClient always installs a MatrixScheduler whose default retries a 429 up to 4 times and then
@@ -169,7 +170,7 @@ export async function startHuman(token: string): Promise<Human> {
   await prepared
 
   return {
-    userId: who.user_id,
+    userId: who.userId,
     async createEncryptedRoom(invite, extraState = []) {
       const r = await honouringLimit(() => client.createRoom({
         invite,

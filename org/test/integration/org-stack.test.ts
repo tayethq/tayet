@@ -1,6 +1,17 @@
-import { describe, expect, it } from 'vitest'
-import { randomBytes } from 'node:crypto'
-import { ESCROW_URL, mintOidcSession, registerUser, stackUp } from '../support/stack.ts'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { createHash, randomBytes } from 'node:crypto'
+import {
+  admitMember,
+  compatToken,
+  ESCROW_URL,
+  hs,
+  joinOrgRoom,
+  mintOidcSession,
+  orgRoom,
+  registerUser,
+  stackUp,
+  until,
+} from '../support/stack.ts'
 
 // The org service in the dev-stack, behind the router: its own MAS clients work —
 // the introspection client resolves a real token and the admin client reads the admin flag — and the
@@ -102,5 +113,109 @@ describe.skipIf(!UP)('admin role against the dev-stack', () => {
         expect((await call(token, 'DELETE', `/v1/people/${encodeURIComponent(id)}`)).status).toBe(200)
       }
     }
+  }, 120_000)
+})
+
+// The organization's name and logo against the dev-stack: the save writes the state in #all as `system`,
+// a joined member gets it by /sync, the public reads answer the name, the hash and the same bytes, and
+// neither an admin nor a member writes the state directly. The state is shared by the stack and cannot
+// be deleted: a profile that existed before is put back (its logo re-uploaded); otherwise the suite
+// leaves its own name with no logo, so the file is swept.
+describe.skipIf(!UP)('organization name and logo against the dev-stack', () => {
+  const PROFILE = 'io.tayet.organization'
+  // A real 1×1 PNG.
+  const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64')
+  const tag = randomBytes(3).toString('hex')
+  let alice: string
+  let aliceHs: string
+  let bob: { id: string; compat: string; oidc: string }
+  let room: string
+  let before: { name: string | null; logo: string | null }
+  let beforeLogo: { bytes: Buffer; type: string } | undefined
+
+  const org = (token: string | null, method: string, path: string, body?: Buffer | object, type?: string): Promise<Response> =>
+    fetch(`${ESCROW_URL}${path}`, {
+      method,
+      headers: {
+        ...(token !== null ? { Authorization: `Bearer ${token}` } : {}),
+        ...(body !== undefined ? { 'content-type': type ?? 'application/json' } : {}),
+      },
+      ...(body === undefined ? {} : { body: Buffer.isBuffer(body) ? new Uint8Array(body) : JSON.stringify(body) }),
+    })
+  const statePath = (): string => `/rooms/${encodeURIComponent(room)}/state/${PROFILE}/`
+  const filter = (): string => encodeURIComponent(JSON.stringify({ room: { rooms: [room] } }))
+
+  beforeAll(async () => {
+    alice = (await mintOidcSession('alice', 'alicepass123')).accessToken
+    aliceHs = compatToken('alice')
+    await joinOrgRoom(aliceHs)
+    room = await orgRoom()
+    const name = `pn${tag}`
+    registerUser(name, PASSWORD)
+    const compat = compatToken(name)
+    await admitMember(name, compat)
+    bob = { id: `@${name}:tayet.local`, compat, oidc: (await mintOidcSession(name, PASSWORD)).accessToken }
+    const res = await org(null, 'GET', '/v1/org/profile')
+    expect(res.status).toBe(200)
+    before = (await res.json()) as typeof before
+    console.log(`organization profile before: ${before.name === null ? 'absent' : 'present'}, logo ${before.logo === null ? 'none' : 'set'}`)
+    if (before.logo !== null) {
+      const logo = await org(null, 'GET', `/v1/org/logo/${before.logo}`)
+      beforeLogo = { bytes: Buffer.from(await logo.arrayBuffer()), type: logo.headers.get('content-type') ?? '' }
+    }
+  }, 180_000)
+
+  afterAll(async () => {
+    let logo: string | null = null
+    if (beforeLogo !== undefined) {
+      logo = ((await (await org(alice, 'POST', '/v1/org/logo', beforeLogo.bytes, beforeLogo.type)).json()) as { logo: string }).logo
+    }
+    await org(alice, 'PUT', '/v1/org/profile', { name: before.name ?? `Org ${tag}`, logo }).catch(() => undefined)
+    await org(alice, 'DELETE', `/v1/people/${encodeURIComponent(bob.id)}`).catch(() => undefined)
+  }, 120_000)
+
+  it('save writes the state as system; a member gets it by /sync; the public reads give the name, the hash and the bytes', async () => {
+    // Where the member's sync stands before the save.
+    const first = await hs<{ next_batch: string }>(bob.compat, 'GET', `/sync?timeout=0&filter=${filter()}`)
+    expect(first.status).toBe(200)
+    let since = first.body.next_batch
+
+    const uploaded = await org(alice, 'POST', '/v1/org/logo', PNG, 'image/png')
+    expect(uploaded.status).toBe(200)
+    const { logo } = (await uploaded.json()) as { logo: string }
+    expect(logo).toBe(createHash('sha256').update(PNG).digest('hex'))
+
+    const name = `Org ${tag}`
+    const saved = await org(alice, 'PUT', '/v1/org/profile', { name: `  ${name}  `, logo })
+    expect(saved.status).toBe(200)
+    expect(await saved.json()).toEqual({ name, logo })
+
+    type Sync = { next_batch: string; rooms?: { join?: Record<string, { state?: { events: Ev[] }; timeline?: { events: Ev[] } }> } }
+    type Ev = { type: string; state_key?: string; content: Record<string, unknown> }
+    const content = await until(async () => {
+      const res = await hs<Sync>(bob.compat, 'GET', `/sync?timeout=5000&since=${encodeURIComponent(since)}&filter=${filter()}`)
+      expect(res.status).toBe(200)
+      since = res.body.next_batch
+      const joined = res.body.rooms?.join?.[room]
+      const events = [...(joined?.state?.events ?? []), ...(joined?.timeline?.events ?? [])]
+      return events.find((e) => e.type === PROFILE && e.state_key === '')?.content
+    }, 30_000, 'the organization state in the member sync')
+    expect(content).toEqual({ name, logo })
+
+    const read = await org(null, 'GET', '/v1/org/profile')
+    expect(read.status).toBe(200)
+    expect(await read.json()).toEqual({ name, logo })
+    const bytes = await org(null, 'GET', `/v1/org/logo/${logo}`)
+    expect(bytes.status).toBe(200)
+    expect(bytes.headers.get('content-type')).toBe('image/png')
+    expect(bytes.headers.get('cache-control')).toBe('public, max-age=31536000, immutable')
+    expect(Buffer.from(await bytes.arrayBuffer())).toEqual(PNG)
+  }, 120_000)
+
+  it('only system writes the state: member and admin get 403 on a direct write to #all, and 403 from the org', async () => {
+    expect((await hs(bob.compat, 'PUT', statePath(), { name: 'x', logo: null })).status).toBe(403)
+    expect((await hs(aliceHs, 'PUT', statePath(), { name: 'x', logo: null })).status).toBe(403)
+    expect((await org(bob.oidc, 'PUT', '/v1/org/profile', { name: 'x', logo: null })).status).toBe(403)
+    expect((await org(bob.oidc, 'POST', '/v1/org/logo', PNG, 'image/png')).status).toBe(403)
   }, 120_000)
 })

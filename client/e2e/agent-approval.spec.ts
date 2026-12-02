@@ -1,5 +1,5 @@
 import { test, expect, type Locator, type Page } from '@playwright/test'
-import { TAI, UGO } from './fixtures/users'
+import { JAIR, ZECA } from './fixtures/users'
 import { expectNoProtocolLeak } from './support/assertions'
 import { ConsoleLedger, FIRST_LOGIN_404, recognizedSet404 } from './support/console'
 import { AGENTS, APPROVAL, MANAGE, TIMELINE } from './support/labels'
@@ -11,10 +11,10 @@ import { startSidecar, type SidecarRun } from './support/sidecar'
 import { channelRow, messages, row } from './support/workspace'
 
 // A3-3b (ADR-091, Proposto; PLANO-AGENTES §0.3.16 items 3, 6, 7, 12): the approval card end to end, from
-// the real sidecar to two browsers. tai creates the agent and adds it to the pair's private channel (as
-// agent-sidecar.spec.ts); the agent asks through the native API (`POST …/approvals`); tai and ugo see the
-// pending card with the agent mark; ugo answers with one click — her card passes through "Enviando…" and
-// lands on "Você às {hora}" with the option; tai sees "ugo às {hora}" with the option, and neither timeline
+// the real sidecar to two browsers. jair creates the agent and adds it to the pair's private channel (as
+// agent-sidecar.spec.ts); the agent asks through the native API (`POST …/approvals`); jair and zeca see the
+// pending card with the agent mark; zeca answers with one click — her card passes through "Enviando…" and
+// lands on "Você às {hora}" with the option; jair sees "zeca às {hora}" with the option, and neither timeline
 // gains a row; the sidecar delivers `approval.answered` on its SSE with the option and the person; the GET
 // answers `answered` and the card is sealed on the server (an edit of the agent, read by the relation type
 // in the clear). A second card: the agent closes it with no answer and both see "Pedido encerrado".
@@ -88,11 +88,11 @@ async function recordRow(page: Page, text: string): Promise<() => Promise<string
 
 test('agent approval card: ask, answer, seal, close — the sidecar and two browsers', async ({ browser }, testInfo) => {
   test.setTimeout(420_000)
-  await deleteSharedRooms('tai', 'ugo')
+  await deleteSharedRooms('jair', 'zeca')
   const ctxA = await browser.newContext()
   const ctxB = await browser.newContext()
-  const consoleA = new ConsoleLedger('tai', [...FIRST_LOGIN_404, ...recognizedSet404(1)])
-  const consoleB = new ConsoleLedger('ugo', [...FIRST_LOGIN_404, ...recognizedSet404(1)])
+  const consoleA = new ConsoleLedger('jair', [...FIRST_LOGIN_404, ...recognizedSet404(1)])
+  const consoleB = new ConsoleLedger('zeca', [...FIRST_LOGIN_404, ...recognizedSet404(1)])
   const runs: SidecarRun[] = []
   let stream: ReturnType<SidecarRun['events']> | undefined
   const ask1 = `Publicar a versão ${suffix}?`
@@ -104,18 +104,18 @@ test('agent approval card: ask, answer, seal, close — the sidecar and two brow
     consoleA.watch(pageA, 'A')
     consoleB.watch(pageB, 'B')
 
-    await test.step('0a. the pair enters; tai creates a private channel and adds ugo', async () => {
-      await signIn(pageB, UGO)
-      await signIn(pageA, TAI)
+    await test.step('0a. the pair enters; jair creates a private channel and adds zeca', async () => {
+      await signIn(pageB, ZECA)
+      await signIn(pageA, JAIR)
       await createChannel(pageA, { name: CHANNEL, kind: 'private' })
       await openManage(pageA, CHANNEL, 'private')
-      await addMember(pageA, 'ugo')
+      await addMember(pageA, 'zeca')
       await pageA.getByRole('button', { name: MANAGE.close }).click()
       await expect(channelRow(pageB, CHANNEL)).toBeVisible({ timeout: SEEN_MS })
     })
 
     let run!: SidecarRun
-    await test.step('0b. tai creates the agent; the command shown starts the sidecar', async () => {
+    await test.step('0b. jair creates the agent; the command shown starts the sidecar', async () => {
       // Slice 1c: "Pessoas" lives in the Admin, opened from "Sua conta".
       await openAdmin(pageA)
       await pageA.getByRole('button', { name: AGENTS.add }).click()
@@ -132,8 +132,8 @@ test('agent approval card: ask, answer, seal, close — the sidecar and two brow
     })
 
     let conv = ''
-    let ugoId = ''
-    await test.step('0c. tai adds the agent through the UI; it enters', async () => {
+    let zecaId = ''
+    await test.step('0c. jair adds the agent through the UI; it enters', async () => {
       await expect(async () => {
         if ((await pageA.getByRole('dialog').count()) > 0) await pageA.keyboard.press('Escape')
         await expect(pageA.getByRole('dialog')).toHaveCount(0, { timeout: 1_000 })
@@ -155,11 +155,11 @@ test('agent approval card: ask, answer, seal, close — the sidecar and two brow
         const r = await run.call('GET', '/v1/conversations')
         return (r.json.conversations as Array<{ id: string; name?: string }> | undefined)?.find((c) => c.name === CHANNEL)?.id
       }, 'the channel in the agent conversations')
-      ugoId = await poll(async () => {
+      zecaId = await poll(async () => {
         const r = await run.call('GET', `/v1/conversations/${conv}/members`)
-        return (r.json.people as Array<{ id: string; name?: string }> | undefined)?.find((p) => p.name === 'ugo')?.id
-      }, 'ugo among the members')
-      expect(ugoId).toMatch(/^U/)
+        return (r.json.people as Array<{ id: string; name?: string }> | undefined)?.find((p) => p.name === 'zeca')?.id
+      }, 'zeca among the members')
+      expect(zecaId).toMatch(/^U/)
       stream = run.events()
       await channelRow(pageA, CHANNEL).click()
       await channelRow(pageB, CHANNEL).click()
@@ -187,7 +187,7 @@ test('agent approval card: ask, answer, seal, close — the sidecar and two brow
     let rowsB = 0
     let mine = ''
     let clickedAt = 0
-    await test.step('3. ugo answers: her card passes through sending and lands on "Você às {hora}" with the option', async () => {
+    await test.step('3. zeca answers: her card passes through sending and lands on "Você às {hora}" with the option', async () => {
       rowsA = await messages(pageA).locator('article').count()
       rowsB = await messages(pageB).locator('article').count()
       const texts = await recordRow(pageB, ask1)
@@ -195,7 +195,7 @@ test('agent approval card: ask, answer, seal, close — the sidecar and two brow
       await card(pageB, ask1).getByRole('button', { name: 'Aprovar' }).click()
       const answeredLine = card(pageB, ask1).getByText(new RegExp(`^${APPROVAL.you} às \\d{2}:\\d{2}$`))
       await expect(answeredLine).toBeVisible({ timeout: SEEN_MS })
-      console.log(`[e2e] ugo's card answered ${Date.now() - clickedAt} ms after the click`)
+      console.log(`[e2e] zeca's card answered ${Date.now() - clickedAt} ms after the click`)
       await expect(card(pageB, ask1).getByText('Aprovar', { exact: true })).toBeVisible()
       await expect(card(pageB, ask1).getByRole('button')).toHaveCount(0)
       mine = (await answeredLine.textContent()) ?? ''
@@ -206,13 +206,13 @@ test('agent approval card: ask, answer, seal, close — the sidecar and two brow
       expect(answeredAt).toBeGreaterThan(sendingAt)
     })
 
-    await test.step('4. tai sees "ugo às {hora}" with the option; no new row on either timeline', async () => {
-      const line = card(pageA, ask1).getByText(new RegExp(`^ugo às \\d{2}:\\d{2}$`))
+    await test.step('4. jair sees "zeca às {hora}" with the option; no new row on either timeline', async () => {
+      const line = card(pageA, ask1).getByText(new RegExp(`^zeca às \\d{2}:\\d{2}$`))
       await expect(line).toBeVisible({ timeout: SEEN_MS })
-      console.log(`[e2e] tai sees the answer ${Date.now() - clickedAt} ms after the click`)
+      console.log(`[e2e] jair sees the answer ${Date.now() - clickedAt} ms after the click`)
       await expect(card(pageA, ask1).getByText('Aprovar', { exact: true })).toBeVisible()
       await expect(card(pageA, ask1).getByRole('button')).toHaveCount(0)
-      expect((await line.textContent())?.replace('ugo', APPROVAL.you)).toBe(mine)
+      expect((await line.textContent())?.replace('zeca', APPROVAL.you)).toBe(mine)
       await expect(messages(pageA).locator('article')).toHaveCount(rowsA)
       await expect(messages(pageB).locator('article')).toHaveCount(rowsB)
     })
@@ -220,7 +220,7 @@ test('agent approval card: ask, answer, seal, close — the sidecar and two brow
     let at = 0
     await test.step('5. the sidecar delivers approval.answered on the SSE, with the option and the person', async () => {
       const frame = await poll(async () => stream!.frames.find((f) => f.event === 'approval.answered' && f.data.id === ts1), 'approval.answered on the stream')
-      expect(frame.data).toEqual({ type: 'approval.answered', conversation: conv, id: ts1, option: 'approve', by: ugoId, at: expect.any(Number) as unknown as number })
+      expect(frame.data).toEqual({ type: 'approval.answered', conversation: conv, id: ts1, option: 'approve', by: zecaId, at: expect.any(Number) as unknown as number })
       at = frame.data.at as number
       expect(mine).toBe(APPROVAL.answered(APPROVAL.you, hhmm(at)))
       console.log(`[e2e] approval.answered on the SSE ${Date.now() - clickedAt} ms after the click`)
@@ -228,7 +228,7 @@ test('agent approval card: ask, answer, seal, close — the sidecar and two brow
 
     await test.step('6. the GET answers `answered` and the card is sealed on the server', async () => {
       const state = await ok(run, 'GET', `/v1/conversations/${conv}/approvals/${ts1}`)
-      expect(state).toEqual({ conversation: conv, id: ts1, approval: { options: OPTIONS, state: 'answered', answer: { option: 'approve', by: ugoId, at } } })
+      expect(state).toEqual({ conversation: conv, id: ts1, approval: { options: OPTIONS, state: 'answered', answer: { option: 'approve', by: zecaId, at } } })
       await expect.poll(() => agentEditsIn(CHANNEL), { message: 'the seal on the server', timeout: SEEN_MS, intervals: [1_000] }).toEqual({ edits: 1, targets: 1 })
       console.log(`[e2e] sealed on the server ${Date.now() - clickedAt} ms after the click`)
       // The seal is an edit: still no row, still the answer (never "Pedido encerrado").

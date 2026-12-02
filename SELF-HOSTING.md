@@ -232,7 +232,7 @@ Five things hold the state of your organization. `./deploy.sh backup` copies all
 | Volume `escrowdata` | Key deposits | People cannot recover history on a new device |
 | Postgres (databases `synapse` and `mas`) | Accounts, channels, messages | Everything |
 | Volume `synapsedata` | Uploaded files and the server signing key | Attachments |
-| Volume `orgdata` | The audit of invitations, removals and agents | That audit |
+| Volume `orgdata` | The audit of invitations, removals and agents, and the organization's logo | That audit and the logo |
 
 Rules:
 

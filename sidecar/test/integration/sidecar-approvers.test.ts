@@ -1,11 +1,11 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
-import { execSync } from 'node:child_process'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { ESCROW_URL, HS_URL, joinOrgChannel, mintOidcSession, stackUp, startWellKnown, until, whoamiStatus } from '../support/stack'
+import { ESCROW_URL, HS_URL, joinOrgChannel, mintOidcSession, stackUp, startWellKnown, until } from '../support/stack'
 import { evt, startSidecar, type SidecarProcess } from '../support/sidecar-process'
 import { startHuman, type Human } from '../support/human'
+import { freshPerson } from '../support/mint'
 import { conversationToken, personToken } from '../../src/api/ids'
 import type { ApiApprovalStatus, ApiMessage } from '../../src/api/contract'
 
@@ -25,20 +25,6 @@ const OPTIONS = [
   { id: 'approve', label: 'Aprovar', style: 'primary' },
   { id: 'reject', label: 'Rejeitar', style: 'danger' },
 ]
-const MAS_CONTAINER = process.env.TAYET_MAS_CONTAINER ?? 'spike-mas-1'
-const MAS_CONFIG = process.env.TAYET_MAS_CONFIG ?? '/config/config.yaml'
-
-// A person of this run only (MAS-local, the dev stack's documented provisioning path), with a
-// compatibility token that Synapse already accepts. Nothing of it reaches a log line.
-async function freshPerson(prefix: string): Promise<string> {
-  const name = `${prefix}${process.pid}${Math.floor(Math.random() * 1e6)}`
-  execSync(`docker exec ${MAS_CONTAINER} mas-cli manage register-user -c ${MAS_CONFIG} --yes --ignore-password-complexity --password gatepass123 ${name} 2>&1`, { encoding: 'utf8' })
-  const out = execSync(`docker exec ${MAS_CONTAINER} mas-cli manage issue-compatibility-token -c ${MAS_CONFIG} ${name} 2>&1`, { encoding: 'utf8' })
-  const token = /mct_[A-Za-z0-9_]+/.exec(out)?.[0]
-  if (token === undefined) throw new Error('could not mint the third person’s token')
-  await until(async () => ((await whoamiStatus(token)) === 200 ? true : undefined), 30_000, 'the third person’s token active')
-  return token
-}
 
 interface Frame {
   event?: string
@@ -135,7 +121,7 @@ describe.skipIf(!STACK)('sidecar Aprovadores 2 ↔ stack: a card that asks for 3
     const res = await escrow('POST', '', { name: `Sidecar Approvers ${rand()}` })
     expect(res.status).toBe(201)
     agent = (await res.json()) as { userId: string; token: string }
-    people = [await startHuman(alice), await startHuman(bob), await startHuman(third)]
+    people = [await startHuman(alice, 'alice'), await startHuman(bob, 'bob'), await startHuman(third, 'third')]
     wellKnown = await startWellKnown(HS_URL)
     store = await mkdtemp(join(tmpdir(), 'sidecar-approvers-it-'))
     await boot()

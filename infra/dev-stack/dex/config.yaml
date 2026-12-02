@@ -276,7 +276,7 @@ staticPasswords:
     userID: "tayet-xin-0051"
     hash: "$2y$12$1G3Rel7tSU2Z994xUWI11uENRvBg18B7bMMmZtO/EVuDewKu2gAnS"
   # yuri: só do agent-approvers.spec.ts (vários aprovadores), senha yuripass123, hash pela receita da l.42. É a
-  # terceira pessoa do cartão, ao lado do par tai/ugo dos specs de agente.
+  # terceira pessoa do cartão, ao lado do par lais/malu.
   - email: "yuri@tayet.local"
     username: "yuri"
     userID: "tayet-yuri-0052"
@@ -569,3 +569,73 @@ staticPasswords:
     username: "egon"
     userID: "tayet-egon-0110"
     hash: "$2y$12$Z6c.fsmWceHfA8FDYZ4n2.zHqvjyGzX4b2hqX6rsdovWDCSmaQK3y"
+  # gabi, hele and ines: the trio of group-manage.spec.ts only (ADR-094), passwords gabipass123, helepass123 and inespass123,
+  # hashes by the recipe above. gabi opens and manages the group (A), hele reads (B), ines completes the set (C).
+  - email: "gabi@tayet.local"
+    username: "gabi"
+    userID: "tayet-gabi-0111"
+    hash: "$2y$12$KjR9sk1K20NUapc7VS471OITphLlJe3b1gD5eO01YphZPC0nFd6S."
+  - email: "hele@tayet.local"
+    username: "hele"
+    userID: "tayet-hele-0112"
+    hash: "$2y$12$JXneUj5u7euRxiNRTz1szeqWxjzPB18V4b7IttoHHyi5XR36WFRjW"
+  - email: "ines@tayet.local"
+    username: "ines"
+    userID: "tayet-ines-0113"
+    hash: "$2y$12$zCyCxdyRj9DoFPo213m6COWnbctK9MAUTdHHnt9qThvyj7yAw8aHm"
+  # jair and zeca: the pair of agent-approval.spec.ts only, passwords jairpass123 and zecapass123, hashes by the recipe
+  # above. jair is an org admin (pre-created by `up` for the flag, as tai) and creates the agent; zeca answers the card.
+  - email: "jair@tayet.local"
+    username: "jair"
+    userID: "tayet-jair-0114"
+    hash: "$2y$12$PVzhskvxG/ke/Bcdq3Pgk.yZcdhc7HOY4RfBL9j5dV/EsAU1HULLe"
+  - email: "zeca@tayet.local"
+    username: "zeca"
+    userID: "tayet-zeca-0115"
+    hash: "$2y$12$sFxKbpDApE.Ev2bgs7CmHOeDK45GyYS1Uev9bV941NMmMC1ztC4hK"
+  # lais and malu: the pair of agent-approvers.spec.ts only, passwords laispass123 and malupass123, hashes by the recipe
+  # above. lais is an org admin (pre-created by `up`, as tai) and creates the agent; malu answers beside yuri.
+  - email: "lais@tayet.local"
+    username: "lais"
+    userID: "tayet-lais-0116"
+    hash: "$2y$12$Ztif0vvxIeKvklzWJ6BtTuiZDd3rmBc/bBN2kq6mboPYAxvN2qnZW"
+  - email: "malu@tayet.local"
+    username: "malu"
+    userID: "tayet-malu-0117"
+    hash: "$2y$12$sgkQGzD265XzygyKZCmKmuLX4MxQARhMCp55YF2bsTOlGOGDOcQz2"
+  # olga: agent-commands.spec.ts only, password olgapass123, hash by the recipe above. An org admin (pre-created by
+  # `up`, as tai): creates the agent and types its commands.
+  - email: "olga@tayet.local"
+    username: "olga"
+    userID: "tayet-olga-0118"
+    hash: "$2y$12$RDojIxEpn.rCx2TX7FQrzOyOsnMXgPUlGRNw.25fAEEk4HA1FcmYO"
+  # paco and quel: the pair of agent-forms.spec.ts only, passwords pacopass123 and quelpass123, hashes by the recipe
+  # above. paco is an org admin (pre-created by `up`, as tai) and creates the agent; quel fills its forms.
+  - email: "paco@tayet.local"
+    username: "paco"
+    userID: "tayet-paco-0119"
+    hash: "$2y$12$GbaVYCoDI07YBH5qHyEeB.rCDsCxystgNeCYcbeKubIStnO9B2wgS"
+  - email: "quel@tayet.local"
+    username: "quel"
+    userID: "tayet-quel-0120"
+    hash: "$2y$12$MOTeZepsBITF/Ok7Mh7ZZ.0ZX.HabPrtV887xK6egZTxnxhKQ8qM."
+  # raul and sara: the pair of agent-group.spec.ts only, passwords raulpass123 and sarapass123, hashes by the recipe
+  # above. raul is an org admin (pre-created by `up`, as tai) and creates the agent; sara is the pair's other person.
+  - email: "raul@tayet.local"
+    username: "raul"
+    userID: "tayet-raul-0121"
+    hash: "$2y$12$MMbnu9FmJM1IUf3lGGQ3juRDmVntTtvKPNYEOdYmwiAEEyPcAHmOa"
+  - email: "sara@tayet.local"
+    username: "sara"
+    userID: "tayet-sara-0122"
+    hash: "$2y$12$q0LgO6vGtEl3SFdDW7Qx0OSly6rHOs4AmQArhKku.eB.X2FEFG71."
+  # tina and vera: the pair of agent-panel.spec.ts only, passwords tinapass123 and verapass123, hashes by the recipe
+  # above. tina is an org admin (pre-created by `up`, as tai) and creates the agent; vera joins after its writes.
+  - email: "tina@tayet.local"
+    username: "tina"
+    userID: "tayet-tina-0123"
+    hash: "$2y$12$R1DcYF26x7OuuEtzj.Cb3uJYf/L13zlAuV/68MEC8/.9q/OBFzESm"
+  - email: "vera@tayet.local"
+    username: "vera"
+    userID: "tayet-vera-0124"
+    hash: "$2y$12$AYAFXErfBdtZN4XAvxKfGOFQRNRU32duhESv9ThCcB43K.OXyG2pa"

@@ -1,5 +1,5 @@
 import { test, expect, type Locator, type Page } from '@playwright/test'
-import { TAI, UGO } from './fixtures/users'
+import { TINA, VERA } from './fixtures/users'
 import { expectNoProtocolLeak } from './support/assertions'
 import { AFTER_RELOGIN_404, backupLookupsCap, ConsoleLedger, FIRST_LOGIN_404, recognizedSet404 } from './support/console'
 import { AGENTS, MANAGE, PANEL } from './support/labels'
@@ -10,9 +10,9 @@ import { startSidecar, type SidecarRun } from './support/sidecar'
 import { channelRow, messages } from './support/workspace'
 
 // A3-6 (ADR-091, Proposto, dec. 13; PLANO-AGENTES §0.3.16 items 15–17): the pinned panel end to end, from the
-// real sidecar to two browsers. tai creates the agent and adds it to a private channel (as
-// agent-approval.spec.ts); the agent writes its panel (`PUT …/panel`); tai sees it open, with the title, the
-// body and "atualizado às"; a second PUT swaps the content with no new row on the timeline; ugo is added
+// real sidecar to two browsers. tina creates the agent and adds it to a private channel (as
+// agent-approval.spec.ts); the agent writes its panel (`PUT …/panel`); tina sees it open, with the title, the
+// body and "atualizado às"; a second PUT swaps the content with no new row on the timeline; vera is added
 // AFTER the writes and sees the panel (the sidecar's re-edit on a person's entry: she cannot decrypt what was
 // written before she joined); `DELETE` and the panel is gone for both.
 //
@@ -28,7 +28,7 @@ const TITLE = 'Estado do deploy'
 // within 10 s of the PUT (the budget), and the re-edit within 10 s of the entry, plus the budget.
 const SEEN_MS = 60_000
 
-// ugo joins after the agent's first writes: the panel's original and those edits are in a Megolm session she
+// vera joins after the agent's first writes: the panel's original and those edits are in a Megolm session she
 // was never given (§0.3.16 item 16; P-A3-2), and her device asks the backup for it (404) — the same lookup
 // pattern as AFTER_RELOGIN_404, capped by the ADR-077 formula for one unknown session. She reads the panel
 // through the sidecar's re-edit, never through that session.
@@ -71,11 +71,11 @@ async function expectOpenPanel(page: Page, text: string): Promise<void> {
 
 test('agent pinned panel: write, replace, re-edit on entry, clear — the sidecar and two browsers', async ({ browser }, testInfo) => {
   test.setTimeout(420_000)
-  await deleteSharedRooms('tai', 'ugo')
+  await deleteSharedRooms('tina', 'vera')
   const ctxA = await browser.newContext()
   const ctxB = await browser.newContext()
-  const consoleA = new ConsoleLedger('tai', [...FIRST_LOGIN_404, ...recognizedSet404(1)])
-  const consoleB = new ConsoleLedger('ugo', [...FIRST_LOGIN_404, ...recognizedSet404(1), LATE_JOINER_404])
+  const consoleA = new ConsoleLedger('tina', [...FIRST_LOGIN_404, ...recognizedSet404(1)])
+  const consoleB = new ConsoleLedger('vera', [...FIRST_LOGIN_404, ...recognizedSet404(1), LATE_JOINER_404])
   const runs: SidecarRun[] = []
   const v1 = `Build verde ${suffix}`
   const v2 = `Deploy em produção ${suffix}`
@@ -86,14 +86,14 @@ test('agent pinned panel: write, replace, re-edit on entry, clear — the sideca
     consoleA.watch(pageA, 'A')
     consoleB.watch(pageB, 'B')
 
-    await test.step('0a. the pair enters; tai creates a private channel (ugo not in it yet)', async () => {
-      await signIn(pageB, UGO)
-      await signIn(pageA, TAI)
+    await test.step('0a. the pair enters; tina creates a private channel (vera not in it yet)', async () => {
+      await signIn(pageB, VERA)
+      await signIn(pageA, TINA)
       await createChannel(pageA, { name: CHANNEL, kind: 'private' })
     })
 
     let run!: SidecarRun
-    await test.step('0b. tai creates the agent; the command shown starts the sidecar', async () => {
+    await test.step('0b. tina creates the agent; the command shown starts the sidecar', async () => {
       // Slice 1c: "Pessoas" lives in the Admin, opened from "Sua conta".
       await openAdmin(pageA)
       await pageA.getByRole('button', { name: AGENTS.add }).click()
@@ -110,7 +110,7 @@ test('agent pinned panel: write, replace, re-edit on entry, clear — the sideca
     })
 
     let conv = ''
-    await test.step('0c. tai adds the agent through the UI; it enters', async () => {
+    await test.step('0c. tina adds the agent through the UI; it enters', async () => {
       await expect(async () => {
         if ((await pageA.getByRole('dialog').count()) > 0) await pageA.keyboard.press('Escape')
         await expect(pageA.getByRole('dialog')).toHaveCount(0, { timeout: 1_000 })
@@ -136,11 +136,11 @@ test('agent pinned panel: write, replace, re-edit on entry, clear — the sideca
     })
 
     const path = (): string => `/v1/conversations/${conv}/panel`
-    await test.step('1. the agent writes its panel; tai sees it open with the title, the body and "atualizado às"', async () => {
+    await test.step('1. the agent writes its panel; tina sees it open with the title, the body and "atualizado às"', async () => {
       const at = Date.now()
       expect(await accepted(run, 'PUT', path(), { text: v1, title: TITLE })).toEqual({ conversation: conv, pending: true })
       await expectOpenPanel(pageA, v1)
-      console.log(`[e2e] panel on tai ${Date.now() - at} ms after the PUT`)
+      console.log(`[e2e] panel on tina ${Date.now() - at} ms after the PUT`)
     })
 
     await test.step('2. a second PUT swaps the content, with no new row on the timeline', async () => {
@@ -149,20 +149,20 @@ test('agent pinned panel: write, replace, re-edit on entry, clear — the sideca
       await accepted(run, 'PUT', path(), { text: v2, title: TITLE })
       await expectOpenPanel(pageA, v2)
       await expect(panel(pageA).getByText(v1)).toHaveCount(0)
-      console.log(`[e2e] new content on tai ${Date.now() - at} ms after the PUT`)
+      console.log(`[e2e] new content on tina ${Date.now() - at} ms after the PUT`)
       await expect(messages(pageA).locator('article')).toHaveCount(rows)
       await expect.poll(async () => (await run.call('GET', path())).json.pending, { timeout: SEEN_MS }).toBe(false)
     })
 
-    await test.step('3. ugo is added after the writes and sees the panel (the re-edit on entry)', async () => {
+    await test.step('3. vera is added after the writes and sees the panel (the re-edit on entry)', async () => {
       await openManage(pageA, CHANNEL, 'private')
-      await addMember(pageA, 'ugo')
+      await addMember(pageA, 'vera')
       await pageA.getByRole('button', { name: MANAGE.close }).click()
       const at = Date.now()
       await expect(channelRow(pageB, CHANNEL)).toBeVisible({ timeout: SEEN_MS })
       await channelRow(pageB, CHANNEL).click()
       await expectOpenPanel(pageB, v2)
-      console.log(`[e2e] panel on ugo ${Date.now() - at} ms after the entry`)
+      console.log(`[e2e] panel on vera ${Date.now() - at} ms after the entry`)
       await expectNoProtocolLeak(pageA, pageB)
     })
 
