@@ -111,9 +111,11 @@ The documents themselves live in the private development repository.
 - ADR-115 — A tela de gestão do canal oferece o que o servidor aceita (Aceito)
 - ADR-116 — Conversa direta: marcador de nascimento `{ kind: 'direct' }` e leitura além do mapa (Aceito)
 - ADR-117 — Serviço de push próprio no compose: a regra do app chega ao servidor por uma marca na regra de push (Aceito)
-- ADR-118 — Serviço de organização: o serviço `org` recebe pessoas e agentes do escrow, que volta a ser só custódia, com as mesmas URLs atrás de `/escrow`; papel de admin e "sem acesso válido" numa leitura, promover e rebaixar com trava do último admin em processo; nome e logo com leitura pública (decorre do `PLANO-ADMIN.md` §0.8; revisa ADR-083/086/087/090/082/047; toca ADR-017/054/057/088/117) (Proposto)
+- ADR-118 — Serviço de organização: o serviço `org` recebe pessoas e agentes do escrow, que volta a ser só custódia, com as mesmas URLs atrás de `/escrow`; papel de admin e "sem acesso válido" numa leitura, promover e rebaixar com trava do último admin em processo; nome e logo com leitura pública (decorre do `PLANO-ADMIN.md` §0.8; revisa ADR-083/086/087/090/082/047; toca ADR-017/054/057/088/117) (Aceito)
 - ADR-120 — Agentes na administração: membro cria os próprios agentes por política, admin transfere e remove com destino, órfão detectável, saídas com motivo em segundo plano pelo próprio agente, operador tira o agente de qualquer conversa (decorre do `PLANO-ADMIN.md` §0.9 e §0.10; revisa ADR-086/090; cumpre ADR-090 dec. 8; toca ADR-118) (Aceito)
 - ADR-121 — Cartão de aprovação com quem pode responder: o cartão declara a lista de pessoas (decorre da issue pública `tayethq/tayet#6`; altera ADR-091 dec. 3 e ADR-104 dec. 5 para o cartão com lista) (Aceito)
+- ADR-126 — Grupos de menção: um state da organização em #all, escrito pelo org e lido só do system (decorre do `PLANO-LOTE-BASICO.md` §1; forks do owner de 08/Dez/2026) (Aceito)
+- ADR-127 — Grupos de menção no conteúdo: a marca do grupo e o nó de menção no rich (decorre do F11, GM4, GM5 e DC4 a DC6 do `PLANO-LOTE-BASICO.md` §1 e dos forks CM1 a CM18 do owner de 08/Dez/2026; relaciona ADR-126, ADR-093, ADR-012, ADR-037 e ADR-117 dec. 3 e dec. 10) (Aceito)
 
 ## Plans
 
@@ -156,4 +158,4 @@ The documents themselves live in the private development repository.
 
 ---
 
-105 architecture decision records, 36 plans, tree 4bc3d06539ce79171223b73cb8ef511a20bf94b6.
+107 architecture decision records, 36 plans, tree 37d4d18e6aef286970b828c998123ece05bdd9cb.

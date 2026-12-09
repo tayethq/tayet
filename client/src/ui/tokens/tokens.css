@@ -152,3 +152,56 @@
   --color-scrim: rgba(9, 14, 13, 0.55); /** Backdrop de dialog/modal — autorado, sem rampa. Preto quente que AFUNDA o chão petróleo; NÃO derivar de --color-text (clarearia no dark). Consumidor: dialogs de gestão (ADR-029). */
   --shadow-overlay: 0 6px 20px rgba(0, 0, 0, 0.34); /** Apoio à elevação-por-luz (surface-raised mais clara + border faz o trabalho principal). */
 }
+
+[data-theme="light"] {
+  --color-bg: #EEEBE3; /** Chão da janela. */
+  --color-surface: #F8F6F0; /** Superfície padrão (painéis, linhas). */
+  --color-surface-raised: #FCFBF8; /** Superfície elevada — clareia, sem sombra (elevação contida). */
+  --color-border: #D2CCBE; /** Separação padrão. */
+  --color-border-strong: #B0A998; /** Separação enfática / inputs. */
+  --color-text: #221F18; /** Texto primário. */
+  --color-muted: #6B6456; /** Secundário; reusado por 'enviando' e 'presence-away'. */
+  --color-accent: #3B4A82; /** Acento semântico (não-lido/menção/selecionado/ação). */
+  --color-accent-pressed: #2D3960; /** Estado pressionado da ação. */
+  --color-accent-wash: #EDEFF8; /** Fundo lavado do acento (linha selecionada, bg de badge). */
+  --color-accent-fg: #EDEFF8; /** texto/ícone sobre preenchimento de acento */
+  --color-highlight-wash: #DCE0F2; /** Realce de "está aqui" — linha-alvo de um salto da busca e o termo em <mark> (workspace.md §6.1). Mesma rampa do acento, um degrau acima do wash: difere de "selecionado" em intensidade, não em matiz. */
+  --color-danger: #9C4A3A; /** Funcional (falhou) — autorado, sem rampa. Calmo, sem alarme. */
+  --color-danger-wash: #F3E3DF; /** Fundo lavado de falha — autorado. */
+  --color-warning: #765A1C; /** Atenção (não é falha) — autorado, sem rampa (organization-admin.md §5 item 1). Primeiro uso: a marca "Sem acesso válido" de Pessoas da Admin. */
+  --color-warning-wash: #F5EEDC; /** Fundo lavado de atenção — autorado. */
+  --color-presence-online: #4D7B5A; /** Presença online (sálvia) — autorado, não é acento. */
+  --color-agent-mark: #3E7CB1; /** Indicador de agente (azul exclusivo) — ≠ acento, ≠ presença. */
+  --color-agent-areia-bg: #F2EFE7;
+  --color-agent-areia-border: #D2CCBE;
+  --color-agent-areia-fg: #5F584C;
+  --color-agent-petroleo-bg: #E9EEEB;
+  --color-agent-petroleo-border: #B0BEB8;
+  --color-agent-petroleo-fg: #35463F;
+  --color-agent-turquesa-bg: #E2EEEC;
+  --color-agent-turquesa-border: #AECFC9;
+  --color-agent-turquesa-fg: #2C5C56;
+  --color-agent-salvia-bg: #ECEFE2;
+  --color-agent-salvia-border: #C7CFB0;
+  --color-agent-salvia-fg: #4F5A2E;
+  --color-agent-ocre-bg: #F5EEDC;
+  --color-agent-ocre-border: #DCC9A0;
+  --color-agent-ocre-fg: #765A1C;
+  --color-agent-argila-bg: #F5E9E2;
+  --color-agent-argila-border: #E0C3B2;
+  --color-agent-argila-fg: #8A4B2F;
+  --color-agent-barro-bg: #F3E7E5;
+  --color-agent-barro-border: #D9BFBB;
+  --color-agent-barro-fg: #7E4A4E;
+  --color-agent-malva-bg: #F0E7EE;
+  --color-agent-malva-border: #D3BFCF;
+  --color-agent-malva-fg: #6B4262;
+  --color-agent-ardosia-bg: #E6EDF2;
+  --color-agent-ardosia-border: #B9CAD6;
+  --color-agent-ardosia-fg: #3A5568;
+  --color-agent-grafite-bg: #E9E8E5;
+  --color-agent-grafite-border: #C4C1BA;
+  --color-agent-grafite-fg: #3F3D38;
+  --color-scrim: rgba(34, 31, 24, 0.24); /** Backdrop de dialog/modal — autorado por tema, sem rampa (escurece em ambos os modos). Idêntico ao scrim atual do light (greige.900 @24%), então o light NÃO regride. Consumidor: dialogs de gestão (ADR-029). */
+  --shadow-overlay: 0 4px 16px rgba(20, 16, 12, 0.10); /** Única sombra — só flutuantes (menu/modal/popover). Quente, não preta. Superfícies padrão NÃO têm sombra. */
+}

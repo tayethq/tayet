@@ -10,8 +10,7 @@ import { isSafeHref } from './safe-href'
 // run (and every href) is HTML-escaped before concatenation, and an unknown node cannot exist in the
 // union. A link survives as a live <a> only for a safe scheme (isSafeHref — barrier 1, mirroring the
 // RichText renderer and the compose dialog); a dangerous scheme degrades to its plain inner text, so a
-// forbidden href can never re-enter the editor. The rich never carries a mention node (the compose
-// path already flattened a chip to plain "@label" text), so there is no mention case here.
+// forbidden href can never re-enter the editor. Group mentions load into the editor as escaped text.
 
 function escapeText(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
@@ -29,6 +28,8 @@ function inlineToHTML(node: RichInline): string {
       return `<s>${node.children.map(inlineToHTML).join('')}</s>`
     case 'code':
       return `<code>${escapeText(node.text)}</code>`
+    case 'mention':
+      return escapeText('@' + node.handle)
     case 'link': {
       const inner = node.children.map(inlineToHTML).join('')
       if (!isSafeHref(node.href)) return inner

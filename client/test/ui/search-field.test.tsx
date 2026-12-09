@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, afterEach, vi } from 'vitest'
-import { render, cleanup, screen, fireEvent } from '@testing-library/react'
+import { render, cleanup, screen, fireEvent, act } from '@testing-library/react'
 import type { Acl, ChannelId } from '@tayet/client'
 import { SearchField } from '../../src/ui/components/SearchField'
 import { useSearch } from '../../src/ui/useSearch'
@@ -26,7 +26,11 @@ function Harness({ current, onSubmit }: { current?: ChannelId; onSubmit?: () => 
 
 const field = () => screen.getByRole('textbox', { name: 'Buscar mensagens' }) as HTMLInputElement
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+})
 
 describe('search field (workspace.md §8 items 1–3)', () => {
   it('at rest: placeholder and the shortcut hint, no chip, no clear', () => {
@@ -102,5 +106,137 @@ describe('search field (workspace.md §8 items 1–3)', () => {
     fireEvent.change(field(), { target: { value: 'protótipo' } })
     fireEvent.keyDown(field(), { key: 'Enter' })
     expect(onSubmit).toHaveBeenCalledTimes(1)
+  })
+})
+
+// The hint sits above the list: its exit must not move the list under a press that blurred the field, or
+// the release lands elsewhere and the row's click is lost (fix/search-hint-click, SH1).
+describe('search hint exit around a press', () => {
+  const HINT = 'Busque em todas as suas conversas'
+  const hint = () => screen.queryByText(HINT)
+  const tick = () => act(() => vi.advanceTimersByTime(0))
+
+  function setup() {
+    vi.useFakeTimers()
+    render(
+      <>
+        <button type="button">row</button>
+        <Harness />
+      </>,
+    )
+    act(() => field().focus())
+    expect(hint()).toBeTruthy()
+    return screen.getByRole('button', { name: 'row' })
+  }
+
+  // A press on the row while the field is focused, then the blur its default action causes.
+  function pressAndBlur(target: HTMLElement, pointerId = 1) {
+    fireEvent.pointerDown(target, { pointerId })
+    act(() => field().blur())
+  }
+
+  it('a blur by keyboard hides the hint at once', () => {
+    setup()
+    act(() => field().blur())
+    expect(hint()).toBeNull()
+  })
+
+  it('a blur during a press keeps the hint until the release, and it goes one macrotask later', () => {
+    const row = setup()
+    pressAndBlur(row)
+    tick()
+    expect(hint()).toBeTruthy()
+    // Another pointer's release does not end this press.
+    fireEvent.pointerUp(row, { pointerId: 2 })
+    tick()
+    expect(hint()).toBeTruthy()
+    fireEvent.pointerUp(row, { pointerId: 1 })
+    expect(hint()).toBeTruthy()
+    tick()
+    expect(hint()).toBeNull()
+  })
+
+  it('a cancelled press ends the wait the same way', () => {
+    const row = setup()
+    pressAndBlur(row)
+    fireEvent.pointerCancel(row, { pointerId: 1 })
+    expect(hint()).toBeTruthy()
+    tick()
+    expect(hint()).toBeNull()
+  })
+
+  it('a press released while the field keeps the focus does not delay a later blur', () => {
+    const row = setup()
+    fireEvent.pointerDown(row, { pointerId: 1 })
+    fireEvent.pointerUp(row, { pointerId: 1 })
+    act(() => field().blur())
+    expect(hint()).toBeNull()
+  })
+
+  it('the focus back on the field before the end cancels the exit', () => {
+    const row = setup()
+    pressAndBlur(row)
+    act(() => field().focus())
+    fireEvent.pointerUp(row, { pointerId: 1 })
+    tick()
+    expect(hint()).toBeTruthy()
+    // Also between the release and the macrotask.
+    pressAndBlur(row)
+    fireEvent.pointerUp(row, { pointerId: 1 })
+    act(() => field().focus())
+    tick()
+    expect(hint()).toBeTruthy()
+    // And the field still leaves normally afterwards.
+    act(() => field().blur())
+    expect(hint()).toBeNull()
+  })
+
+  it("the window's blur ends the wait (the release may never come)", () => {
+    const row = setup()
+    pressAndBlur(row)
+    expect(hint()).toBeTruthy()
+    act(() => {
+      window.dispatchEvent(new FocusEvent('blur'))
+    })
+    expect(hint()).toBeNull()
+  })
+
+  it('unmounting in the middle leaves no listener and no timer', () => {
+    const docAdd = vi.spyOn(document, 'addEventListener')
+    const docRemove = vi.spyOn(document, 'removeEventListener')
+    const winAdd = vi.spyOn(window, 'addEventListener')
+    const winRemove = vi.spyOn(window, 'removeEventListener')
+    const row = setup()
+    pressAndBlur(row)
+    cleanup()
+    // A release after the unmount schedules nothing.
+    const schedule = vi.spyOn(globalThis, 'setTimeout')
+    fireEvent.pointerUp(document.body, { pointerId: 1 })
+    expect(schedule).not.toHaveBeenCalled()
+    // Every listener this component added is removed (the same function, the same phase).
+    const balanced = (add: typeof docAdd, remove: typeof docRemove, type: string) => {
+      const added = add.mock.calls.filter((c) => c[0] === type)
+      const removed = remove.mock.calls.filter((c) => c[0] === type)
+      for (const a of added) expect(removed.some((r) => r[1] === a[1] && Boolean(r[2]) === Boolean(a[2]))).toBe(true)
+      return added.length
+    }
+    expect(balanced(docAdd, docRemove, 'pointerup')).toBeGreaterThan(0)
+    expect(balanced(docAdd, docRemove, 'pointercancel')).toBeGreaterThan(0)
+    expect(balanced(docAdd, docRemove, 'pointerdown')).toBeGreaterThan(0)
+    expect(balanced(winAdd, winRemove, 'blur')).toBeGreaterThan(0)
+    balanced(docAdd, docRemove, 'keydown')
+  })
+
+  it('unmounting between the release and the macrotask clears the timer', () => {
+    const row = setup()
+    pressAndBlur(row)
+    const schedule = vi.spyOn(globalThis, 'setTimeout')
+    const clear = vi.spyOn(globalThis, 'clearTimeout')
+    fireEvent.pointerUp(row, { pointerId: 1 })
+    // The release schedules the exit, and only it.
+    expect(schedule).toHaveBeenCalledTimes(1)
+    const id = schedule.mock.results[0]?.value as unknown
+    cleanup()
+    expect(clear).toHaveBeenCalledWith(id)
   })
 })

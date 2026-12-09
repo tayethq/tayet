@@ -5,13 +5,14 @@ import { join } from 'node:path'
 import type { AddressInfo } from 'node:net'
 import type { Server } from 'node:http'
 import { createOrgServer } from '../../src/server.ts'
+import { createGroups } from '../../src/groups.ts'
 import { createProfile } from '../../src/profile.ts'
 import { errorReason, jsonlAudit } from '../../src/audit.ts'
 import { masAdmin } from '../../src/mas-admin.ts'
 import { createAdmins } from '../../src/admins.ts'
 import { createAgents } from '../../src/agents.ts'
 import { exitWorker } from '../../src/exits.ts'
-import { createPeople, randomLocalpart } from '../../src/people.ts'
+import { createPeople, randomLocalpart, systemWriter } from '../../src/people.ts'
 import { homeserver } from '../../src/synapse.ts'
 import { fakeFetch, fakeIntrospector, ME, PROVIDER, ROOM, SERVER, seed, type Fake } from '../support/fake-org.ts'
 
@@ -36,6 +37,7 @@ async function start(): Promise<void> {
   const exits = exitWorker({ dir: join(dir, 'exits'), masAdmin: admin, synapse, sleep: () => new Promise((r) => setImmediate(r)) })
   const agents = createAgents({ masAdmin: admin, synapse, audit, exits, randomId: randomLocalpart, serverName: SERVER })
   server = createOrgServer({
+    groups: createGroups({ masAdmin: admin, synapse, audit, serverName: SERVER, asSystem: systemWriter({ masAdmin: admin, synapse, serverName: SERVER }) }),
     profile: createProfile({ masAdmin: admin, synapse, audit, serverName: SERVER, storeDir: dir }),
     introspector: fakeIntrospector(),
     audit,

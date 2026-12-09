@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { createAcl } from '../../src/acl'
 import type { Acl, AclTelemetry, ChannelId, DomainEvent, Message, MessageId } from '../../src/acl'
 import { createRoom, getEvent, getRelations, HOMESERVER, invite, join, mintToken, sendText, synapseReachable, whoami } from '../support/synapse'
-import { registerUser } from '../support/escrow-harness'
+import { registerFresh } from '../support/provisioning-sync'
 import { freshUsers, type FreshUser } from '../support/fresh-users'
 import {
   APPROVAL_BLOCK,
@@ -120,7 +120,7 @@ describe.skipIf(!SYNAPSE)('approval card — read side (ADR-091, A3-1)', () => {
   beforeAll(async () => {
     ;[viewer, person] = await freshUsers(['aprv', 'aprp'])
     const localpart = agentLocalpart()
-    registerUser(localpart)
+    await registerFresh(localpart)
     agentToken = await mintToken(localpart)
     acl = createAcl({ mode: 'strict', telemetry: noopTelemetry, serverUrl: HOMESERVER })
     acl.subscribe((e) => events.push(e))
@@ -274,7 +274,7 @@ describe.skipIf(!SYNAPSE)('approval card — answering from the client (ADR-091 
   beforeAll(async () => {
     ;[alice, bob] = await freshUsers(['apra', 'aprb'])
     const localpart = agentLocalpart()
-    registerUser(localpart)
+    await registerFresh(localpart)
     agentToken = await mintToken(localpart)
     aliceAcl = createAcl({ mode: 'strict', telemetry: noopTelemetry, serverUrl: HOMESERVER })
     bobAcl = createAcl({ mode: 'strict', telemetry: noopTelemetry, serverUrl: HOMESERVER })

@@ -40,6 +40,7 @@ function harness() {
     getLiveTimeline: () => ({ getEvents: () => [] }),
     currentState: {
       roomId: ORG,
+      maySendEvent: () => true,
       getStateEvents: (type: string, key?: string) => {
         if (type !== ORG_MEMBER) return key === undefined ? [] : null
         return key === undefined ? stateEvents : (stateEvents.find((e) => e.getStateKey() === key) ?? null)

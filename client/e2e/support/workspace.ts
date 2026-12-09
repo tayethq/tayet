@@ -1,10 +1,27 @@
 import { expect, type Locator, type Page } from '@playwright/test'
 import { escapeRegExp } from '../../test/support/stack-env'
-import { APP, COMPOSER, GROUP, LIST, NEW_CONVERSATION, SEARCH, THREAD, TIMELINE } from './labels'
+import { COMPOSER, GROUP, LIST, NEW_CONVERSATION, SEARCH, THREAD, TIMELINE } from './labels'
 
 // Locators and actions on the Workspace, by role and text as the user sees them (ADR-060 D3).
 
-export const title = (page: Page) => page.getByRole('heading', { name: APP.title, level: 1 })
+// The h1 on top of the sidebar: the organization's name once a profile is saved, "Tayet" without one (ADR-118
+// Proposto dec. 7; K2). The stack is shared and a saved profile cannot be taken back (the `org` gate and
+// org-brand.spec.ts save one), so the app-ready heading is matched by place, not by name.
+export const title = (page: Page) => page.locator('.sidebar__brand').getByRole('heading', { level: 1 })
+
+// The tab title (ADR-073 dec. 7, N1): the count of what notifies, then the name the sidebar shows on the same
+// page. `count` 0 is the bare name; 'some' is any count.
+export async function expectTabTitle(page: Page, count: number | 'some'): Promise<void> {
+  await expect
+    .poll(async () => {
+      // Read even while the list is hidden (the narrow stack on a conversation): the h1 is still the page's name.
+      const name = ((await page.locator('.sidebar__brand h1').textContent()) ?? '').trim()
+      const tab = await page.title()
+      const ok = count === 'some' ? new RegExp(`^\\(\\d+\\) ${escapeRegExp(name)}$`).test(tab) : tab === (count === 0 ? name : `(${count}) ${name}`)
+      return ok ? 'ok' : `tab "${tab}", name "${name}", count ${count}`
+    })
+    .toBe('ok')
+}
 export const messages = (page: Page) => page.getByRole('log', { name: TIMELINE.log })
 export const conversations = (page: Page) => page.getByRole('navigation', { name: LIST.nav })
 // The unread badge joins the accessible name, so the name is anchored at the start (as in channelRow).
@@ -84,7 +101,9 @@ export async function search(page: Page, term: string): Promise<void> {
 // (ChannelList.tsx): the dot's label says the unread count, the pill's the mentions (§13 item 5).
 export async function unreadOf(row: Locator): Promise<number> {
   const snapshot = await row.ariaSnapshot()
-  const name = /^- button "(.*)"/m.exec(snapshot)?.[1] ?? ''
+  // Up to the name's closing quote: a row whose content is bare text adds it after the name (`- button "#x 1 não
+  // lida": "#x"`), and a greedy match would swallow it.
+  const name = /^- button "(.*?)"(?::|$)/m.exec(snapshot)?.[1] ?? ''
   const m = LIST.unreadSuffix.exec(name) ?? LIST.mentionsSuffix.exec(name)
   return m ? Number(m[1]) : 0
 }

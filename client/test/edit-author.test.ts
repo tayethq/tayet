@@ -296,3 +296,34 @@ describe('pages — an edit applied by the SDK or the server bundle is checked t
     expect([text(m), m?.editedAt]).toEqual(['original', undefined])
   })
 })
+
+describe('cold group mention edits', () => {
+  const group = '01234567-abcd-4321-8abc-000000000001'
+  const mark = { 'io.tayet.mention_groups': [{ id: group, handle: 'backend' }] }
+  it.each(['m.room.message', 'm.room.encrypted'])('reads group marks only from clear targets (%s)', async (type) => {
+    const { events, timeline } = harness({
+      roomHoldsTarget: false,
+      fetchTarget: async () => raw({ msgtype: 'm.text', body: '@backend', ...mark }, { type, event_id: TARGET_ID }),
+    })
+    timeline(new MatrixEvent(editRaw(ALICE, '@backend')))
+    await flush()
+    expect(edited(events).map((m) => m.body)).toEqual([{
+      kind: 'text', text: '@backend', ...(type === 'm.room.message' && {
+        rich: [{ t: 'p', children: [{ t: 'mention', group, handle: 'backend' }] }],
+      }),
+    }])
+  })
+
+  it('strips the target reply fallback before looking for the edited handle', async () => {
+    const { events, timeline } = harness({
+      roomHoldsTarget: false,
+      fetchTarget: async () => raw({
+        msgtype: 'm.text', body: '@backend', ...mark,
+        'm.relates_to': { 'm.in_reply_to': { event_id: '$quoted' } },
+      }, { event_id: TARGET_ID }),
+    })
+    timeline(new MatrixEvent(editRaw(ALICE, '> <@alice:tayet.local> @backend\n\nremoved')))
+    await flush()
+    expect(edited(events).map((m) => m.body)).toEqual([{ kind: 'text', text: 'removed' }])
+  })
+})

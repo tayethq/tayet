@@ -289,10 +289,11 @@ function mapInline(nodes: DomNode[], depth: number): RichInline[] {
   return out
 }
 
-function isInlineEmpty(inline: RichInline[]): boolean {
+export function isInlineEmpty(inline: RichInline[]): boolean {
   return inline.every((n) => {
     if (n.t === 'text') return n.text.trim() === ''
     if (n.t === 'code') return n.text === ''
+    if (n.t === 'mention') return false
     if (n.t === 'link') return isInlineEmpty(n.children)
     return isInlineEmpty(n.children)
   })
@@ -405,6 +406,9 @@ function inlineToHtml(nodes: RichInline[]): string {
       case 'code':
         out += `<code>${escapeHtml(n.text)}</code>`
         break
+      case 'mention':
+        out += escapeHtml('@' + n.handle)
+        break
       case 'link': {
         // Re-sanitize on the way out too: a RichDoc built in the UI is not trusted more than one
         // parsed inbound. An unsafe href drops the anchor, keeping the visible text.
@@ -449,6 +453,7 @@ function inlineToPlain(nodes: RichInline[]): string {
   for (const n of nodes) {
     if (n.t === 'text') out += n.text
     else if (n.t === 'code') out += n.text
+    else if (n.t === 'mention') out += '@' + n.handle
     else out += inlineToPlain(n.children)
   }
   return out

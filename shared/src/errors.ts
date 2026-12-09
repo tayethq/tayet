@@ -147,3 +147,43 @@ export class AgentBusyError extends Error {
     this.name = 'AgentBusyError'
   }
 }
+
+// ADR-118 (Proposto) dec. 7 (I3; PLANO-ADMIN §8.27 F2): the organization's name was refused (empty after trimming, or
+// past 40 code points). Carries no value.
+export class OrgNameError extends Error {
+  constructor() {
+    super('Organization name refused')
+    this.name = 'OrgNameError'
+  }
+}
+
+export class MentionGroupHandleTakenError extends Error {
+  constructor() {
+    super('Mention group handle already in use')
+    this.name = 'MentionGroupHandleTakenError'
+  }
+}
+
+export class MentionGroupDraftError extends Error {
+  constructor(readonly field: 'name' | 'handle' | 'description' | 'members') {
+    super('Mention group draft refused')
+    this.name = 'MentionGroupDraftError'
+  }
+}
+
+// ADR-118 (Proposto) dec. 7 (I1, I2; PLANO-ADMIN §8.27 F2): the logo is not PNG, JPEG or WebP (decided locally by the
+// file's type; the service checks the bytes). Carries no value.
+export class LogoFormatError extends Error {
+  constructor() {
+    super('Logo format refused')
+    this.name = 'LogoFormatError'
+  }
+}
+
+// ADR-118 (Proposto) dec. 7 (I1; PLANO-ADMIN §8.27 F2): the logo is past 1 MB. Carries no value.
+export class LogoTooLargeError extends Error {
+  constructor() {
+    super('Logo too large')
+    this.name = 'LogoTooLargeError'
+  }
+}

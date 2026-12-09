@@ -10,7 +10,9 @@ import type { RichDoc, RichBlock, RichInline } from '@tayet/client'
 // and outbound hrefs, but the renderer is the last line — a link node from any source is re-checked.
 const SAFE_HREF = /^(https?:|mailto:)/i
 
-function renderInline(nodes: RichInline[]): ReactNode {
+type MentionRenderer = (node: Extract<RichInline, { t: 'mention' }>, key: number) => ReactNode
+
+function renderInline(nodes: RichInline[], mention?: MentionRenderer): ReactNode {
   return nodes.map((n, i) => {
     switch (n.t) {
       case 'text':
@@ -26,19 +28,21 @@ function renderInline(nodes: RichInline[]): ReactNode {
           </Fragment>
         )
       case 'strong':
-        return <strong key={i}>{renderInline(n.children)}</strong>
+        return <strong key={i}>{renderInline(n.children, mention)}</strong>
       case 'em':
-        return <em key={i}>{renderInline(n.children)}</em>
+        return <em key={i}>{renderInline(n.children, mention)}</em>
       case 'strike':
-        return <del key={i}>{renderInline(n.children)}</del>
+        return <del key={i}>{renderInline(n.children, mention)}</del>
       case 'code':
         return (
           <code key={i} className="rich__code">
             {n.text}
           </code>
         )
+      case 'mention':
+        return mention ? mention(n, i) : <Fragment key={i}>@{n.handle}</Fragment>
       case 'link': {
-        const inner = renderInline(n.children)
+        const inner = renderInline(n.children, mention)
         if (!SAFE_HREF.test(n.href.trim())) return <Fragment key={i}>{inner}</Fragment>
         return (
           <a key={i} href={n.href} target="_blank" rel="noopener noreferrer nofollow">
@@ -50,19 +54,19 @@ function renderInline(nodes: RichInline[]): ReactNode {
   })
 }
 
-function renderBlock(block: RichBlock, key: number): ReactNode {
+function renderBlock(block: RichBlock, key: number, mention?: MentionRenderer): ReactNode {
   switch (block.t) {
     case 'p':
       return (
         <p key={key} className="rich__p">
-          {renderInline(block.children)}
+          {renderInline(block.children, mention)}
         </p>
       )
     case 'ul':
       return (
         <ul key={key} className="rich__ul">
           {block.items.map((item, i) => (
-            <li key={i}>{item.map((b, j) => renderBlock(b, j))}</li>
+            <li key={i}>{item.map((b, j) => renderBlock(b, j, mention))}</li>
           ))}
         </ul>
       )
@@ -70,14 +74,14 @@ function renderBlock(block: RichBlock, key: number): ReactNode {
       return (
         <ol key={key} className="rich__ol">
           {block.items.map((item, i) => (
-            <li key={i}>{item.map((b, j) => renderBlock(b, j))}</li>
+            <li key={i}>{item.map((b, j) => renderBlock(b, j, mention))}</li>
           ))}
         </ol>
       )
     case 'quote':
       return (
         <blockquote key={key} className="rich__quote">
-          {block.children.map((b, i) => renderBlock(b, i))}
+          {block.children.map((b, i) => renderBlock(b, i, mention))}
         </blockquote>
       )
     case 'codeblock':
@@ -93,18 +97,18 @@ function renderBlock(block: RichBlock, key: number): ReactNode {
 // `lead` (ADR-093, Proposto): an element drawn at the start of the first paragraph — a command message's
 // chip, whose "/nome" the caller already took out of the doc. Ignored when the doc does not open with a
 // paragraph.
-export function RichText({ doc, lead }: { doc: RichDoc; lead?: ReactNode }) {
+export function RichText({ doc, lead, mention }: { doc: RichDoc; lead?: ReactNode; mention?: MentionRenderer }) {
   const [first] = doc
   if (lead && first?.t === 'p') {
     return (
       <div className="rich">
         <p className="rich__p">
           {lead}
-          {renderInline(first.children)}
+          {renderInline(first.children, mention)}
         </p>
-        {doc.slice(1).map((b, i) => renderBlock(b, i + 1))}
+        {doc.slice(1).map((b, i) => renderBlock(b, i + 1, mention))}
       </div>
     )
   }
-  return <div className="rich">{doc.map((b, i) => renderBlock(b, i))}</div>
+  return <div className="rich">{doc.map((b, i) => renderBlock(b, i, mention))}</div>
 }

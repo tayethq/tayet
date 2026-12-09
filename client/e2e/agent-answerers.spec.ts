@@ -181,7 +181,7 @@ test('a card that names who may answer it: the options of who is outside disable
       await expect(optionButtons(c)).toHaveText(['Aprovar', 'Recusar'])
       await expect(who(c)).toHaveText(APPROVAL.whoOne('dina'))
       await expect(footer(c)).toHaveCount(0)
-      expect(await agent.answers(roomId, card1)).toEqual([])
+      expect((await agent.answers(roomId, card1)).length, 'answers on the card').toBe(0)
       // The keyboard path: with the focus on the option, Enter and then Space answer nothing either.
       for (const key of ['Enter', 'Space']) {
         await caue.keyboard.press(key)
@@ -189,7 +189,7 @@ test('a card that names who may answer it: the options of who is outside disable
         await expect(optionButtons(c)).toHaveText(['Aprovar', 'Recusar'])
         await expect(who(c)).toHaveText(APPROVAL.whoOne('dina'))
         await expect(footer(c)).toHaveCount(0)
-        expect(await agent.answers(roomId, card1)).toEqual([])
+        expect((await agent.answers(roomId, card1)).length, 'answers on the card').toBe(0)
       }
       const d = card(dina, ask1)
       await expect(optionButtons(d)).toHaveText(['Aprovar', 'Recusar'], { timeout: SEEN_MS })
@@ -218,7 +218,7 @@ test('a card that names who may answer it: the options of who is outside disable
         await expect(who(c)).toHaveCount(0)
       }
       // caue's click of step 2 sent nothing: the one answer on the server is dina's.
-      expect(await agent.answers(roomId, card1)).toHaveLength(1)
+      expect((await agent.answers(roomId, card1)).length, 'answers on the card').toBe(1)
     })
 
     // Case 5 ("Aguardando você") is agent-answerers.narrow.spec.ts's: the wide window has no such surface.

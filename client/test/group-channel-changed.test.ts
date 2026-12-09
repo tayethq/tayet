@@ -58,7 +58,7 @@ function harness(opts: { marker?: Record<string, unknown>; authored?: string }) 
     getMember: (id: string) => members.find((m) => m.userId === id) ?? null,
     getJoinedMemberCount: () => members.filter((m) => m.membership === 'join').length,
     hasEncryptionStateEvent: () => false,
-    currentState: { roomId: ROOM, getStateEvents: (type: string, key: string) => (key === '' ? (state[type] ?? null) : null) },
+    currentState: { maySendEvent: () => true, roomId: ROOM, getStateEvents: (type: string, key: string) => (key === '' ? (state[type] ?? null) : null) },
   }
   const handlers = new Map<string, (...args: unknown[]) => void>()
   const fakeClient = {

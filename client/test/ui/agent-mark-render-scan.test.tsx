@@ -13,7 +13,7 @@ import { ChannelManagementPanel } from '../../src/ui/components/ChannelManagemen
 import { UserProfileDialog } from '../../src/ui/components/UserProfileDialog'
 import { RichComposer } from '../../src/ui/composer/RichComposer'
 import { createNotifier, type NotifierEnv } from '../../src/ui/notifier'
-import type { Acl, Channel, ChannelId, Message, MessageId, Person, SearchHit, User, UserId, UserProfile } from '../../src/acl'
+import type { Acl, Channel, ChannelId, MentionGroup, MentionGroupId, Message, MessageId, Person, SearchHit, User, UserId, UserProfile } from '../../src/acl'
 import { findProtocolLeaksInText } from '@tayet/shared/leak-scan'
 import { copy, fill } from '../support/copy'
 
@@ -490,7 +490,7 @@ describe('gate "agente sem marca" — channel members', () => {
   const mount = (who: User) =>
     render(
       <ChannelManagementPanel
-        abilities={{ rename: true, editTopic: true, addPeople: true, removePeople: true, setRoles: true, archive: true }}
+        abilities={{ rename: true, editTopic: true, addPeople: true, removePeople: true, setRoles: true, setPosting: true, archive: true }}
         channel={CHANNEL}
         members={[
           { user: alice, role: 'admin', state: 'active', self: true },
@@ -596,4 +596,28 @@ describe('gate "agente sem marca" — OS notification (text)', () => {
     await flush()
     expect(shown).toEqual([NAME, fill(copy.notifications.titleIn, { author: NAME, channel: '#eng' })])
   })
+})
+
+it.each([false, true])('keeps the group id out of the pill, detail and composer DOM (narrow=%s)', (narrow) => {
+  const id = '01234567-abcd-4321-8abc-000000000001' as MentionGroupId
+  const group: MentionGroup = { id, name: 'Backend', handle: 'backend', active: true, description: null, members: [alice.id] }
+  const m = message('$mention', alice.id, {
+    body: { kind: 'text', text: '@backend', rich: [{ t: 'p', children: [{ t: 'mention', group: id, handle: 'backend' }] }] },
+  })
+  const view = render(<Workspace channels={[CHANNEL]} selectedChannelId={CHANNEL.id} messages={[m]}
+    usersById={{ [alice.id]: alice }} people={[{ user: alice, pending: false, self: false }]}
+    mentionGroups={[group]} connection="connected" onSelectChannel={() => {}} onSend={() => {}} narrow={narrow} />)
+  const check = () => {
+    expect(document.body.innerHTML).not.toContain(id)
+    expect(findProtocolLeaksInText(document.body.innerHTML)).toEqual([])
+  }
+  check()
+  fireEvent.click(view.getByRole('button', { name: '@backend' }))
+  expect(view.getByRole('dialog', { name: 'Grupo @backend' })).toBeTruthy()
+  check()
+  let editor: Editor | null = null
+  const composer = render(<RichComposer groups={[group]} onSend={() => {}} onEditor={(e) => { editor = e }} />)
+  act(() => { editor!.commands.insertContent({ type: 'mention', attrs: { group: id, label: 'backend' } }) })
+  expect(composer.container.querySelector('.mention')?.textContent).toBe('@backend')
+  check()
 })

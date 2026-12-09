@@ -3,7 +3,7 @@ import { LEV, MAE } from './fixtures/users'
 import { signIn } from './support/login'
 import { NotificationStub } from './support/notifications'
 import { VISIBILITY_SHIM } from './support/visibility'
-import { conversations, dmWith, messages, row, startDm, send, threadPanel, unreadOf } from './support/workspace'
+import { conversations, dmWith, expectTabTitle, messages, row, send, startDm, threadPanel, title, unreadOf } from './support/workspace'
 import { expectNoProtocolLeak } from './support/assertions'
 import { deleteSharedRooms } from './support/rooms'
 import { APP, COMPOSER, LANGUAGE, THREAD, TIMELINE } from './support/labels'
@@ -104,7 +104,7 @@ test.afterAll(async () => {
 
 test('1. boot: the list on screen, nothing in front; a conversation opens with its header; back returns the list; the URL never changes', async () => {
   await lev.goto(appUrl)
-  await expect(lev.getByRole('heading', { name: APP.title, level: 1 })).toBeVisible()
+  await expect(title(lev)).toBeVisible()
   await expect(conversations(lev)).toBeVisible()
   // The conversation screen is not on screen (covered: not painted, out of the accessibility tree).
   await expect(main(lev)).toHaveCount(0)
@@ -165,7 +165,7 @@ test('3. reload with the thread on screen: the list, depth zero', async () => {
   const docStarts = () => lev.evaluate(() => Number(sessionStorage.getItem('__e2e.docStarts')))
   const before = await docStarts()
   await lev.reload()
-  await expect(lev.getByRole('heading', { name: APP.title, level: 1 })).toBeVisible()
+  await expect(title(lev)).toBeVisible()
   await expect(conversations(lev)).toBeVisible()
   await expect(main(lev)).toHaveCount(0)
   await expect.poll(() => historyDepth(lev)).toBe(0)
@@ -182,25 +182,25 @@ test('4. list on screen, a direct message arrives: the row stays unread, the tit
   const text = `na lista ${ts}`
   await send(mae, text)
   await expect.poll(() => unreadOf(dmWith(lev, MAE_NAME))).toBeGreaterThan(0)
-  await expect(lev).toHaveTitle(/^\(\d+\) Tayet$/)
+  await expectTabTitle(lev, 'some')
   await expect.poll(() => stub.shown.slice(before).some((n) => n.body.includes(text))).toBe(true)
   await expectNoProtocolLeak(lev)
 })
 
 test('5. thread on screen, a message in the conversation notifies; back to the conversation reads it', async () => {
   await openDm(lev)
-  await expect(lev).toHaveTitle(APP.title)
+  await expectTabTitle(lev, 0)
   await row(lev, rootText).getByRole('button', { name: TIMELINE.replies(1) }).click()
   await expect(threadPanel(lev).getByRole('log', { name: THREAD.replies })).toContainText(replyText)
   const before = stub.shown.length
   const text = `com a thread ${ts}`
   await send(mae, text)
   await expect.poll(() => stub.shown.slice(before).some((n) => n.body.includes(text))).toBe(true)
-  await expect(lev).toHaveTitle(/^\(\d+\) Tayet$/)
+  await expectTabTitle(lev, 'some')
   await lev.goBack()
   await expect(dmHeading(lev)).toBeVisible()
   await expect(messages(lev)).toContainText(text)
-  await expect(lev).toHaveTitle(APP.title)
+  await expectTabTitle(lev, 0)
   await expectNoProtocolLeak(lev)
 })
 

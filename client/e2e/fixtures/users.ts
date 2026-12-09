@@ -27,7 +27,10 @@
 // channel-details.narrow.spec.ts; cris and duda only to connection.narrow.spec.ts; beto, ciro and enzo only to
 // channel-abilities.spec.ts; rafa and sofi only to service-worker.push.spec.ts; nina and omar only to
 // notifications-row.push.spec.ts; iara, davi and mila only to org-admin.spec.ts; dora and egon only to
-// own-agent-edit.narrow.spec.ts.
+// own-agent-edit.narrow.spec.ts; leo, lena and cora only to org-brand.spec.ts.
+// alba and nuno belong only to voice.narrow.spec.ts.
+// mara and joel only to announcement.narrow.spec.ts.
+// dalva, ester and fabio only to org-groups.spec.ts.
 export interface E2eUser {
   /** Login no form do Dex (password DB: o campo é o email). */
   email: string
@@ -213,3 +216,39 @@ export const SARA: E2eUser = { email: 'sara@tayet.local', password: 'sarapass123
 // agent-panel.spec.ts only: tina creates the agent, vera joins after its writes.
 export const TINA: E2eUser = { email: 'tina@tayet.local', password: 'tinapass123' }
 export const VERA: E2eUser = { email: 'vera@tayet.local', password: 'verapass123' }
+
+// Pair of org-brand.spec.ts only (PLANO-ADMIN 4a-2a): leo is a member who watches the organization's mark change live,
+// in both widths; lena is a guest (ORG_GUESTS) who reads it after a reload.
+export const LEO: E2eUser = { email: 'leo@tayet.local', password: 'leopass123' }
+export const LENA: E2eUser = { email: 'lena@tayet.local', password: 'lenapass123' }
+// The admin of org-brand.spec.ts's page tests only (PLANO-ADMIN 4a-2b, F3): saves Informações básicas through the UI
+// (pre-created by `up` for the flag, like lara).
+export const CORA: E2eUser = { email: 'cora@tayet.local', password: 'corapass123' }
+
+export const ALBA: E2eUser = { email: 'alba@tayet.local', password: 'albapass123' }
+export const NUNO: E2eUser = { email: 'nuno@tayet.local', password: 'nunopass123' }
+
+export const VITO: E2eUser = { email: 'vito@tayet.local', password: 'vitopass123' }
+export const ZARA: E2eUser = { email: 'zara@tayet.local', password: 'zarapass123' }
+
+// mute.narrow.spec.ts only: lino on the phone, rute on a wide window.
+export const LINO: E2eUser = { email: 'lino@tayet.local', password: 'linopass123' }
+export const RUTE: E2eUser = { email: 'rute@tayet.local', password: 'rutepass123' }
+
+// sections.narrow.spec.ts only: telma on both devices, edna as her peer.
+export const TELMA: E2eUser = { email: 'telma@tayet.local', password: 'telmapass123' }
+export const EDNA: E2eUser = { email: 'edna@tayet.local', password: 'ednapass123' }
+
+// announcement.narrow.spec.ts only: mara creates the channels, joel is a member.
+export const MARA: E2eUser = { email: 'mara@tayet.local', password: 'marapass123' }
+export const JOEL: E2eUser = { email: 'joel@tayet.local', password: 'joelpass123' }
+
+// org-groups.spec.ts only: dalva is the admin, ester and fabio are the members of the groups.
+export const DALVA: E2eUser = { email: 'dalva@tayet.local', password: 'dalvapass123' }
+export const ESTER: E2eUser = { email: 'ester@tayet.local', password: 'esterpass123' }
+export const FABIO: E2eUser = { email: 'fabio@tayet.local', password: 'fabiopass123' }
+
+// mention-groups.spec.ts only: gilda is minted and manages the group, helio and nilo use the browser.
+export const GILDA: E2eUser = { email: 'gilda@tayet.local', password: 'gildapass123' }
+export const HELIO: E2eUser = { email: 'helio@tayet.local', password: 'heliopass123' }
+export const NILO: E2eUser = { email: 'nilo@tayet.local', password: 'nilopass123' }

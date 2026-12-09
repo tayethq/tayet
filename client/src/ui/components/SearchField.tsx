@@ -13,6 +13,13 @@ import { t, GLYPH, KEY_HINT } from '../i18n'
 // `narrow`: the field of the full-screen search (workspace.md §23.5 item 3): no ⌘K hint, no chip and no
 // hint line (the screen shows it), the keyboard's search key, and with a coarse pointer Enter only lets the
 // field go (PLANO-MOBILE M6 B4). `onShortcut`: what ⌘K does first (the narrow window opens the screen).
+//
+// The hint line sits above the list, so its exit moves the list up. A press that takes the focus away
+// (a click or a tap on a row) must not move the list before it ends, or the release lands on another
+// element and the row's click is lost. So a blur during a press keeps the hint until that pointer is
+// released or cancelled, and one macrotask more, for the click of that press to be dispatched first; a
+// focus back on the field before then cancels the exit, and the window's blur ends the wait (the release
+// may never come). A blur with no press (the keyboard) hides it at once.
 
 // The hint names the platform's modifier: ⌘ on Apple keyboards, Ctrl elsewhere.
 function shortcutLabel(): string {
@@ -48,6 +55,74 @@ export function SearchField({
     shortcut.current = onShortcut
   })
   const [focused, setFocused] = useState(false)
+  // The pointer pressed while the field is focused (its pointerId), until released or cancelled.
+  const pressed = useRef<number | null>(null)
+  // Cancels a pending exit of the hint (its listeners and its timer).
+  const leaving = useRef<(() => void) | null>(null)
+  const cancelLeave = (): void => {
+    leaving.current?.()
+    leaving.current = null
+  }
+
+  useEffect(() => {
+    if (!focused) return
+    const down = (e: PointerEvent): void => {
+      pressed.current = e.pointerId
+    }
+    const up = (e: PointerEvent): void => {
+      if (pressed.current === e.pointerId) pressed.current = null
+    }
+    document.addEventListener('pointerdown', down, true)
+    document.addEventListener('pointerup', up, true)
+    document.addEventListener('pointercancel', up, true)
+    return () => {
+      document.removeEventListener('pointerdown', down, true)
+      document.removeEventListener('pointerup', up, true)
+      document.removeEventListener('pointercancel', up, true)
+      pressed.current = null
+    }
+  }, [focused])
+
+  // Unmounting in the middle of a wait leaves no listener and no timer behind.
+  useEffect(
+    () => () => {
+      leaving.current?.()
+      leaving.current = null
+    },
+    [],
+  )
+
+  const leaveAfterRelease = (pointerId: number): void => {
+    cancelLeave()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const detach = (): void => {
+      document.removeEventListener('pointerup', end, true)
+      document.removeEventListener('pointercancel', end, true)
+      window.removeEventListener('blur', windowBlur)
+    }
+    const end = (e: PointerEvent): void => {
+      if (e.pointerId !== pointerId) return
+      detach()
+      timer = setTimeout(() => {
+        timer = undefined
+        leaving.current = null
+        setFocused(false)
+      }, 0)
+    }
+    // Not capture: an element's blur does not bubble, so only the window's own blur gets here.
+    const windowBlur = (): void => {
+      detach()
+      leaving.current = null
+      setFocused(false)
+    }
+    document.addEventListener('pointerup', end, true)
+    document.addEventListener('pointercancel', end, true)
+    window.addEventListener('blur', windowBlur)
+    leaving.current = () => {
+      detach()
+      if (timer !== undefined) clearTimeout(timer)
+    }
+  }
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
@@ -83,8 +158,15 @@ export function SearchField({
           enterKeyHint={narrow ? 'search' : undefined}
           value={query}
           onChange={(e) => onQuery(e.target.value)}
-          onFocus={() => setFocused(true)}
-          onBlur={() => setFocused(false)}
+          onFocus={() => {
+            cancelLeave()
+            setFocused(true)
+          }}
+          onBlur={() => {
+            const pointerId = pressed.current
+            if (pointerId === null) setFocused(false)
+            else leaveAfterRelease(pointerId)
+          }}
           onKeyDown={(e) => {
             if (e.key === 'Escape') {
               e.preventDefault()

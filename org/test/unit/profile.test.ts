@@ -6,12 +6,13 @@ import { join } from 'node:path'
 import type { AddressInfo } from 'node:net'
 import type { Server } from 'node:http'
 import { createOrgServer } from '../../src/server.ts'
+import { createGroups } from '../../src/groups.ts'
 import { jsonlAudit } from '../../src/audit.ts'
 import { masAdmin } from '../../src/mas-admin.ts'
 import { createAdmins } from '../../src/admins.ts'
 import { createAgents } from '../../src/agents.ts'
 import { exitWorker } from '../../src/exits.ts'
-import { createPeople, randomLocalpart } from '../../src/people.ts'
+import { createPeople, randomLocalpart, systemWriter } from '../../src/people.ts'
 import { createProfile, MAX_LOGO_BYTES, MAX_PENDING_LOGOS, PROFILE_EVENT, profileOf, sniffFormat, type Profile } from '../../src/profile.ts'
 import { homeserver, type OrgHomeserver } from '../../src/synapse.ts'
 import { fakeFetch, fakeIntrospector, PROVIDER, ROOM, SERVER, seed, type Fake } from '../support/fake-org.ts'
@@ -53,6 +54,7 @@ async function start(opts: { boot?: boolean } = {}): Promise<{ booted: Promise<v
   })
   profile = service
   const srv = createOrgServer({
+    groups: createGroups({ masAdmin: admin, synapse, audit, serverName: SERVER, asSystem: systemWriter({ masAdmin: admin, synapse, serverName: SERVER }) }),
     introspector: fakeIntrospector(fake),
     audit,
     people: createPeople({ masAdmin: admin, synapse, audit, randomId: randomLocalpart, serverName: SERVER, providerId: PROVIDER, custodyUsername: 'cofre', agents: agents.cascade }),

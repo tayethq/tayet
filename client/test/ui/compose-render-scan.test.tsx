@@ -186,3 +186,11 @@ describe('DOM render-scan (P1) — edit editor surface (ADR-051 PR-5b)', () => {
     expect(mentionNodes ?? []).toHaveLength(0)
   })
 })
+
+it.each([false, true])('the idle voice action stays protocol-free (narrow: %s)', (narrow) => {
+  const { container, getByRole } = render(
+    <RichComposer narrow={narrow} onSend={() => {}} onSendAttachment={() => {}} />,
+  )
+  expect(getByRole('button', { name: copy.composer.voiceRecord })).toBeTruthy()
+  expect(findProtocolLeaksInText(container.innerHTML)).toEqual([])
+})

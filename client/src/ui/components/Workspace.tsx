@@ -1,14 +1,21 @@
+import type { SendAttachment } from '../composer/VoiceComposer'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type {
   AgentPolicy,
+  OrgProfile,
+  OrgProfileDraft,
   AccessId,
   AgentCommand,
   AgentPanel,
   Channel,
   ChannelId,
   ChannelPatch,
+  ChannelPosting,
   ConnectionState,
+  MentionGroup,
+  MentionGroupDraft,
+  MentionGroupId,
   Message,
   MessageId,
   MyProfile,
@@ -25,6 +32,8 @@ import type {
   AgentTransferCounts,
   AgentsOnRemoval,
   Presence,
+  SectionId,
+  Sections,
   RosterEntry,
   ChannelAbilities,
   ThreadUnread,
@@ -36,7 +45,10 @@ import type { ComposeResult } from '../compose'
 import type { ComposerCommand, ComposerModeProps } from '../composer/RichComposer'
 import { LinkSheet, type LinkRequest } from '../composer/LinkSheet'
 import { historyOf, textBodyHTML } from '../composer/history'
-import { ChannelList } from './ChannelList'
+import { ChannelList, type MoveFocus, type RowOptions, type SectionFocus, type SectionOptions } from './ChannelList'
+import { ConversationMenu, ConversationSheet, type MoveOptions } from './ConversationMenu'
+import { SectionMenu } from './SectionMenu'
+import { SectionDeleteConfirm } from './SectionDeleteConfirm'
 import { SearchField } from './SearchField'
 import { SearchResults } from './SearchResults'
 import { AwaitingRow, AwaitingScreen } from './AwaitingScreen'
@@ -52,10 +64,13 @@ import { ImageViewer, OpenImageContext, type ImageView } from './ImageViewer'
 import { Composer } from './Composer'
 import { ThreadPanel } from './ThreadPanel'
 import { ChannelManagementPanel } from './ChannelManagementPanel'
+import { PostingClosed } from './PostingClosed'
 import { GroupDetailsPanel } from './GroupDetailsPanel'
+import { GroupDetail, type GroupMentionContext } from './GroupMention'
 import { NewConversationDialog } from './NewConversationDialog'
 import { AccountSettings, type KnownAccess } from './AccountSettings'
 import { OrgAdmin } from './OrgAdmin'
+import { BrandTile } from './BrandTile'
 import type { DataExportVerb } from '../useDataExport'
 import { UserProfileDialog } from './UserProfileDialog'
 import { AgentFormDialog } from './AgentFormDialog'
@@ -64,8 +79,8 @@ import { NewAccessBanner, type NewAccess } from './NewAccessBanner'
 import { ResetAccessBanner, type ResetStatus } from './ResetAccessBanner'
 import { PinnedPanel } from './PinnedPanel'
 import { usePanelPref } from '../panel-pref'
-import { Avatar, ScreenHeader } from '../primitives'
-import { Settings, More, Plus, Search } from '../icons'
+import { Avatar, BottomSheet, ScreenHeader } from '../primitives'
+import { BellOff, Settings, More, Plus, Search } from '../icons'
 import { useMedia } from '../MediaContext'
 import { isCoarseOrNarrow } from '../narrow'
 import { useStackBack, useStackDialog } from '../stack'
@@ -126,12 +141,22 @@ export function Workspace({
   channels,
   archivedChannels,
   onRestoreChannel,
+  onMuteConversation,
+  onUnmuteConversation,
+  sections,
+  onSetSectionCollapsed,
+  onCreateSection,
+  onRenameSection,
+  onDeleteSection,
+  onMoveSection,
+  onMoveConversation,
   selectedChannelId,
   messages,
   agentExits,
   panels,
   commands,
   usersById,
+  activeMemberIds,
   currentUser,
   connection,
   threadRoot,
@@ -160,6 +185,7 @@ export function Workspace({
   onManageChannel,
   onCloseManage,
   onUpdateChannel,
+  onSetChannelPosting,
   onArchiveChannel,
   onLeaveChannel,
   onConvertToChannel,
@@ -188,6 +214,12 @@ export function Workspace({
   onRemoveAgent,
   agentPolicy,
   onSetAgentPolicy,
+  onSaveOrgProfile,
+  mentionGroups,
+  onCreateMentionGroup,
+  onUpdateMentionGroup,
+  onSetMentionGroupActive,
+  orgProfile,
   onLoadProfile,
   onLoadUserProfile,
   onLoadCommonChannels,
@@ -223,6 +255,16 @@ export function Workspace({
   // ADR-076: the sidebar's Archived section (absent/empty → no section) and its Restore verb.
   archivedChannels?: Channel[]
   onRestoreChannel?: (id: ChannelId) => Promise<void>
+  // Mute and unmute a conversation, from the row's menu (wide) or sheet (narrow). Absent: rows have no options.
+  onMuteConversation?: (id: ChannelId) => Promise<void>
+  onUnmuteConversation?: (id: ChannelId) => Promise<void>
+  sections?: Sections
+  onSetSectionCollapsed?: (section: Sections['collapsed'][number], collapsed: boolean) => Promise<void>
+  onCreateSection?: (name: string, opts?: { move?: ChannelId }) => Promise<SectionId>
+  onRenameSection?: (section: SectionId, name: string) => Promise<void>
+  onDeleteSection?: (section: SectionId) => Promise<void>
+  onMoveSection?: (section: SectionId, direction: 'up' | 'down') => Promise<void>
+  onMoveConversation?: (id: ChannelId, to: SectionId | null) => Promise<void>
   selectedChannelId?: ChannelId
   messages: Message[]
   // ADR-120 (Proposto) dec. 9: the conversation's agent exits, lines of the timeline that are not messages.
@@ -233,6 +275,7 @@ export function Workspace({
   // them — handed to the conversation's composer and the thread's.
   commands?: AgentCommand[]
   usersById: Record<string, User>
+  activeMemberIds?: ReadonlySet<UserId>
   // ADR-039: the operator's own identity for the sidebar footer. Optional — the bare render-scan
   // harness mounts Workspace without it; null until resolved (the footer falls back to a placeholder).
   currentUser?: User | null
@@ -257,6 +300,7 @@ export function Workspace({
   onManageChannel?: (channel: Channel) => void
   onCloseManage?: () => void
   onUpdateChannel?: (id: ChannelId, patch: ChannelPatch) => Promise<void>
+  onSetChannelPosting?: (id: ChannelId, posting: ChannelPosting) => Promise<void>
   onArchiveChannel?: (id: ChannelId) => Promise<void>
   onLeaveChannel?: (id: ChannelId) => Promise<void>
   // ADR-094 dec. 9: converts the managed group into a private channel (the group's details panel).
@@ -297,6 +341,14 @@ export function Workspace({
   // ADR-120 (Proposto) dec. 2: the agent-creation policy and its write, for the Admin's "Agentes".
   agentPolicy?: AgentPolicy
   onSetAgentPolicy?: (policy: AgentPolicy) => Promise<void>
+  // ADR-118 (Proposto) dec. 7 (PLANO-ADMIN §8.27 F2): the save of Informações básicas. Absent → no such page.
+  onSaveOrgProfile?: (profile: OrgProfileDraft) => Promise<void>
+  mentionGroups?: MentionGroup[]
+  onCreateMentionGroup?: (draft: MentionGroupDraft) => Promise<void>
+  onUpdateMentionGroup?: (id: MentionGroupId, draft: MentionGroupDraft) => Promise<void>
+  onSetMentionGroupActive?: (id: MentionGroupId, active: boolean) => Promise<void>
+  // ADR-118 (Proposto) dec. 7 (N1): the organization's mark on top of the sidebar (workspace.md §38).
+  orgProfile?: OrgProfile
   // Editar perfil (ADR-040): opcionais aqui, required no AccountSettings — sob o guard canAccount,
   // montar a conta sem eles é irrepresentável (padrão U1/U2). App as liga; o harness bare as omite.
   onLoadProfile?: () => Promise<MyProfile>
@@ -359,8 +411,8 @@ export function Workspace({
   // ADR-082: while the account surface is open, the state lives there; closed, in the banner.
   resetStatus?: ResetStatus
   onSelectChannel: (id: ChannelId) => void
-  onSend: (body: ComposeResult, mentions: UserId[], command?: ComposerCommand) => void
-  onSendAttachment?: (file: File) => void
+  onSend: (body: ComposeResult, mentions: UserId[], command?: ComposerCommand, groups?: MentionGroupId[]) => void
+  onSendAttachment?: SendAttachment
   onRetry?: (message: Message) => void
   // ADR-091 dec. 14: answer an approval card with one of its options (useChat → acl.answerApproval).
   onAnswerApproval?: (message: Message, option: string) => void
@@ -373,8 +425,8 @@ export function Workspace({
   onLoadOlder?: () => void
   onOpenThread?: (message: Message) => void
   onCloseThread?: () => void
-  onSendThread?: (body: ComposeResult, mentions: UserId[], command?: ComposerCommand) => void
-  onSendThreadAttachment?: (file: File) => void
+  onSendThread?: (body: ComposeResult, mentions: UserId[], command?: ComposerCommand, groups?: MentionGroupId[]) => void
+  onSendThreadAttachment?: SendAttachment
   // The window is below the width breakpoint and the shell is a stack:
   // one screen at a time — the list, the conversation, the thread. App reads the width; the
   // harness mounts both.
@@ -416,6 +468,173 @@ export function Workspace({
     onReset && onSignOut && onLoadProfile && onSaveProfile && onSaveAvatar && onClearAvatar && onExportData,
   )
   const current = channels.find((c) => c.id === selectedChannelId)
+  const canPost = current?.cannotPost !== true
+  const replyWired = canPost ? onReply : undefined
+  const editWired = canPost ? onEdit : undefined
+  useEffect(() => {
+    if (!canPost && replyTarget) onCancelReply?.()
+  }, [canPost, replyTarget, onCancelReply])
+  // Read the conversation fresh: a sync update can remove or reparent its row.
+  const [rowOptions, setRowOptions] = useState<{ id: ChannelId; more: HTMLElement; row: HTMLElement; sheet: boolean } | null>(null)
+  const [mutePending, setMutePending] = useState<ReadonlySet<ChannelId>>(() => new Set())
+  type Section = Sections['collapsed'][number]
+  type ListNote = NonNullable<RowOptions['note']> | { kind: 'collapse'; section: Section }
+  const [listNote, setListNote] = useState<ListNote | null>(null)
+  const [creating, setCreating] = useState<ChannelId | null>(null)
+  const [focusAfterMove, setFocusAfterMove] = useState<MoveFocus | null>(null)
+  const [sectionOptions, setSectionOptions] = useState<{ id: SectionId; more: HTMLElement; label: HTMLElement; sheet: boolean } | null>(null)
+  const [renaming, setRenaming] = useState<SectionId | null>(null)
+  const [deleting, setDeleting] = useState<{ id: SectionId; label: HTMLElement } | null>(null)
+  const [focusSection, setFocusSection] = useState<SectionFocus | null>(null)
+  const canManageSections = !!(onRenameSection && onDeleteSection && onMoveSection && onSetSectionCollapsed)
+  const personal = sections?.sections
+  const optionsIndex = sectionOptions ? personal?.findIndex(({ id }) => id === sectionOptions.id) ?? -1 : -1
+  const optionsSection = personal?.[optionsIndex]
+  const deleteSection = deleting && personal?.find(({ id }) => id === deleting.id)
+  const listAction = useRef(0)
+  const optionsChannel = rowOptions ? channels.find((c) => c.id === rowOptions.id) : undefined
+  const hasRow = (id: ChannelId): boolean => channels.some((c) => c.id === id && !c.archived)
+  const hasSection = (section: Section): boolean =>
+    section === 'channels' || section === 'direct' || !!sections?.sections.some(({ id }) => id === section)
+  useLayoutEffect(() => {
+    if (rowOptions && (!optionsChannel || !rowOptions.row.isConnected)) setRowOptions(null)
+    if (creating && !hasRow(creating)) setCreating(null)
+    if (sectionOptions && (!canManageSections || !optionsSection || !sectionOptions.label.isConnected)) setSectionOptions(null)
+    if (renaming && (!canManageSections || !hasSection(renaming))) setRenaming(null)
+    if (deleting && (!canManageSections || !deleteSection)) setDeleting(null)
+    if (focusAfterMove && !hasRow(focusAfterMove.id)) setFocusAfterMove(null)
+    if (listNote && !(listNote.kind === 'collapse' ? hasSection(listNote.section) : hasRow(listNote.id))) setListNote(null)
+  })
+  const startListAction = (): number => {
+    setListNote(null)
+    setFocusAfterMove(null)
+    setFocusSection(null)
+    return ++listAction.current
+  }
+  const showListFailure = (action: number, note: ListNote): void => {
+    if (listAction.current === action) setListNote(note)
+  }
+  const closeListSurfaces = (): void => {
+    setRowOptions(null)
+    setCreating(null)
+    setSectionOptions(null)
+    setRenaming(null)
+    setDeleting(null)
+  }
+  const saveSection = (id: SectionId, write: () => Promise<void>, focus: SectionFocus['id'] = id): void => {
+    const action = startListAction()
+    const saved = write()
+    setFocusSection({ id: focus })
+    void saved.catch(() => {
+      if (listAction.current !== action) return
+      showListFailure(action, { kind: 'collapse', section: id })
+      setFocusSection({ id, onlyIfLost: true })
+    })
+  }
+  const closeSectionOptions = (refocus: boolean): void => {
+    if (refocus && sectionOptions) setFocusSection({ id: sectionOptions.id })
+    setSectionOptions(null)
+  }
+  const closeDeleteSection = (): void => {
+    if (deleting) setFocusSection({ id: deleting.id })
+    setDeleting(null)
+  }
+  useStackDialog('section-options', canManageSections && sectionOptions?.sheet === true && !!optionsSection, () => closeSectionOptions(true))
+  useStackDialog('section-delete', canManageSections && !!narrow && !!deleteSection, closeDeleteSection)
+  const listSectionOptions: SectionOptions | undefined = canManageSections ? {
+    onOpen: (id, more, label) => {
+      startListAction()
+      closeListSurfaces()
+      setSectionOptions({ id, more, label, sheet: !!narrow })
+    },
+    openId: optionsSection?.id,
+    held: sectionOptions?.sheet,
+  } : undefined
+
+  const toggleSection = (section: Section, collapsed: boolean): void => {
+    const action = startListAction()
+    void onSetSectionCollapsed?.(section, collapsed).catch(() => showListFailure(action, { kind: 'collapse', section }))
+  }
+  const rowSheetOpen = rowOptions?.sheet === true && optionsChannel !== undefined
+  useStackDialog('row-options', rowSheetOpen, () => setRowOptions(null))
+  const closeRowMenu = (refocus: boolean): void => {
+    if (refocus && rowOptions?.more.isConnected) rowOptions.more.focus()
+    setRowOptions(null)
+  }
+  const pickMute = (): void => {
+    if (!rowOptions || !optionsChannel || !onMuteConversation || !onUnmuteConversation) return
+    const { id, muted } = optionsChannel
+    // The menu hands the focus back to the row's ⋯ while it is still shown; the sheet, to the row (returnFocus).
+    if (!rowOptions.sheet) rowOptions.more.focus()
+    setRowOptions(null)
+    const action = startListAction()
+    setMutePending((prev) => new Set(prev).add(id))
+    ;(muted ? onUnmuteConversation : onMuteConversation)(id)
+      .catch(() => showListFailure(action, { id, kind: muted ? 'unmute' : 'mute' }))
+      .finally(() =>
+        setMutePending((prev) => {
+          const next = new Set(prev)
+          next.delete(id)
+          return next
+        }),
+      )
+  }
+  const pickMove = (id: ChannelId, to: SectionId | null): void => {
+    if (!onMoveConversation) return
+    setRowOptions(null)
+    const action = startListAction()
+    const write = onMoveConversation(id, to)
+    // The ACL emits the new portrait before returning. Let the rendered destination take the focus.
+    setFocusAfterMove({ id, to })
+    void write.catch(() => {
+      if (listAction.current !== action) return
+      setListNote({ id, kind: 'section' })
+      setFocusAfterMove({ id })
+    })
+  }
+  const submitSection = (name: string): void => {
+    if (!creating || !onCreateSection) return
+    const id = creating
+    setCreating(null)
+    const action = startListAction()
+    const write = onCreateSection(name, { move: id })
+    setFocusAfterMove({ id, force: true })
+    void write.catch(() => {
+      if (listAction.current !== action) return
+      showListFailure(action, { id, kind: 'section' })
+      setFocusAfterMove({ id })
+    })
+  }
+  const placement = optionsChannel && sections?.placement[optionsChannel.id]
+  const moveOptions: MoveOptions | undefined = optionsChannel && onMoveConversation && onCreateSection
+    ? {
+        sections: sections?.sections ?? [],
+        current: placement && hasSection(placement) ? placement : null,
+        onMove: (to) => pickMove(optionsChannel.id, to),
+        onCreate: () => {
+          startListAction()
+          closeListSurfaces()
+          setCreating(optionsChannel.id)
+        },
+      }
+    : undefined
+  const listOptions: RowOptions | undefined =
+    onMuteConversation && onUnmuteConversation
+      ? {
+          onOpen: (c, more, row) => {
+            startListAction()
+            closeListSurfaces()
+            setRowOptions({ id: c.id, more, row, sheet: narrow })
+          },
+          openId: optionsChannel?.id,
+          held: rowSheetOpen,
+          note: listNote?.kind === 'collapse' ? undefined : listNote ?? undefined,
+        }
+      : undefined
+  const selectFromList = (id: ChannelId): void => {
+    startListAction()
+    onSelectChannel(id)
+  }
   // Footer identity: a clean display name + its monogram, both derived from the domain User (P1 —
   // never an id). null currentUser → a neutral placeholder until self-identity resolves.
   const accountName = currentUser?.displayName?.trim() || t('shell.account')
@@ -532,10 +751,24 @@ export function Workspace({
   const rootWithReplies = sheetMessage !== undefined && sheetMessage.id === threadRoot?.id && (threadMessages?.length ?? 0) > 0
   const sheetWired =
     sheet?.where === 'chat'
-      ? { onReact, onReply, onOpenThread, onEdit, onDelete }
-      : { onReact, onEdit, onDelete: rootWithReplies ? undefined : onDelete }
+      ? { onReact, onReply: replyWired, onOpenThread, onEdit: editWired, onDelete }
+      : { onReact, onEdit: editWired, onDelete: rootWithReplies ? undefined : onDelete }
   const sheetOpen = narrow && sheetMessage !== undefined
   useStackDialog('actions', sheetOpen, closeSheet)
+
+  const [groupSheet, setGroupSheet] = useState<{ id: MentionGroupId; returnFocus: HTMLElement } | null>(null)
+  const detailGroup = narrow && groupSheet ? mentionGroups?.find((g) => g.active && g.id === groupSheet.id) : undefined
+  const closeGroupSheet = () => setGroupSheet(null)
+  useStackDialog('group-detail', !!detailGroup, closeGroupSheet)
+  useEffect(() => {
+    if (!detailGroup && groupSheet) setGroupSheet(null)
+  }, [detailGroup, groupSheet])
+  const groupMentions: GroupMentionContext = {
+    groups: mentionGroups,
+    people,
+    onOpen: narrow ? (id, returnFocus) => setGroupSheet({ id, returnFocus }) : undefined,
+    sheetSource: detailGroup ? groupSheet?.returnFocus : undefined,
+  }
   useEffect(() => {
     if (sheet && !sheetOpen) setSheet(null)
   }, [sheet, sheetOpen])
@@ -558,7 +791,7 @@ export function Workspace({
     : (edit.where === 'chat' ? messages : threadRoot ? [threadRoot, ...(threadMessages ?? [])] : []).find((m) => m.id === edit.id)
   const editBody = editMessage?.body.kind === 'text' ? editMessage.body : undefined
   const editOpen =
-    narrow && edit !== null && editBody !== undefined && edit.channel === selectedChannelId && (edit.where === 'chat' || threadInFront)
+    narrow && canPost && edit !== null && editBody !== undefined && edit.channel === selectedChannelId && (edit.where === 'chat' || threadInFront)
   useEffect(() => {
     if (edit && !editOpen) setEdit(null)
   }, [edit, editOpen])
@@ -655,11 +888,9 @@ export function Workspace({
     <div className="workspace" data-stack={screen} hidden={adminShown || undefined}>
       <aside className="sidebar" {...stackProps('list')}>
         <div className="sidebar__brand">
-          <span className="sidebar__brand-tile" aria-hidden="true">
-            {APP_NAME[0]}
-          </span>
+          <BrandTile profile={orgProfile} />
           <div className="sidebar__brand-text">
-            <h1 className="sidebar__brand-name">{APP_NAME}</h1>
+            <h1 className="sidebar__brand-name">{orgProfile?.name ?? APP_NAME}</h1>
             {!narrow && connection !== 'connected' && (
               <p className={`connection connection--${connection}`} role="status">
                 {connectionLabel()[connection]}
@@ -710,8 +941,29 @@ export function Workspace({
           channels={channels}
           archived={archivedChannels}
           onRestore={onRestoreChannel}
+          options={listOptions}
+          sections={sections}
+          onDragStart={onMoveConversation ? () => { startListAction(); closeListSurfaces() } : undefined}
+          onDropConversation={onMoveConversation ? pickMove : undefined}
+          onToggleSection={onSetSectionCollapsed ? toggleSection : undefined}
+          sectionNote={listNote?.kind === 'collapse' ? listNote.section : undefined}
+          create={creating && hasRow(creating) ? { onSubmit: submitSection, onCancel: () => setCreating(null) } : undefined}
+          focusAfterMove={focusAfterMove ? { ...focusAfterMove, onDone: () => setFocusAfterMove(null) } : undefined}
+          sectionOptions={listSectionOptions}
+          rename={canManageSections && renaming && hasSection(renaming) ? {
+            id: renaming,
+            onSubmit: (name) => {
+              setRenaming(null)
+              if (onRenameSection) saveSection(renaming, () => onRenameSection(renaming, name))
+            },
+            onCancel: (reason) => {
+              setRenaming(null)
+              if (reason !== 'focus-moved') setFocusSection({ id: renaming, onlyIfLost: reason === 'blur' })
+            },
+          } : undefined}
+          focusSection={focusSection ? { ...focusSection, onDone: () => setFocusSection(null) } : undefined}
           selectedId={selectedChannelId}
-          onSelect={onSelectChannel}
+          onSelect={selectFromList}
           presenceOf={presenceOf}
           notificationsPrompt={notificationsPrompt}
           awaiting={
@@ -825,8 +1077,26 @@ export function Workspace({
             onBack={backToList}
             backRef={chatBackRef}
             leading={headerLeading}
-            title={current ? <ChannelLabel channel={current} hint={t('shell.privateHint')} lockSize={14} /> : ''}
-            titleClassName={groupAlone ? 'channel-header__name--alone' : undefined}
+            title={
+              current ? (
+                current.muted ? (
+                  <>
+                    <span className="channel-header__title-text">
+                      <ChannelLabel channel={current} hint={t('shell.privateHint')} lockSize={14} />
+                    </span>
+                    <MutedHeaderMark narrow />
+                  </>
+                ) : (
+                  <ChannelLabel channel={current} hint={t('shell.privateHint')} lockSize={14} />
+                )
+              ) : (
+                ''
+              )
+            }
+            titleClassName={
+              [groupAlone && 'channel-header__name--alone', current?.muted && 'channel-header__name--muted'].filter(Boolean).join(' ') ||
+              undefined
+            }
             subtitle={headerSubtitle}
             action={
               current && current.kind !== 'dm' && onManageChannel ? (
@@ -846,8 +1116,23 @@ export function Workspace({
         <header className="channel-header">
           {headerLeading}
           <div className="channel-header__heading">
-            <h2 className={groupAlone ? 'channel-header__name channel-header__name--alone' : 'channel-header__name'}>
-              {current ? <ChannelLabel channel={current} hint={t('shell.privateHint')} lockSize={14} /> : t('shell.selectChannel')}
+            <h2
+              className={['channel-header__name', groupAlone && 'channel-header__name--alone', current?.muted && 'channel-header__name--muted']
+                .filter(Boolean)
+                .join(' ')}
+            >
+              {current?.muted ? (
+                <>
+                  <span className="channel-header__title-text">
+                    <ChannelLabel channel={current} hint={t('shell.privateHint')} lockSize={14} />
+                  </span>
+                  <MutedHeaderMark />
+                </>
+              ) : current ? (
+                <ChannelLabel channel={current} hint={t('shell.privateHint')} lockSize={14} />
+              ) : (
+                t('shell.selectChannel')
+              )}
             </h2>
             {headerAgent?.operatorName !== undefined && (
               <p className="channel-header__topic" data-agent-operator="">
@@ -896,13 +1181,14 @@ export function Workspace({
           messages={messages}
           exits={agentExits}
           usersById={usersById}
+          groupMentions={groupMentions}
           onRetry={onRetry}
           onAnswer={onAnswerApproval}
           onReact={onReact}
           onOpenThread={onOpenThread}
-          onEdit={onEdit}
+          onEdit={editWired}
           onDelete={onDelete}
-          onReply={onReply}
+          onReply={replyWired}
           onOpenProfile={onLoadUserProfile ? (u) => setOpenProfile(u) : undefined}
           presenceOf={presenceOf}
           threadUnreadOf={threadUnreadByRoot ? (root) => threadUnreadByRoot[root.id]?.unread === true : undefined}
@@ -916,19 +1202,27 @@ export function Workspace({
           editingBelow={editOpen && edit?.where === 'chat' ? edit.id : undefined}
         />
         {current && (
-          <Composer
-            onSend={onSend}
-            onSendAttachment={onSendAttachment}
-            users={Object.values(usersById)}
-            commands={commands}
-            replyingTo={replyingTo}
-            onCancelReply={onCancelReply}
-            disabled={connection === 'offline'}
-            // A conversation with an empty name (a group or DM with nobody else) takes the generic
-            // placeholder, never "Mensagem para Só você" (PLANO-CONVERSAS §0.3.5 item 4).
-            placeholder={current.name ? t('composer.placeholderFor', { name: bareName(current) }) : t('composer.placeholder')}
-            {...chatComposer}
-          />
+          <>
+            {!canPost && <PostingClosed />}
+            <div className="composer-slot" hidden={!canPost}>
+              <Composer
+                onSend={onSend}
+                onSendAttachment={onSendAttachment}
+                voiceScope={selectedChannelId}
+                users={Object.values(usersById)}
+                groups={mentionGroups}
+                activeMemberIds={activeMemberIds}
+                commands={commands}
+                replyingTo={replyingTo}
+                onCancelReply={onCancelReply}
+                disabled={connection === 'offline' || !canPost}
+                // A conversation with an empty name (a group or DM with nobody else) takes the generic
+                // placeholder, never "Mensagem para Só você" (PLANO-CONVERSAS §0.3.5 item 4).
+                placeholder={current.name ? t('composer.placeholderFor', { name: bareName(current) }) : t('composer.placeholder')}
+                {...chatComposer}
+              />
+            </div>
+          </>
         )}
       </main>
       {threadRoot && onCloseThread && onSendThread && (
@@ -956,6 +1250,8 @@ export function Workspace({
           channel={current}
           messages={threadMessages ?? []}
           usersById={usersById}
+          groupMentions={groupMentions}
+          activeMemberIds={activeMemberIds}
           unread={threadUnread}
           onClose={onCloseThread}
           onSend={onSendThread}
@@ -964,10 +1260,11 @@ export function Workspace({
           onRetry={onRetry}
           onAnswer={onAnswerApproval}
           onReact={onReact}
-          onEdit={onEdit}
+          onEdit={editWired}
           onDelete={onDelete}
           onOpenProfile={onLoadUserProfile ? (u) => setOpenProfile(u) : undefined}
           disabled={connection === 'offline'}
+          postingClosed={!canPost}
           highlight={highlight}
           onHighlightEnd={onHighlightEnd}
           selfId={currentUser?.id}
@@ -1010,6 +1307,7 @@ export function Workspace({
           members={members ?? []}
           abilities={channelAbilities}
           onUpdateChannel={onUpdateChannel}
+          onSetPosting={onSetChannelPosting}
           onArchiveChannel={onArchiveChannel}
           onLeaveChannel={onLeaveChannel}
           onAddMember={onAddMember}
@@ -1099,6 +1397,12 @@ export function Workspace({
           narrow={narrow}
         />
       )}
+      {detailGroup && groupSheet && (
+        <BottomSheet ariaLabel={t('timeline.groupLabel', { handle: detailGroup.handle })}
+          padding="form" focus="panel" onClose={closeGroupSheet} returnFocus={groupSheet.returnFocus}>
+          <GroupDetail group={detailGroup} people={people} />
+        </BottomSheet>
+      )}
       {sheet && sheetOpen && sheetMessage && (
         // Keyed on the message: another message's sheet starts on its menu, not on a pending question.
         <MessageActionsSheet
@@ -1113,6 +1417,68 @@ export function Workspace({
           onClose={closeSheet}
           returnFocus={sheet.origin.returnFocus}
           panelRef={sheetPanel}
+        />
+      )}
+      {rowOptions && optionsChannel && !rowOptions.sheet && (
+        <ConversationMenu
+          key={optionsChannel.id}
+          channel={optionsChannel}
+          anchor={rowOptions.more}
+          pending={mutePending.has(optionsChannel.id)}
+          onPick={pickMute}
+          move={moveOptions}
+          onClose={closeRowMenu}
+        />
+      )}
+      {rowSheetOpen && optionsChannel && (
+        <ConversationSheet
+          key={optionsChannel.id}
+          channel={optionsChannel}
+          pending={mutePending.has(optionsChannel.id)}
+          onPick={pickMute}
+          move={moveOptions}
+          onClose={() => setRowOptions(null)}
+          returnFocus={rowOptions?.row ?? null}
+        />
+      )}
+      {canManageSections && sectionOptions && optionsSection && (
+        <SectionMenu
+          key={optionsSection.id}
+          name={optionsSection.name}
+          anchor={sectionOptions.more}
+          returnFocus={sectionOptions.label}
+          narrow={sectionOptions.sheet}
+          canMoveUp={optionsIndex > 0}
+          canMoveDown={optionsIndex < (personal?.length ?? 0) - 1}
+          onClose={closeSectionOptions}
+          onRename={() => {
+            startListAction()
+            closeListSurfaces()
+            setRenaming(optionsSection.id)
+          }}
+          onMove={(direction) => {
+            setSectionOptions(null)
+            if (onMoveSection) saveSection(optionsSection.id, () => onMoveSection(optionsSection.id, direction))
+          }}
+          onDelete={() => {
+            startListAction()
+            closeListSurfaces()
+            setDeleting({ id: optionsSection.id, label: sectionOptions.label })
+          }}
+        />
+      )}
+      {canManageSections && deleting && deleteSection && (
+        <SectionDeleteConfirm
+          name={deleteSection.name}
+          count={channels.filter((c) => !c.archived && sections?.placement[c.id] === deleteSection.id).length}
+          narrow={!!narrow}
+          returnFocus={deleting.label}
+          onClose={closeDeleteSection}
+          onConfirm={() => {
+            setDeleting(null)
+            const next = personal?.[personal.findIndex(({ id }) => id === deleteSection.id) + 1]?.id ?? 'channels'
+            if (onDeleteSection) saveSection(deleteSection.id, () => onDeleteSection(deleteSection.id), next)
+          }}
         />
       )}
       {image && <ImageViewer image={image} narrow={narrow} onClose={closeImage} />}
@@ -1141,10 +1507,27 @@ export function Workspace({
           onRemoveAgent={onRemoveAgent}
           agentPolicy={agentPolicy}
           onSetAgentPolicy={onSetAgentPolicy}
+          orgProfile={orgProfile}
+          theme={theme}
+          onSaveOrgProfile={onSaveOrgProfile}
+          mentionGroups={mentionGroups}
+          onCreateMentionGroup={onCreateMentionGroup}
+          onUpdateMentionGroup={onUpdateMentionGroup}
+          onSetMentionGroupActive={onSetMentionGroupActive}
         />
       )}
       {shell}
     </OpenImageContext.Provider>
+  )
+}
+
+// The crossed bell after a muted conversation's title, outside the name that cuts with the ellipsis. On a wide
+// window it also carries the label as a tooltip.
+function MutedHeaderMark({ narrow = false }: { narrow?: boolean }) {
+  return (
+    <span className="channel-header__muted" role="img" aria-label={t('list.muted')} title={narrow ? undefined : t('list.muted')}>
+      <BellOff size={14} />
+    </span>
   )
 }
 

@@ -1382,7 +1382,7 @@ ORG_MEMBER_EVENT="io.tayet.member"
 
 # Mapa `events` inteiro no createRoom: power_level_content_override SUBSTITUI o default do Synapse,
 # então citar só a chave nova baixaria m.room.power_levels & cia. de 100 para o state_default (50).
-ORG_POWER_EVENTS='{"m.room.name":50,"m.call.invite":50,"m.room.power_levels":100,"m.room.history_visibility":100,"m.room.canonical_alias":50,"m.room.avatar":50,"m.room.tombstone":100,"m.room.server_acl":100,"m.room.encryption":100,"io.tayet.member":100}'
+ORG_POWER_EVENTS='{"m.room.name":50,"m.call.invite":50,"m.room.power_levels":100,"m.room.history_visibility":100,"m.room.canonical_alias":50,"m.room.avatar":50,"m.room.tombstone":100,"m.room.server_acl":100,"m.room.encryption":100,"io.tayet.member":100,"io.tayet.policy":100,"io.tayet.organization":100,"io.tayet.group":100}'
 
 # Uma chamada de escrita de #all, com 429 honrado; ecoa o HTTP final. /invite e PUT de state caem
 # no rc_message do EMISSOR (burst 10, depois 1 a cada 5 s no default, medido): espera o retry_after
@@ -1413,7 +1413,12 @@ org_state_summary() {
     for my $e (@$state) {
       my ($t, $k, $c) = ($e->{type}, $e->{state_key}, $e->{content} // {});
       if    ($t eq "m.room.join_rules")  { print "joinrule $c->{join_rule}\n" }
-      elsif ($t eq "m.room.power_levels") { print "gated\n" if exists $c->{events}{"io.tayet.member"} }
+      elsif ($t eq "m.room.power_levels") {
+        my $events = $c->{events};
+        print "gated\n" if ref $events eq "HASH" && !(grep {
+          !exists $events->{$_} || encode_json($events->{$_}) ne "100"
+        } qw(io.tayet.member io.tayet.policy io.tayet.organization io.tayet.group));
+      }
       elsif ($t eq "m.room.member")      { print "member $k $c->{membership}\n" }
       elsif ($t eq "io.tayet.member" && %$c) {
         print "kind $k\n";
@@ -1424,11 +1429,11 @@ org_state_summary() {
     }'
 }
 
-# O mesmo power-levels com io.tayet.member fixado em 100; o resto do evento fica como está.
+# Pin the four organization state types at 100 and preserve the other power levels.
 org_power_levels_gated() {
   perl -MJSON::PP -e '
     local $/; my $c = decode_json(<STDIN>);
-    $c->{events}{"io.tayet.member"} = 100;
+    $c->{events}{$_} = 100 for qw(io.tayet.member io.tayet.policy io.tayet.organization io.tayet.group);
     print JSON::PP->new->canonical->encode($c)'
 }
 
@@ -1545,7 +1550,7 @@ sync_org_membership() {
       "$HS_URL/_matrix/client/v3/rooms/$room/state/m.room.power_levels" | org_power_levels_gated)
     code=$(org_room_call PUT "$HS_URL/_matrix/client/v3/rooms/$room/state/m.room.power_levels" "$body" "$token")
     case "$code" in
-      2*) echo "Channel #${ORG_CHANNEL_LOCALPART}: $ORG_MEMBER_EVENT restricted to system ✅";;
+      2*) echo "Channel #${ORG_CHANNEL_LOCALPART}: organization state restricted to system ✅";;
       *)  echo "ERROR: power-levels migration returned HTTP $code." >&2; exit 1;;
     esac
   fi

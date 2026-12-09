@@ -117,6 +117,19 @@ body {
   font-size: var(--font-size-meta);
   font-weight: var(--font-weight-medium);
 }
+/* workspace.md §38 item 2: the logo on a neutral tile (raised surface with a border), cropped to the central square. */
+.sidebar__brand-tile--logo {
+  overflow: hidden;
+  border: 1px solid var(--color-border);
+  background: var(--color-surface-raised);
+}
+.sidebar__brand-logo {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center;
+}
 .sidebar__brand-text {
   flex: 1;
   min-width: 0;
@@ -270,6 +283,85 @@ body {
 }
 .channel-list__section:first-of-type .channel-list__section-header {
   padding-top: var(--space-8);
+}
+.channel-list__section-header--toggle {
+  gap: var(--space-8);
+}
+.channel-list__section-header--toggle .channel-list__section-title {
+  flex: 1;
+  min-width: 0;
+}
+.channel-list__section-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+@media (hover: hover) and (width >= 728px) {
+  .channel-list__section-toggle:hover {
+    color: var(--color-text);
+  }
+}
+.channel-list__section-toggle:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+.channel-list__section-label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.channel-list__section-chevron {
+  display: inline-flex;
+  flex: none;
+}
+.channel-list__section-toggle[aria-expanded="false"] .channel-list__section-chevron {
+  transform: rotate(-90deg);
+}
+@media (width >= 728px) {
+  .channel-list__section-toggle {
+    /* stylelint-disable-next-line declaration-property-value-disallowed-list -- 22px adjudicado para o rótulo largo, workspace.md §45.10, X2 */
+    line-height: 22px;
+  }
+  .channel-list__empty--personal {
+    padding: var(--space-4) 0 var(--space-8);
+  }
+}
+.channel-list__section-note {
+  margin: 0 var(--space-8);
+  font-size: var(--font-size-meta);
+  line-height: var(--font-line-height-meta);
+  color: var(--color-danger);
+}
+
+@media (width >= 728px) {
+  .channel-list__section-header:is(:focus-within, [data-open]) .channel-list__section-more {
+    display: flex;
+  }
+  .channel-list__section-more[aria-expanded='true'] {
+    background: var(--color-surface-raised);
+    color: var(--color-text);
+    box-shadow: inset 0 0 0 1px var(--color-border);
+  }
+}
+@media (hover: hover) and (width >= 728px) {
+  .channel-list__section-header:hover .channel-list__section-more {
+    display: flex;
+  }
+  .channel-list__section-more:hover {
+    background: var(--color-surface-raised);
+    color: var(--color-text);
+    box-shadow: inset 0 0 0 1px var(--color-border);
+  }
 }
 .channel-list__section-add {
   display: inline-flex;
@@ -663,6 +755,255 @@ body {
 .channel .channel__name.channel__name--alone {
   color: var(--color-muted);
 }
+/* A muted conversation: the name stays regular and quiet, even with the mention pill; selected, it takes the
+   text colour. The crossed bell (13) comes right after the name. */
+.channel[data-muted] .channel__name {
+  font-weight: var(--font-weight-regular);
+  color: var(--color-muted);
+}
+.channel--selected[data-muted] .channel__name {
+  color: var(--color-text);
+}
+.channel__title {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--space-8);
+  min-width: 0;
+}
+.channel__title .channel__name {
+  flex: 0 1 auto;
+}
+.channel__muted {
+  display: inline-flex;
+  flex: none;
+  color: var(--color-muted);
+}
+/* The row's ⋯: a sibling of the select button, sharing its grid cell, at the row's end inside its padding and
+   centred on the button (a note under the row does not move it). It shows on hover, on focus and while its
+   options are open, at any width; the unread mark under it is hidden only visually, and a 22 spacer keeps the
+   name clear of it. 22 is the section "+" box. */
+.channel-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+.channel-row > .channel {
+  grid-area: 1 / 1;
+}
+.channel-row__more {
+  grid-area: 1 / 1;
+  align-self: center;
+  justify-self: end;
+  margin-right: var(--space-12);
+}
+.channel-list__section-more {
+  flex: none;
+}
+.channel-row__more,
+.channel-list__section-more {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-muted);
+  cursor: pointer;
+}
+.channel-row:is(:hover, :focus-within, [data-open]) .channel-row__more {
+  display: flex;
+}
+.channel-row:is(:hover, :focus-within, [data-open]):has(.channel-row__more) :is(.channel__unread-dot, .badge) {
+  opacity: 0;
+}
+.channel-row:is(:hover, :focus-within, [data-open]):has(.channel-row__more) .channel::after {
+  content: '';
+  flex: none;
+  width: 22px;
+}
+.channel-row[data-open] .channel:not(.channel--selected) {
+  background: var(--color-surface-raised);
+}
+
+@media (min-width: 728px) {
+  .channel-list[data-dragging] {
+    user-select: none;
+  }
+  .channel-row[data-dragging] > .channel {
+    background: transparent;
+    box-shadow: none;
+    outline: 1px dashed var(--color-border-strong);
+    outline-offset: -1px;
+    transition: none;
+  }
+  .channel-row[data-dragging] > .channel > * {
+    visibility: hidden;
+  }
+  .channel-row[data-dragging] .channel-row__more {
+    display: none;
+  }
+  .channel-drag-ghost {
+    position: fixed;
+    z-index: 7;
+    margin: 0;
+    background: var(--color-surface-raised);
+    box-shadow: var(--shadow-overlay);
+    color: var(--color-text);
+    pointer-events: none;
+  }
+  .channel-drag-ghost .channel__name {
+    color: inherit;
+  }
+  .channel-list__section[data-drop-target] {
+    background: var(--color-accent-wash);
+    border-radius: var(--radius-md);
+    padding-bottom: var(--space-4);
+  }
+}
+
+.channel-row__more:hover,
+.channel-row__more[aria-expanded='true'] {
+  background: var(--color-surface-raised);
+  color: var(--color-text);
+  box-shadow: inset 0 0 0 1px var(--color-border);
+}
+.channel-row__more:focus-visible,
+.channel-list__section-more:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+/* A failed row action leaves a quiet danger line until the next action. */
+.channel-row__note {
+  margin: var(--space-4) 0 0;
+  padding: 0 var(--space-12);
+}
+.channel-row__note,
+.channel-list__section-note {
+  font-size: var(--font-size-meta);
+  line-height: var(--font-line-height-meta);
+  color: var(--color-danger);
+}
+/* The row's menu on a wide window: the look of the Admin's row menu, a direct child of the workspace root,
+   placed against the row's ⋯ (left and top inline). Over the sidebar and the main column,
+   under any dialog or sheet. */
+.conversation-menu {
+  position: absolute;
+  z-index: 1;
+  min-width: 232px;
+  padding: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  background: var(--color-surface-raised);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-overlay);
+}
+.conversation-menu--move {
+  max-width: 232px;
+}
+.conversation-menu__item {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  width: 100%;
+  padding: var(--space-8) var(--space-12);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  font-family: var(--font-family-sans);
+  font-size: var(--font-size-ui);
+  line-height: var(--font-line-height-ui);
+  color: var(--color-text);
+  text-align: left;
+  cursor: pointer;
+}
+.conversation-menu__item--danger {
+  color: var(--color-danger);
+}
+.conversation-menu__item[aria-expanded='true'] {
+  background: var(--color-surface);
+}
+@media (hover: hover) {
+  .conversation-menu__item:not([aria-disabled='true']):hover {
+    background: var(--color-surface);
+  }
+}
+.conversation-menu__item[aria-disabled='true'] {
+  cursor: default;
+  color: var(--color-muted);
+}
+.conversation-menu__item:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+.conversation-move__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.conversation-move__chevron,
+.conversation-move__check {
+  flex: none;
+  display: inline-flex;
+  margin-left: auto;
+}
+.conversation-move__chevron {
+  color: var(--color-muted);
+  transform: rotate(-90deg);
+}
+.conversation-move__check {
+  color: var(--color-accent);
+}
+.conversation-move__sections {
+  max-height: 240px;
+  overflow-y: auto;
+}
+.conversation-move__separator {
+  height: 1px;
+  margin: var(--space-4) 0;
+  background: var(--color-border);
+}
+
+.channel-list__create {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: var(--space-12) var(--space-4) var(--space-4);
+}
+.channel-list__section:first-of-type .channel-list__rename {
+  padding-top: var(--space-8);
+}
+.channel-list__create-input {
+  width: 100%;
+  height: 30px;
+  padding: 0 var(--space-8);
+  border: 1px solid var(--color-accent);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-raised);
+  color: var(--color-text);
+  font: inherit;
+  font-size: var(--font-size-ui);
+  outline: none;
+}
+.channel-list__create-input::placeholder {
+  color: var(--color-muted);
+}
+.channel-list__create-input[aria-invalid='true'] {
+  border-color: var(--color-danger);
+}
+.channel-list__create-error {
+  margin: 0;
+  padding: 0 var(--space-4);
+  color: var(--color-danger);
+  font-size: var(--font-size-meta);
+  line-height: var(--font-line-height-meta);
+}
 
 /* Group conversation block (ADR-094; workspace.md §22.2): the DM avatar's place, with the number of
    participants. The Avatar's background, border and monogram colour (§4.2: the canvas greige does not
@@ -768,6 +1109,33 @@ body {
   margin: 0;
   font-size: var(--font-size-title);
   font-weight: var(--font-weight-medium);
+}
+/* A muted conversation's crossed bell (14, quiet) right after the title, at the lock's distance; on the narrow
+   screen header, --space-8. */
+.channel-header__muted {
+  display: inline-flex;
+  margin-left: var(--space-4);
+  vertical-align: middle;
+  color: var(--color-muted);
+}
+.channel-screen-header .channel-header__muted {
+  margin-left: var(--space-8);
+}
+/* A muted title: the name cuts with the ellipsis and the bell after it stays whole, at both widths. */
+.channel-header__name.channel-header__name--muted,
+.ui-screen-header__title.channel-header__name--muted {
+  display: flex;
+  align-items: center;
+  overflow: visible;
+}
+.channel-header__title-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.channel-header__name--muted .channel-header__muted {
+  flex: none;
 }
 /* Header de canal privado (workspace.md §14 item 5, §6.7; fork 6 do §8.18): cadeado 14 em muted, gap
    --space-4 (a margem do mark, abaixo). */
@@ -1421,6 +1789,128 @@ body {
     transform: rotate(360deg);
   }
 }
+.voice-player {
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  width: 320px;
+  max-width: 100%;
+  gap: var(--space-12);
+  margin-top: var(--space-4);
+  padding: var(--space-8) var(--space-12) var(--space-8) var(--space-8);
+  background: var(--color-surface-raised);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+.voice-player__play,
+.voice-player__retry,
+.voice-player__speed {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.voice-player__disc,
+.voice-player__retry-disc {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-full);
+}
+.voice-player__disc {
+  background: var(--color-accent);
+  color: var(--color-accent-fg);
+}
+.voice-player__disc .message__spinner {
+  border-color: var(--color-accent-fg);
+  border-top-color: transparent;
+}
+.voice-player__retry-disc {
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-muted);
+}
+.voice-player__failure {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--font-size-ui);
+  color: var(--color-danger);
+}
+.voice-player__track {
+  position: relative;
+  display: flex;
+  flex: 1;
+  align-items: center;
+  min-width: 0;
+  height: var(--space-20);
+}
+.voice-player__bar {
+  position: relative;
+  width: 100%;
+  height: var(--space-4);
+  background: var(--color-border);
+  border-radius: var(--radius-full);
+}
+.voice-player__filled,
+.voice-player__thumb {
+  position: absolute;
+  background: var(--color-accent);
+  border-radius: var(--radius-full);
+}
+.voice-player__filled {
+  inset: 0 auto 0 0;
+}
+.voice-player__thumb {
+  top: 50%;
+  width: 10px;
+  height: 10px;
+  transform: translate(-50%, -50%);
+}
+.voice-player__track input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.voice-player__track:has(input:focus-visible),
+.voice-player button:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
+}
+.voice-player__time {
+  flex: none;
+  font-family: var(--font-family-mono);
+  font-size: var(--font-size-meta);
+  color: var(--color-muted);
+}
+.voice-player__chip {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  height: var(--space-24);
+  min-width: 38px;
+  padding: 0 var(--space-8);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-family: var(--font-family-sans);
+  font-size: var(--font-size-meta);
+  font-weight: var(--font-weight-medium);
+}
 .message__status--failed {
   color: var(--color-danger);
 }
@@ -1546,6 +2036,34 @@ body {
    action row), each with its own padding; the card has none. The thread variant (`--compact`) is one
    row: field + attach + icon-only send. The card clips its rows to the radius, except while the
    mention picker is open: that popup hangs above the card. */
+.composer-slot {
+  display: contents;
+}
+.composer-slot[hidden] {
+  display: none;
+}
+.posting-closed {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  min-height: 48px;
+  padding: var(--space-12) var(--space-16);
+  margin: 0 var(--space-16) var(--space-16);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  color: var(--color-muted);
+  font-size: var(--font-size-ui);
+  line-height: var(--font-line-height-ui);
+  box-sizing: border-box;
+}
+.posting-closed svg {
+  flex: none;
+}
+.posting-closed--compact {
+  margin: var(--space-8) var(--space-12) var(--space-12);
+}
+
 .composer {
   position: relative;
   display: flex;
@@ -2310,6 +2828,19 @@ body {
 .channel-management-panel__error {
   font-size: var(--font-size-meta);
   color: var(--color-danger);
+}
+
+.channel-management-panel__posting .ui-segmented {
+  width: fit-content;
+}
+.channel-management-panel__posting-help,
+.channel-management-panel__posting-error {
+  margin: 0;
+  line-height: var(--font-line-height-meta);
+}
+.channel-management-panel__posting-help {
+  font-size: var(--font-size-meta);
+  color: var(--color-muted);
 }
 
 /* ── Member roster (Track U/U2, ADR-029; manifest channel-management §7.3) ────────────────── */
@@ -4016,6 +4547,39 @@ body {
   color: var(--color-accent);
   font-weight: var(--font-weight-medium);
 }
+/* T1 (PLANO-ADMIN §8.27): the organization's mark on top of the navigation, the sidebar's block, read only. */
+.org-admin__brand {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  min-width: 0;
+  margin: 0 0 var(--space-16);
+  padding: 0 var(--space-12);
+}
+.org-admin__brand-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--font-size-ui);
+  line-height: var(--font-line-height-ui);
+  font-weight: var(--font-weight-medium);
+  color: var(--color-text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* N4 desenho (§8.27): the signature at the foot of the navigation, centred, 24 to the bottom (the nav's padding);
+   20px high, raw as a component size (F5). */
+.org-admin__signature {
+  display: flex;
+  justify-content: center;
+  margin-top: auto;
+  padding: var(--space-24) var(--space-12) 0;
+}
+.org-admin__signature-mark {
+  display: block;
+  height: 20px;
+  aspect-ratio: 406 / 133;
+}
 .org-admin__main {
   flex: 1;
   min-width: 0;
@@ -4027,8 +4591,167 @@ body {
   max-width: 880px;
   padding: var(--space-24);
 }
+/* Informações básicas (organization-admin.md §2.4; PLANO-ADMIN §8.27). 300 and 64 raw (§6.1). */
+.admin-org {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-24);
+}
+.admin-org__head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+.admin-org__title {
+  margin: 0;
+  font-size: var(--font-size-title);
+  line-height: var(--font-line-height-title);
+  font-weight: var(--font-weight-medium);
+}
+.admin-org__subtitle {
+  margin: 0;
+  font-size: var(--font-size-ui);
+  line-height: var(--font-line-height-body);
+  color: var(--color-muted);
+}
+.admin-org__grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 300px;
+  gap: var(--space-24);
+  align-items: start;
+}
+.admin-org__form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-24);
+  padding: var(--space-24);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-raised);
+}
+.admin-org__field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+}
+.admin-org__label {
+  margin: 0;
+  font-size: var(--font-size-ui);
+  line-height: var(--font-line-height-ui);
+  font-weight: var(--font-weight-medium);
+  color: var(--color-text);
+}
+.admin-org__input {
+  width: 100%;
+  min-height: var(--density-cotidiano-row-height);
+  padding: var(--space-8) var(--space-12);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-raised);
+  color: var(--color-text);
+  font-family: var(--font-family-sans);
+  font-size: var(--font-size-ui);
+  line-height: var(--font-line-height-ui);
+  outline: none;
+}
+.admin-org__input:focus {
+  border-color: var(--color-accent);
+}
+.admin-org__input[aria-invalid='true'] {
+  border-color: var(--color-danger);
+}
+.admin-org__meta {
+  margin: 0;
+  font-size: var(--font-size-meta);
+  line-height: var(--font-line-height-meta);
+  color: var(--color-muted);
+}
+.admin-org__error {
+  margin: 0;
+  font-size: var(--font-size-meta);
+  line-height: var(--font-line-height-meta);
+  color: var(--color-danger);
+}
+.admin-org__logo {
+  display: flex;
+  align-items: center;
+  gap: var(--space-16);
+}
+.admin-org__logo-side {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+  min-width: 0;
+}
+.admin-org__logo-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+}
+.admin-org__quiet {
+  appearance: none;
+  padding: var(--space-4) var(--space-8);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-muted);
+  cursor: pointer;
+  font-family: var(--font-family-sans);
+  font-size: var(--font-size-ui);
+  line-height: var(--font-line-height-ui);
+  font-weight: var(--font-weight-medium);
+}
+.admin-org__quiet:hover {
+  color: var(--color-text);
+  background: var(--color-surface);
+}
+.admin-org__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  padding-top: var(--space-16);
+  border-top: 1px solid var(--color-border);
+}
+.admin-org__status {
+  flex: 1;
+  margin: 0;
+  font-size: var(--font-size-ui);
+  line-height: var(--font-line-height-ui);
+  color: var(--color-muted);
+}
+.admin-org__status.admin-org__error {
+  color: var(--color-danger);
+}
+.admin-org__preview {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+}
+.admin-org__previews {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+}
+/* Each card carries its appearance (data-theme), so its own colours are set here, not inherited. */
+.admin-org__preview-card {
+  overflow: hidden;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  color: var(--color-text);
+}
+.admin-org__preview-brand {
+  border-bottom: 0;
+}
+/* The 64px tile of the form (§2.4 item 4), the BrandTile at another size. */
+.sidebar__brand-tile.brand-tile--large {
+  width: 64px;
+  height: 64px;
+  font-size: var(--font-size-display);
+}
 .org-admin__back:focus-visible,
 .org-admin__nav-item:focus-visible,
+.admin-org__quiet:focus-visible,
 .admin-overview__card:focus-visible,
 .admin-overview__link:focus-visible,
 .admin-people__pill:focus-visible,
@@ -4415,6 +5138,64 @@ body {
   color: var(--color-muted);
 }
 
+/* Grupos (organization-admin.md §8.8–8.9). The fractions and 120px are adjudicated layout values. */
+.admin-groups__grid {
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1.4fr) 120px var(--density-touch-floor);
+}
+.admin-groups__tile {
+  flex: none;
+  width: var(--density-cotidiano-avatar);
+  height: var(--density-cotidiano-avatar);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border-strong);
+  color: var(--color-muted);
+}
+.admin-groups__name--off {
+  color: var(--color-muted);
+}
+.admin-groups__handle,
+.admin-groups__desc,
+.admin-groups__chosen-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.admin-groups__handle {
+  font-size: var(--font-size-meta);
+  line-height: var(--font-line-height-meta);
+  color: var(--color-muted);
+}
+.admin-groups__desc,
+.admin-groups__members {
+  font-size: var(--font-size-ui);
+  line-height: var(--font-line-height-ui);
+}
+.admin-groups__desc {
+  min-width: 0;
+  color: var(--color-muted);
+}
+.admin-groups__off {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  font-size: var(--font-size-meta);
+  line-height: var(--font-line-height-meta);
+  font-weight: var(--font-weight-medium);
+  color: var(--color-muted);
+}
+.admin-groups__off::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--color-muted);
+  box-sizing: border-box;
+}
+
 /* ── "Agentes" da Admin (organization-admin.md §8.3 items 5, 6 and 11; ADR-120 Proposto). The table is Pessoas's
    with the Conversas column at 140 (raw, as layout). The policy switch is local markup (DS8, two uses, below the
    tier's bar of ADR-036): 40×24 with an 18 knob, 3 in and 19 when on, raw as control measures; no shadow on the
@@ -4660,6 +5441,16 @@ body {
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-overlay);
+}
+.operator-picker--overlay {
+  position: relative;
+}
+.operator-picker--overlay .operator-picker__options {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(100% + var(--space-4));
+  z-index: 2;
 }
 .operator-picker__option {
   display: flex;
@@ -5510,6 +6301,21 @@ button.user-profile__chip:hover {
   .channel-management-panel__member-remove {
     min-height: var(--density-touch-floor);
   }
+  .voice-player__play,
+  .voice-player__retry {
+    width: var(--density-touch-floor);
+    /* Center the 32px disc in the 44px hit area without growing its layout footprint. */
+    margin: calc(var(--space-16) - var(--density-touch-floor) / 2);
+  }
+  .voice-player__speed {
+    min-width: var(--density-touch-floor);
+  }
+  .voice-player__play,
+  .voice-player__retry,
+  .voice-player__speed,
+  .voice-player__track {
+    height: var(--density-touch-floor);
+  }
 }
 
 /* prefers-reduced-motion (PLANO §0.2): movement orients, never entertains — collapse it. */
@@ -6158,6 +6964,110 @@ button.user-profile__chip:hover {
   max-width: 320px;
   gap: var(--space-8);
 }
+.admin-groups__dialog[data-size='gestao'] {
+  width: 320px;
+  gap: var(--space-16);
+}
+.admin-groups__body,
+.admin-groups__member-field {
+  display: flex;
+  flex-direction: column;
+}
+.admin-groups__body {
+  gap: var(--space-16);
+}
+.admin-groups__member-field {
+  gap: var(--space-4);
+}
+.admin-groups__input {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  min-height: var(--density-cotidiano-row-height);
+  padding: 0 var(--space-12);
+  background: var(--color-surface-raised);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-ui);
+  line-height: var(--font-line-height-ui);
+  color: var(--color-text);
+}
+.ui-field[data-error] .admin-groups__input {
+  border-color: var(--color-danger);
+}
+.admin-groups__control {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-text);
+  font: inherit;
+}
+.admin-groups__control::placeholder,
+.admin-groups__at {
+  color: var(--color-muted);
+}
+.admin-groups__control:focus-visible,
+.admin-groups__remove:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+.admin-groups__at {
+  flex: none;
+}
+.admin-groups__chosen {
+  list-style: none;
+  margin: 0;
+  padding: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  max-height: 176px;
+  overflow-y: auto;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+}
+.admin-groups__chosen li {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  min-height: var(--density-gestao-row-height);
+  padding: 0 var(--space-4) 0 var(--space-8);
+  font-size: var(--font-size-ui);
+  line-height: var(--font-line-height-ui);
+  color: var(--color-text);
+}
+.admin-groups__chosen-name {
+  flex: 1;
+  min-width: 0;
+}
+.admin-groups__remove {
+  flex: none;
+  padding: var(--space-4) var(--space-8);
+  border: 0;
+  background: transparent;
+  border-radius: var(--radius-sm);
+  font: inherit;
+  font-size: var(--font-size-meta);
+  line-height: var(--font-line-height-meta);
+  font-weight: var(--font-weight-medium);
+  color: var(--color-muted);
+  cursor: pointer;
+}
+.admin-groups__remove:hover {
+  color: var(--color-text);
+  background: var(--color-surface-raised);
+}
+.admin-groups__error {
+  margin: 0;
+  font-size: var(--font-size-meta);
+  line-height: var(--font-line-height-meta);
+  color: var(--color-danger);
+}
+.admin-groups__error--save {
+  margin-bottom: calc(var(--space-8) * -1);
+}
 .ui-dialog__header {
   display: flex;
   align-items: center;
@@ -6326,4 +7236,262 @@ button.user-profile__chip:hover {
 .channel-management-panel__member-pending {
   font-size: var(--font-size-meta);
   color: var(--color-muted);
+}
+
+.composer__actions-right {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+}
+
+.composer__field[hidden],
+.composer__line[hidden] {
+  display: none;
+}
+
+.composer-voice__bar {
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  min-height: 60px;
+  padding: var(--space-8) var(--space-12);
+}
+
+.composer-voice__recording {
+  gap: var(--space-8);
+}
+
+.composer-voice__preview {
+  gap: var(--space-12);
+}
+
+.composer-voice__progress {
+  display: contents;
+}
+
+.composer-voice__quiet,
+.composer-voice__stop {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border-radius: var(--radius-md);
+  cursor: pointer;
+}
+
+.composer-voice__quiet {
+  width: 34px;
+  height: 34px;
+  border: 0;
+  background: transparent;
+  color: var(--color-muted);
+}
+
+.composer-voice__quiet:hover:enabled {
+  background: var(--color-surface);
+  color: var(--color-text);
+}
+
+.composer-voice__quiet:disabled,
+.composer-voice__stop:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.composer-voice__stop {
+  width: var(--density-touch-floor);
+  height: var(--density-touch-floor);
+  margin-left: auto;
+  border: 1px solid var(--color-border-strong);
+  background: var(--color-surface);
+  color: var(--color-text);
+}
+
+.composer-voice__bar button:focus-visible,
+.composer-voice__quiet:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+.composer-voice__dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin-left: var(--space-4);
+  border-radius: var(--radius-full);
+  background: var(--color-danger);
+  animation: composer-voice-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes composer-voice-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .composer-voice__dot {
+    animation: none;
+  }
+}
+
+.composer-voice__timer {
+  font-family: var(--font-family-mono);
+  font-size: var(--font-size-ui);
+  color: var(--color-text);
+}
+
+.composer-voice__limit,
+.composer-voice__note {
+  font-size: var(--font-size-meta);
+  line-height: var(--font-line-height-meta);
+  color: var(--color-muted);
+}
+
+.composer-region > .composer:has(~ .composer-voice__note, + .composer__group-warning:not(:empty)) {
+  margin-bottom: 0;
+}
+
+.composer-voice__note {
+  margin: var(--space-8) var(--space-16) var(--space-16);
+  padding: 0 var(--space-4);
+}
+
+.composer--compact ~ .composer-voice__note {
+  margin-inline: var(--space-12);
+  margin-bottom: var(--space-12);
+}
+
+.composer-voice__note[role='alert'] {
+  color: var(--color-danger);
+}
+
+/* Mention groups (workspace.md §45.4). */
+.composer__group-tile,
+.group-detail__tile {
+  box-sizing: border-box;
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: var(--density-gestao-avatar);
+  height: var(--density-gestao-avatar);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-muted);
+}
+.composer__group-label {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-8);
+  flex: 1;
+  min-width: 0;
+}
+.composer__group-handle {
+  font-weight: var(--font-weight-medium);
+}
+.composer__group-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.composer__group-count {
+  flex: none;
+}
+.composer__group-name,
+.composer__group-count,
+.composer__group-warning,
+.group-detail__meta {
+  color: var(--color-muted);
+  font-size: var(--font-size-meta);
+  line-height: var(--font-line-height-meta);
+}
+.composer__group-warning:not(:empty) {
+  margin: var(--space-8) var(--space-16) var(--space-16);
+  padding: 0 var(--space-4);
+}
+.composer--compact + :where(.composer__group-warning):not(:empty) {
+  margin-inline: var(--space-12);
+  margin-bottom: var(--space-12);
+}
+.composer__group-warning:not(:empty):has(+ .composer-voice__note) {
+  margin-bottom: 0;
+}
+.group-mention__anchor {
+  position: relative;
+  display: inline-block;
+}
+button.group-mention {
+  all: unset;
+  cursor: pointer;
+  color: var(--color-accent);
+  font-weight: var(--font-weight-medium);
+  border-radius: var(--radius-sm);
+}
+button.group-mention:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+@media (hover: hover) {
+  button.group-mention:hover {
+    text-decoration: underline;
+  }
+}
+.group-mention--off {
+  color: var(--color-text);
+  font-weight: var(--font-weight-regular);
+}
+.group-mention__popover {
+  position: fixed;
+  z-index: 6;
+  box-sizing: border-box;
+  width: 280px;
+  max-width: 100vw;
+  padding: var(--space-12);
+  overflow-y: auto;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-raised);
+  box-shadow: var(--shadow-overlay);
+}
+.group-detail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+  color: var(--color-text);
+  font-size: var(--font-size-ui);
+  font-weight: var(--font-weight-regular);
+  line-height: var(--font-line-height-ui);
+  overflow-wrap: anywhere;
+}
+.group-detail__header,
+.group-detail li {
+  display: flex;
+  align-items: center;
+  gap: var(--space-12);
+}
+.group-detail__tile {
+  width: var(--density-cotidiano-avatar);
+  height: var(--density-cotidiano-avatar);
+}
+.group-detail__name {
+  font-weight: var(--font-weight-medium);
+}
+.group-detail__description {
+  margin: 0;
+  color: var(--color-muted);
+}
+.group-detail__divider {
+  border-top: 1px solid var(--color-border);
+}
+.group-detail ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.group-detail li {
+  min-height: var(--density-gestao-row-height);
+  gap: var(--space-8);
 }

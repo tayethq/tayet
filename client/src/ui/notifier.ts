@@ -96,8 +96,9 @@ export function shouldNotify(message: Message, channel: Channel): boolean {
   return !message.mine && (everyMessage(channel) || message.mentionsMe)
 }
 
-// The conversations where every message is for the reader: a DM and a group (ADR-094 dec. 10).
-const everyMessage = (channel: Channel): boolean => channel.kind === 'dm' || channel.kind === 'group'
+// The conversations where every message is for the reader: a DM and a group (ADR-094 dec. 10). A muted one
+// notifies only a mention, like a channel.
+const everyMessage = (channel: Channel): boolean => (channel.kind === 'dm' || channel.kind === 'group') && !channel.muted
 
 
 // Dec. 5: what the notification says about the body — product copy, never a payload.

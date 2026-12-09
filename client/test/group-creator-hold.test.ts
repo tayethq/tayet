@@ -63,6 +63,7 @@ function fakeRoom(roomId: string) {
       roomId,
       getStateEvents: (type: string, key?: string) => (key === '' ? (state[type] ?? null) : key === undefined ? [] : null),
       maySendStateEvent: () => true,
+      maySendEvent: () => true,
     },
   }
   const setMember = (userId: string, membership: string): void => {

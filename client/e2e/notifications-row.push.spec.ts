@@ -5,9 +5,9 @@ import { AFTER_RELOGIN_404, BACKUP_LOOKUPS_WHY, backupLookupsCap, ConsoleLedger,
 import { pinAppLocale, signIn } from './support/login'
 import { accountSettings, closeAccount, signInAgain } from './support/account'
 import { deleteSharedRooms } from './support/rooms'
-import { FAKE_PUSH_FLAG, fakePushManager } from './support/push'
+import { FAKE_PUSH_FLAG, FAKE_PUSH_NEXT, fakePushManager, type FakePushRecord } from './support/push'
 import { pushersOf } from './support/server-facts'
-import { dmWith, orgChannel, send, startDm, title } from './support/workspace'
+import { dmWith, expectTabTitle, orgChannel, send, startDm, title } from './support/workspace'
 import { ACCOUNT, DEVICE_NOTIFICATIONS, LIST, SESSION } from './support/labels'
 
 // ADR-117, addendum of 26/Nov/2026 (PR 5b of the push track): the "Notificações" row of "Sua conta", the list's
@@ -130,7 +130,7 @@ test('the "Notificações" row: on by the row and by the prompt, off, and the si
       await send(pageO, text)
       await expect.poll(async () => (await shownBy(ctxN)).some((n) => n.body === text)).toBe(true)
       // The tab's title counts what notifies (ADR-073 dec. 7): the DM's one unread.
-      await expect.poll(() => pageN.title()).toBe('(1) Tayet')
+      await expectTabTitle(pageN, 1)
       await expect.poll(() => receiver.arrivals.some((p) => p.endsWith(`/nina-${ts}`))).toBe(true)
       await closeAll(ctxN)
       const row = await section(pageN)
@@ -150,7 +150,7 @@ test('the "Notificações" row: on by the row and by the prompt, off, and the si
       const text = `after off ${ts}`
       await send(pageO, text)
       // Read on nina's side: the title counts the DM's second unread.
-      await expect.poll(() => pageN.title()).toBe('(2) Tayet')
+      await expectTabTitle(pageN, 2)
       await pageN.waitForTimeout(SETTLE_MS)
       expect(await shownBy(ctxN)).toEqual([])
       // Off is a choice: the prompt does not come back.
@@ -217,5 +217,57 @@ test('the "Notificações" row: on by the row and by the prompt, off, and the si
   } finally {
     await ctxO.close()
     await ctxN.close()
+  }
+})
+
+test('replaces the browser subscription and server pusher after a build key change', async ({ browser }) => {
+  test.setTimeout(300_000)
+  // The first case leaves a DM whose encrypted history Nina's new device would ask the key backup for.
+  await deleteSharedRooms(NINA_NAME, OMAR_NAME)
+  const ts = Date.now()
+  const old = fabricatedSubscription(receiver.endpoint(`nina-old-${ts}`))
+  const replacement = fabricatedSubscription(receiver.endpoint(`nina-new-${ts}`))
+  const ctx = await browser.newContext()
+  // Nina boots twice on this page, once at login and once after the key change.
+  const consoleN = new ConsoleLedger('nina', [...FIRST_LOGIN_404, ...recognizedSet404(2)])
+  try {
+    await ctx.grantPermissions(['notifications'])
+    await ctx.addInitScript(fakePushManager, old)
+    const page = await ctx.newPage()
+    consoleN.watch(page, 'N')
+    await pinAppLocale(page)
+    await signIn(page, NINA)
+    await page.getByRole('button', { name: LIST.enableNotifications }).click()
+    await expect.poll(() => serverHolds(old.endpoint)).toBe(true)
+
+    const buildKey = await page.evaluate(({ flag, next, replacement }) => {
+      const stored = JSON.parse(localStorage.getItem(flag)!) as FakePushRecord
+      const buildKey = stored.key
+      if (!buildKey?.length) throw new Error('The fake did not capture the build key')
+      const oldKey = buildKey.slice()
+      oldKey[oldKey.length - 1] = oldKey[oldKey.length - 1]! ^ 1
+      localStorage.setItem(flag, JSON.stringify({ ...stored, key: oldKey }))
+      sessionStorage.setItem(next, JSON.stringify(replacement))
+      return buildKey
+    }, { flag: FAKE_PUSH_FLAG, next: FAKE_PUSH_NEXT, replacement })
+
+    await page.reload()
+    await expect(title(page)).toBeVisible()
+    await expect.poll(() => page.evaluate(async () => {
+      const registration = await navigator.serviceWorker.getRegistration()
+      const sub = await registration?.pushManager.getSubscription()
+      const key = sub?.options.applicationServerKey
+      return sub && { endpoint: sub.endpoint, key: key ? Array.from(new Uint8Array(key)) : null }
+    })).toEqual({ endpoint: replacement.endpoint, key: buildKey })
+    await expect.poll(() => serverHolds(replacement.endpoint)).toBe(true)
+
+    await page.getByRole('button', { name: ACCOUNT.dialog }).click()
+    await page.getByRole('button', { name: SESSION.signOut }).click()
+    await expect(page.getByRole('button', { name: SESSION.signInAgain })).toBeVisible()
+    await expect.poll(serverEmpty).toBe(true)
+    expect(await fakeSubscribed(page)).toBe(false)
+    consoleN.expectClean()
+  } finally {
+    await ctx.close()
   }
 })

@@ -25,6 +25,7 @@ import {
   type Thread,
   type RoomMember,
   type RoomState,
+  type StateEvents,
   type IEvent,
   type IRoomTimelineData,
   type AccountDataEvents,
@@ -55,8 +56,11 @@ import {
 import type {
   AclOptions,
   DomainEvent,
+  SectionId,
+  Sections,
   ConnectionState,
   ChannelAbilities,
+  ChannelPosting,
   Unsubscribe,
   OutgoingBody,
   SendOpts,
@@ -73,6 +77,10 @@ import type {
   NewPerson,
   NewAgent,
   AgentPolicy,
+  OrgProfile,
+  OrgProfileDraft,
+  MentionGroup,
+  MentionGroupDraft,
   AgentPatch,
   OrgAccess,
   OrgAgent,
@@ -105,6 +113,7 @@ import type {
   Device,
   ChannelId,
   UserId,
+  MentionGroupId,
   MessageId,
   MediaRef,
   AccessId,
@@ -161,14 +170,17 @@ import {
   buildApprovalAnswerContent,
   buildFormSubmissionContent,
   buildAttachmentContent,
+  MAX_VOICE_DURATION_MS,
   buildEditContent,
   buildReactionContent,
   buildTextContent,
+  groupMentionHandles,
+  MENTION_GROUPS_MAX,
   type AttachmentMedia,
   type FormSubmissionLabel,
 } from '@tayet/shared/internal'
 import { LocalMediaRegistry } from './local-media'
-import { createEscrowClient, createPeopleClient, type EscrowClient, type PeopleClient } from './escrow-client'
+import { createEscrowClient, createPeopleClient, type EscrowClient, type GroupWriteOutcome, type PeopleClient } from './escrow-client'
 import {
   consultCustody,
   CustodyReconsult,
@@ -195,11 +207,16 @@ import {
   AgentPolicyError,
   ConnectionError,
   LastAdminError,
+  LogoFormatError,
+  LogoTooLargeError,
   NameInUseError,
   NotMemberError,
   NotOperatorError,
   OperatesAgentsError,
   OrgAccessDeniedError,
+  OrgNameError,
+  MentionGroupDraftError,
+  MentionGroupHandleTakenError,
   PeopleUnavailableError,
   PersonExistsError,
   RateLimitedError,
@@ -238,6 +255,15 @@ import {
   undecryptedArrival,
   AGENT_POLICY_EVENT,
   agentPolicyOf,
+  ORG_PROFILE_EVENT,
+  MENTION_GROUP_EVENT,
+  MENTION_GROUP_HANDLE,
+  MENTION_GROUP_NAME_MAX,
+  MENTION_GROUP_DESCRIPTION_MAX,
+  mentionGroupOf,
+  orgProfileOf,
+  ORG_LOGO_MAX_BYTES,
+  ORG_LOGO_TYPES,
 } from '@tayet/shared/internal'
 import { ApprovalAggregator, PendingAnswers, answerFactOf, answeredCardOf, editFactOf, fetchAnswerPage, fetchEditPage, takesAnswer, type PendingAnswer } from './approval-state'
 import { AwaitingApprovals } from './awaiting-approvals'
@@ -248,6 +274,7 @@ import { FormReplies, FormSession, fetchFormPage, formRelatedOf, realClock, type
 import { isReaderCopy } from './anchored-state'
 import { ensureFoldRules } from './fold-rules'
 import { PushRuleKeeper, type ConversationTag } from './push-rules'
+import { SECTIONS_KEY, SectionStore } from './sections'
 import { assertSubscription, notificationTarget, registerSubscription, unregisterSubscription } from './device-notifications'
 import { isAgentColor, normalizeName } from '@tayet/shared/internal'
 
@@ -270,8 +297,25 @@ const NO_CHANNEL_ABILITIES: ChannelAbilities = Object.freeze({
   addPeople: false,
   removePeople: false,
   setRoles: false,
+  setPosting: false,
   archive: false,
 })
+
+const POSTING_DEADLINE_MS = 15_000
+
+function postingPowerLevels(room: Room): StateEvents[EventType.RoomPowerLevels] {
+  return room.currentState.getStateEvents(EventType.RoomPowerLevels, '')?.getContent() ?? {}
+}
+
+function postingEventLevels(events: unknown): Record<string, number> {
+  if (events === null || typeof events !== 'object') return {}
+  const prototype = Object.getPrototypeOf(events)
+  return prototype === Object.prototype || prototype === null ? events as Record<string, number> : {}
+}
+
+function safeLevel(value: number | undefined): number | undefined {
+  return Number.isSafeInteger(value) ? value : undefined
+}
 
 // ADR-086 (Proposto) dec. 1: the reserved agent localpart — `a-` + 12 of lowercase base32, the
 // alphabet of the escrow's random localparts (sibling of the `u-` of ADR-083). Only the escrow creates it.
@@ -447,7 +491,10 @@ function channelKeyOf(e: DomainEvent): string | undefined {
     case 'account.accessRecognized':
     case 'device.attention':
     case 'people.changed':
+    case 'sections.changed':
     case 'agentPolicy.changed':
+    case 'orgProfile.changed':
+    case 'mentionGroups.changed':
     case 'approvals.awaiting':
       return undefined
     // ADR-056: presence is a fact of the person, not of any membership — global stream only,
@@ -642,14 +689,36 @@ export class MatrixGateway {
   // internal to the SDK (its crypto outgoing-request loop) are not tracked here.
   private readonly inflight = new Set<Promise<unknown>>()
 
-  // ADR-117 dec. 2: the marked room rule of each direct conversation and group (push-rules.ts). Reset on connect and
-  // disconnect.
+  private readonly sections = new SectionStore({
+    write: (content, abortSignal) => {
+      const client = this.require()
+      const user = client.getUserId()
+      if (!user) throw new Error('ACL not connected')
+      const path = `/user/${encodeURIComponent(user)}/account_data/${SECTIONS_KEY}`
+      return client.http.authedRequest(Method.Put, path, undefined, content, { abortSignal })
+    },
+    joined: (room) => this.client?.getRoom(room)?.getMyMembership() === 'join',
+    channelId: brandChannelId,
+    emit: (sections) => this.emit({ t: 'sections.changed', sections }),
+  })
+
+  // ADR-117 dec. 2: the marked room rule of each direct conversation and group, the mute rule and its
+  // gestures (push-rules.ts). Reset on connect and disconnect.
   private readonly pushRules = new PushRuleKeeper({
     client: () => (this.live && !this.sessionLost ? this.client : undefined),
     desired: () => this.desiredPushRules(),
+    facts: (roomId) => {
+      const room = this.client?.getRoom(roomId)
+      return { joined: room?.getMyMembership() === 'join', tag: room ? this.conversationTag(room, this.ctx()) : undefined }
+    },
+    written: (roomId) => this.publishMuteState(roomId),
     telemetry: { untranslated: (e) => this.opts.telemetry.untranslated(e) },
     detach: (work) => this.detach(work),
   })
+  // The conversations last published as muted. Its baseline is taken when the session is ready and
+  // it is cleared when the session ends.
+  private readonly publishedMuted = new Set<string>()
+  private readonly powerLevelRooms = new Set<string>()
   // ADR-117 dec. 6: the key of the subscription this session registered (enableDeviceNotifications), so that
   // disable and signOut remove it. Cleared on disconnect.
   private registeredSubscription: string | undefined
@@ -766,6 +835,20 @@ export class MatrixGateway {
   // out only on a change).
   private writtenPolicy: AgentPolicy | undefined
   private reportedPolicy: AgentPolicy | undefined
+  // ADR-118 (Proposto) dec. 7 (E4): the last public read of the organization profile that answered (a guest's
+  // source, or a member's before #all is joined), the read's generation (a read from a torn-down session, or one
+  // overtaken by a newer read, is dropped), and the last profile reported on the stream (name and logo hash).
+  private publicOrgProfile: { name: string | null; logo: string | null } | undefined
+  private orgProfileRead = 0
+  private reportedOrgProfile: string | undefined
+  // The logo downloaded, as a local object address, with the hash it is of; the hash being downloaded. A new
+  // download happens only when the profile names a hash that is neither (E4: "baixa de novo o logo só quando o hash
+  // muda"). The old address is revoked when a new one replaces it, when the logo goes, and with the session.
+  private orgLogo: { hash: string; url: string } | undefined
+  private orgLogoLoading: string | undefined
+  // A hash whose download failed is not tried again until a new profile arrives (a state event, a public read).
+  private orgLogoFailed: string | undefined
+  private orgSession = 0
 
   // Devices the user has already acknowledged a new-access notification for (ADR-018 §4). Seeded
   // from account data at connect (read BEFORE the first device-list delta — PF-2 cold-start
@@ -938,13 +1021,13 @@ export class MatrixGateway {
     }
     if (e.t === 'channel.removed') this.awaiting.updateAll()
     // ADR-117 dec. 2: each conversation that enters, changes or leaves is checked against its rule (no request when
-    // nothing differs). A removed room still joined (archived) keeps its rule, as the next sweep would.
+    // nothing differs). A removed room still joined (archived) keeps its rule, as the next sweep would. A
+    // room the session left is always read from the server, whatever the cached rules say.
     if (e.t === 'channel.added' || e.t === 'channel.changed') {
-      const kind = e.channel.kind
-      this.pushRules.check(channelIdToRaw(e.channel.id), kind === 'dm' ? 'direct' : kind === 'group' ? 'group' : undefined)
+      this.pushRules.check(channelIdToRaw(e.channel.id))
     } else if (e.t === 'channel.removed') {
-      const room = this.client?.getRoom(channelIdToRaw(e.channelId))
-      this.pushRules.check(channelIdToRaw(e.channelId), room ? this.conversationTag(room, this.ctx()) : undefined)
+      const roomId = channelIdToRaw(e.channelId)
+      this.pushRules.check(roomId, { left: this.client?.getRoom(roomId)?.getMyMembership() !== 'join' })
     }
   }
 
@@ -953,6 +1036,82 @@ export class MatrixGateway {
     if (room.getMyMembership() !== 'join') return undefined
     if (ctx.isDm(room.roomId)) return 'direct'
     return isGroupConversation(room, ctx) ? 'group' : undefined
+  }
+
+  private postingOf(room: Room, ctx: Ctx): { postingRestricted?: true; cannotPost?: true } {
+    if (room.getMyMembership() !== 'join' || ctx.isDm(room.roomId) || isGroupConversation(room, ctx)) return {}
+    const type = room.hasEncryptionStateEvent() ? EventType.RoomMessageEncrypted : EventType.RoomMessage
+    const content = postingPowerLevels(room)
+    const events = postingEventLevels(content.events)
+    const required = safeLevel(events[type]) ?? safeLevel(content.events_default) ?? 0
+    const usersDefault = safeLevel(content.users_default) ?? 0
+    const me = ctx.myUserId
+    return {
+      ...(required > usersDefault && { postingRestricted: true }),
+      ...(me && !room.currentState.maySendEvent(type, me) && { cannotPost: true }),
+    }
+  }
+
+  private toChannel(room: Room, ctx: Ctx): Channel {
+    return {
+      ...roomToChannel(room, ctx),
+      ...(this.pushRules.isMuted(room.roomId) && { muted: true }),
+      ...this.postingOf(room, ctx),
+    }
+  }
+
+  // The channel an event hands out: its mute state becomes the published one.
+  private toPublishedChannel(room: Room, ctx: Ctx): Channel {
+    const channel = this.toChannel(room, ctx)
+    if (channel.muted) this.publishedMuted.add(room.roomId)
+    else this.publishedMuted.delete(room.roomId)
+    return channel
+  }
+
+  // The rooms the session is in whose mute state differs from the published one get a
+  // channel.changed, archived ones included (it carries `archived`, so the screen routes it).
+  private refreshMuted(): void {
+    const client = this.client
+    if (!client) return
+    for (const room of client.getRooms()) {
+      if (room.getMyMembership() !== 'join' || room.isSpaceRoom()) {
+        this.publishedMuted.delete(room.roomId)
+        continue
+      }
+      if (this.pushRules.isMuted(room.roomId) !== this.publishedMuted.has(room.roomId)) this.publishMuteState(room.roomId)
+    }
+  }
+
+  private publishMuteState(roomId: string): void {
+    const room = this.client?.getRoom(roomId)
+    if (!room || room.getMyMembership() !== 'join' || room.isSpaceRoom() || this.heldGroupRooms.has(roomId)) return
+    this.emit({ t: 'channel.changed', channel: this.toPublishedChannel(room, this.ctx()) })
+  }
+
+  private takeMutedBaseline(): void {
+    this.publishedMuted.clear()
+    for (const room of this.client?.getRooms() ?? []) {
+      if (room.getMyMembership() === 'join' && this.pushRules.isMuted(room.roomId)) this.publishedMuted.add(room.roomId)
+    }
+  }
+
+  // The connection's push rules, once the client is ready: the fold rules, the marked room rules and the mute state.
+  private startPushRules(client: MatrixClient): void {
+    // ADR-091 dec. 10: the rules that keep answers and panels out of the unread count.
+    // Fire-and-forget and tolerant: a failure is signalled, never a connect failure. Its read of the rules replaces
+    // the SDK's cached rules with no event, so the mute state is computed again when it settles.
+    this.detach(
+      ensureFoldRules(client, this.opts.telemetry).then(() => {
+        if (this.client === client) this.refreshMuted()
+      }),
+    )
+
+    // ADR-117 dec. 2: the one full sweep of the marked room rules per connection, with the same discipline: tracked,
+    // never a connect failure. From here on each channel event checks its own room. Then the baseline
+    // of the muted conversations, from the rules the SDK loaded.
+    this.pushRules.reset()
+    this.takeMutedBaseline()
+    this.pushRules.sweep()
   }
 
   private desiredPushRules(): Map<string, ConversationTag> {
@@ -1255,14 +1414,7 @@ export class MatrixGateway {
     // the join completes the →join transition emits channel.added and the channel reaches the stream.
     this.detach(this.joinOrgChannel())
 
-    // ADR-091 dec. 10: the rules that keep answers and panels out of the unread count.
-    // Fire-and-forget and tolerant: a failure is signalled, never a connect failure.
-    this.detach(ensureFoldRules(client, this.opts.telemetry))
-
-    // ADR-117 dec. 2: the one full sweep of the marked room rules per connection, with the same discipline: tracked,
-    // never a connect failure. From here on each channel event checks its own room.
-    this.pushRules.reset()
-    this.pushRules.sweep()
+    this.startPushRules(client)
 
     // Passive new-access detection (ADR-018 / D2): fire-and-forget after the first sync. It reads
     // the recognized set from account data BEFORE wiring/scanning (PF-2 cold-start ordering), then
@@ -1273,6 +1425,11 @@ export class MatrixGateway {
     // (bootstrapSecretStorage needs the account-data echo, PF-2 item 1) and NEVER awaited —
     // custody is a hard dependency of history recovery, not of login (§0.2 item 1).
     this.startKeyRecovery(client, accessToken)
+    // The organization profile when the app opens. The org client is born just above, after the first sync, so
+    // whatever that sync handed over before it existed is read again here: a session without #all reads the public
+    // route, a member of #all fetches the logo its state names. The connection coming back goes through
+    // reportConnection.
+    this.openOrgProfile()
 
     // OIDC cria um device por login SEM display_name (§8.L22). Sem isso a lista de acessos cairia
     // pro id cru (o vazamento de P1 que o deviceToDomain agora recusa). Damos ao device um rótulo
@@ -2075,6 +2232,7 @@ export class MatrixGateway {
         isOutsideOrgKind(org?.currentState.getStateEvents(ORG_MEMBER_EVENT, member.userId.slice(1))?.getContent().kind)
       ) {
         this.emit({ t: 'people.changed' })
+        if (member.roomId === org?.roomId) this.emit({ t: 'mentionGroups.changed' })
       }
       const role = member.membership === 'join' ? roleOf(member.powerLevel, this.kindOf(member.userId)) : null
       this.emit({
@@ -2117,7 +2275,7 @@ export class MatrixGateway {
         this.noteDirectMarker(room)
         if (this.openings.size > 0 || this.openedGroupRooms.has(room.roomId) || this.openedDirectRooms.has(room.roomId))
           this.holdGroupRoom(room.roomId)
-        else this.emit({ t: 'channel.added', channel: roomToChannel(room, this.ctx(room)) })
+        else this.emit({ t: 'channel.added', channel: this.toPublishedChannel(room, this.ctx(room)) })
         this.sendEntryReceipt(room)
       } else if (prevMembership === 'join' && (membership === 'leave' || membership === 'ban')) {
         this.emit({ t: 'channel.removed', channelId: brandChannelId(room.roomId) })
@@ -2143,9 +2301,14 @@ export class MatrixGateway {
         if (room) this.emitChannelChanged(room)
         return
       }
+      if (event.getType() === EventType.RoomPowerLevels) {
+        this.powerLevelRooms.add(state.roomId)
+        return
+      }
       if (event.getType() === ORG_MEMBER_EVENT) {
         if (state.roomId === this.joinedOrgChannel()?.roomId) {
           this.emit({ t: 'people.changed' })
+          this.emit({ t: 'mentionGroups.changed' })
           // ADR-120 (Proposto) dec. 9: the person of an exit is resolved at read time against the operator.
           const key = event.getStateKey()
           if (key) for (const roomId of this.agentExits.roomsWith(`@${key}`)) this.emitAgentExits(roomId)
@@ -2157,6 +2320,14 @@ export class MatrixGateway {
           this.writtenPolicy = undefined
           this.reportPolicy()
         }
+        return
+      }
+      if (event.getType() === ORG_PROFILE_EVENT) {
+        if (state.roomId === this.joinedOrgChannel()?.roomId && event.getStateKey() === '') this.reportOrgProfile(true)
+        return
+      }
+      if (event.getType() === MENTION_GROUP_EVENT) {
+        if (state.roomId === this.joinedOrgChannel()?.roomId) this.emit({ t: 'mentionGroups.changed' })
         return
       }
       if (event.getType() === 'm.room.canonical_alias') this.checkOrgChannel()
@@ -2176,7 +2347,7 @@ export class MatrixGateway {
       } else if (prevEvent?.getContent()?.active === true) {
         const room = this.client.getRoom(state.roomId)
         if (!room || room.getMyMembership() !== 'join' || room.isSpaceRoom()) return
-        this.emit({ t: 'channel.added', channel: roomToChannel(room, this.ctx(room)) })
+        this.emit({ t: 'channel.added', channel: this.toPublishedChannel(room, this.ctx(room)) })
       }
     }
 
@@ -2235,6 +2406,13 @@ export class MatrixGateway {
       if (room) this.emitChannelChanged(room)
     }
 
+    // The SDK has refreshed each member's level by Update, after emitting Events.
+    const onStateUpdate = (state: RoomState): void => {
+      if (!this.powerLevelRooms.delete(state.roomId)) return
+      const room = this.client?.getRoom(state.roomId)
+      if (room) this.emitChannelChanged(room)
+    }
+
     // §8.24 H4: every handler runs behind the guard (handler-guard.ts) — none may throw into the SDK's
     // sync batch. The wrapped references are the ones registered AND unregistered.
     const m = this.opts.mode
@@ -2249,6 +2427,7 @@ export class MatrixGateway {
       onMembers: guarded('onMembers', m, onMembers),
       onMyMembership: guarded('onMyMembership', m, onMyMembership),
       onStateEvent: guarded('onStateEvent', m, onStateEvent),
+      onStateUpdate: guarded('onStateUpdate', m, onStateUpdate),
       onDeleteRoom: guarded('onDeleteRoom', m, onDeleteRoom),
       onSync: guarded('onSync', m, onSync),
       onPresence: guarded('onPresence', m, onPresence),
@@ -2266,6 +2445,7 @@ export class MatrixGateway {
     client.on(RoomStateEvent.Members, G.onMembers)
     client.on(RoomEvent.MyMembership, G.onMyMembership)
     client.on(RoomStateEvent.Events, G.onStateEvent)
+    client.on(RoomStateEvent.Update, G.onStateUpdate)
     client.on(ClientEvent.DeleteRoom, G.onDeleteRoom)
     client.on(ClientEvent.Sync, G.onSync)
     client.on(UserEvent.LastPresenceTs, G.onPresence)
@@ -2288,6 +2468,7 @@ export class MatrixGateway {
       () => client.off(RoomStateEvent.Members, G.onMembers),
       () => client.off(RoomEvent.MyMembership, G.onMyMembership),
       () => client.off(RoomStateEvent.Events, G.onStateEvent),
+      () => client.off(RoomStateEvent.Update, G.onStateUpdate),
       () => client.off(ClientEvent.DeleteRoom, G.onDeleteRoom),
       () => client.off(ClientEvent.Sync, G.onSync),
       () => client.off(UserEvent.LastPresenceTs, G.onPresence),
@@ -2338,7 +2519,8 @@ export class MatrixGateway {
           // card's next translation (the UI does not hold a card the room does not).
           const newContent = (editEvent.getContent()['m.new_content'] ?? {}) as Record<string, unknown>
           if (newContent.msgtype === APPROVAL_MSGTYPE) return
-          const edited = editToMessage(editEvent, targetRealId, ctx, undefined)
+          const markSource = target.type === EventType.RoomMessage ? target.content : undefined
+          const edited = editToMessage(editEvent, targetRealId, ctx, undefined, markSource)
           this.emit({ t: 'message.edited', channelId: edited.channelId, message: edited })
         })
         .catch(() => undefined),
@@ -2395,7 +2577,7 @@ export class MatrixGateway {
     if (!this.client || room.getMyMembership() !== 'join' || room.isSpaceRoom() || this.isArchived(room)) return
     // ADR-094 dec. 3: a held room has not been added yet; its channel.added carries the state of the moment.
     if (this.heldGroupRooms.has(room.roomId)) return
-    this.emit({ t: 'channel.changed', channel: roomToChannel(room, this.ctx()) })
+    this.emit({ t: 'channel.changed', channel: this.toPublishedChannel(room, this.ctx()) })
   }
 
   // Re-aggregate a target message's reactions and emit the new array (consumable directly).
@@ -2432,6 +2614,13 @@ export class MatrixGateway {
     this.orgAdmin = undefined
     this.writtenPolicy = undefined
     this.reportedPolicy = undefined
+    this.publicOrgProfile = undefined
+    this.orgProfileRead += 1
+    this.reportedOrgProfile = undefined
+    this.dropOrgLogo()
+    this.orgLogoLoading = undefined
+    this.orgLogoFailed = undefined
+    this.orgSession += 1
     for (const off of this.disposers.splice(0)) off()
     // ADR-114: the connection state dies with the session (the listeners went with the disposers).
     this.syncConnection = 'connecting'
@@ -2461,7 +2650,10 @@ export class MatrixGateway {
     this.localEchoTxns.clear()
     this.directRoomByUser.clear()
     this.directOverlay.clear()
+    this.sections.reset()
     this.pushRules.reset()
+    this.publishedMuted.clear()
+    this.powerLevelRooms.clear()
     this.registeredSubscription = undefined
     this.directWrites = Promise.resolve()
     this.markedDirectRooms.clear()
@@ -3037,6 +3229,16 @@ export class MatrixGateway {
     return me ? systemMxidFor(me) : null
   }
 
+  // ADR-118 dec. 7 and ADR-120 dec. 2, addenda of 08/Dez/2026: the organization's state in #all counts only
+  // when `system` sent it. 'absent': no event; 'foreign': an event from anyone else.
+  private systemOrgState(org: Room, type: string): { content: Record<string, unknown> } | 'absent' | 'foreign' {
+    const event = org.currentState.getStateEvents(type, '')
+    if (!event) return 'absent'
+    const system = this.systemAccountMxid()
+    if (system === null || event.getSender() !== system) return 'foreign'
+    return { content: event.getContent() }
+  }
+
   private isSystemAccount(userId: string): boolean {
     return userId === this.systemAccountMxid()
   }
@@ -3299,6 +3501,62 @@ export class MatrixGateway {
     )
   }
 
+  // Mute and unmute one conversation. 15 s from the call; any failure rejects and nothing changes
+  // locally. Resolved, the state stands over the cached rules and channel.changed goes out (publishMuteState).
+  async muteConversation(id: ChannelId): Promise<void> {
+    await this.muteGesture(id, true)
+  }
+
+  async unmuteConversation(id: ChannelId): Promise<void> {
+    await this.muteGesture(id, false)
+  }
+
+  private async muteGesture(id: ChannelId, muted: boolean): Promise<void> {
+    if (!this.live || this.sessionLost) throw new Error('ACL not connected')
+    const room = this.require().getRoom(channelIdToRaw(id))
+    if (!room || room.getMyMembership() !== 'join') throw new Error('channel not found')
+    try {
+      await this.pushRules.gesture(room.roomId, muted)
+    } catch {
+      throw new Error(muted ? 'mute failed' : 'unmute failed')
+    }
+  }
+
+  getSections(): Sections {
+    if (!this.live || this.sessionLost) return { sections: [], placement: {}, collapsed: [] }
+    return this.sections.get()
+  }
+
+  async createSection(name: string, opts?: { move?: ChannelId }): Promise<SectionId> {
+    if (!this.live || this.sessionLost) throw new Error('ACL not connected')
+    return this.sections.create(name, opts?.move === undefined ? undefined : channelIdToRaw(opts.move))
+  }
+
+  async moveConversation(id: ChannelId, to: SectionId | null): Promise<void> {
+    if (!this.live || this.sessionLost) throw new Error('ACL not connected')
+    return this.sections.move(channelIdToRaw(id), to)
+  }
+
+  async setSectionCollapsed(section: SectionId | 'channels' | 'direct', collapsed: boolean): Promise<void> {
+    if (!this.live || this.sessionLost) throw new Error('ACL not connected')
+    return this.sections.setCollapsed(section, collapsed)
+  }
+
+  async renameSection(section: SectionId, name: string): Promise<void> {
+    if (!this.live || this.sessionLost) throw new Error('ACL not connected')
+    return this.sections.rename(section, name)
+  }
+
+  async deleteSection(section: SectionId): Promise<void> {
+    if (!this.live || this.sessionLost) throw new Error('ACL not connected')
+    return this.sections.remove(section)
+  }
+
+  async moveSection(section: SectionId, direction: 'up' | 'down'): Promise<void> {
+    if (!this.live || this.sessionLost) throw new Error('ACL not connected')
+    return this.sections.reorder(section, direction)
+  }
+
   // Edit channel metadata (m.room.name / m.room.topic via the canonical SDK seams). Both optional.
   async updateChannel(id: ChannelId, patch: ChannelPatch): Promise<void> {
     this.assertNotGroup(id)
@@ -3384,7 +3642,10 @@ export class MatrixGateway {
     if (this.writtenPolicy !== undefined) return this.writtenPolicy
     const org = this.joinedOrgChannel()
     if (!org) return 'admins'
-    return agentPolicyOf(org.currentState.getStateEvents(AGENT_POLICY_EVENT, '')?.getContent())
+    const state = this.systemOrgState(org, AGENT_POLICY_EVENT)
+    if (state === 'absent') return agentPolicyOf(undefined)
+    if (state === 'foreign') return 'admins'
+    return agentPolicyOf(state.content)
   }
 
   async setAgentPolicy(policy: AgentPolicy): Promise<void> {
@@ -3394,6 +3655,148 @@ export class MatrixGateway {
     if (outcome.kind === 'rejected') throw new Error('Policy rejected')
     this.writtenPolicy = policy
     this.reportPolicy()
+  }
+
+  async createMentionGroup(draft: MentionGroupDraft): Promise<void> {
+    const normalized = this.validateMentionGroupDraft(draft)
+    this.checkGroupWrite(await this.people?.createGroup(normalized))
+  }
+
+  async updateMentionGroup(id: MentionGroupId, draft: MentionGroupDraft): Promise<void> {
+    const normalized = this.validateMentionGroupDraft(draft)
+    this.checkGroupWrite(await this.people?.updateGroup(id, normalized))
+  }
+
+  async setMentionGroupActive(id: MentionGroupId, active: boolean): Promise<void> {
+    this.checkGroupWrite(await this.people?.setGroupActive(id, active))
+  }
+
+  private validateMentionGroupDraft(draft: MentionGroupDraft): MentionGroupDraft {
+    const name = draft.name.trim()
+    const handle = draft.handle
+    const description = draft.description?.trim() || null
+    const members = [...new Set(draft.members)]
+    if (!name || [...name].length > MENTION_GROUP_NAME_MAX) throw new MentionGroupDraftError('name')
+    if (!MENTION_GROUP_HANDLE.test(handle)) throw new MentionGroupDraftError('handle')
+    if (description !== null && [...description].length > MENTION_GROUP_DESCRIPTION_MAX) throw new MentionGroupDraftError('description')
+    if (members.length === 0) throw new MentionGroupDraftError('members')
+    const org = this.joinedOrgChannel()
+    if (!org || !members.every((member) => this.isMentionGroupMember(org, userIdToRaw(member)))) {
+      throw new MentionGroupDraftError('members')
+    }
+    return { name, handle, description, members }
+  }
+
+  private checkGroupWrite(outcome: GroupWriteOutcome | undefined): void {
+    if (outcome?.kind === 'written') return
+    if (outcome?.kind === 'forbidden') this.orgAccessDenied()
+    if (!outcome || outcome.kind === 'unavailable') throw new PeopleUnavailableError()
+    if (outcome.kind === 'handle_taken') throw new MentionGroupHandleTakenError()
+    if (outcome.kind === 'invalid') throw new MentionGroupDraftError(outcome.field)
+    throw new Error('Mention group write rejected')
+  }
+
+  // ADR-118 (Proposto) dec. 7 (E4): the organization channel's state when it is joined (a member: the sync brings
+  // the changes); otherwise the last public read that answered; otherwise no profile (K2: the UI shows the
+  // product's mark). Synchronous: no network.
+  getOrgProfile(): OrgProfile {
+    const raw = this.rawOrgProfile()
+    return { name: raw.name, logoUrl: raw.logo !== null && this.orgLogo?.hash === raw.logo ? this.orgLogo.url : null }
+  }
+
+  // ADR-118 (Proposto) dec. 7 (E3, I1; PLANO-ADMIN §8.27 F2). The name and the file are checked here first; the
+  // service stays the authority (413 is the size, 400 on the upload the format). The upload stores the bytes without
+  // referencing them; the profile write is the commit, and its change arrives through the sync like anyone else's.
+  async saveOrgProfile(profile: OrgProfileDraft): Promise<void> {
+    const name = profile.name.trim()
+    const length = [...name].length
+    if (length < 1 || length > 40) throw new OrgNameError()
+    let logo: string | null
+    if (profile.logo.kind === 'replace') {
+      const file = profile.logo.file
+      if (!ORG_LOGO_TYPES.includes(file.type)) throw new LogoFormatError()
+      if (file.size > ORG_LOGO_MAX_BYTES) throw new LogoTooLargeError()
+      const sent = await (this.people?.uploadLogo(file) ?? { kind: 'unavailable' as const })
+      if (sent.kind === 'too_large') throw new LogoTooLargeError()
+      if (sent.kind === 'format') throw new LogoFormatError()
+      if (sent.kind === 'forbidden') this.orgAccessDenied()
+      if (sent.kind === 'unavailable') throw new PeopleUnavailableError()
+      if (sent.kind === 'rejected') throw new Error('Logo rejected')
+      logo = sent.logo
+    } else {
+      logo = profile.logo.kind === 'remove' ? null : this.rawOrgProfile().logo
+    }
+    const saved = await (this.people?.saveProfile({ name, logo }) ?? { kind: 'unavailable' as const })
+    if (saved.kind === 'forbidden') this.orgAccessDenied()
+    if (saved.kind === 'unavailable') throw new PeopleUnavailableError()
+    if (saved.kind === 'rejected') throw new Error('Profile rejected')
+  }
+
+  private rawOrgProfile(): { name: string | null; logo: string | null } {
+    const org = this.joinedOrgChannel()
+    if (org) {
+      const state = this.systemOrgState(org, ORG_PROFILE_EVENT)
+      if (state === 'absent' || state === 'foreign') return orgProfileOf(null)
+      return orgProfileOf(state.content)
+    }
+    return this.publicOrgProfile ?? { name: null, logo: null }
+  }
+
+  // Runs once the org client exists. The first sync may report the profile of #all before then, and loadOrgLogo
+  // returns without the org client and marks nothing, so a member reports it again here (fresh: a failed download
+  // is tried again when the app opens). The same hash already downloaded is not fetched again.
+  private openOrgProfile(): void {
+    if (this.joinedOrgChannel()) this.reportOrgProfile(true)
+    else void this.readPublicOrgProfile()
+  }
+
+  // A failed read keeps what is known (the last read that answered, or no profile); it never throws.
+  private async readPublicOrgProfile(): Promise<void> {
+    const people = this.people
+    if (!people) return
+    const read = ++this.orgProfileRead
+    const profile = await people.orgProfile()
+    if (read !== this.orgProfileRead || profile === undefined) return
+    this.publicOrgProfile = profile
+    this.reportOrgProfile(true)
+  }
+
+  // orgProfile.changed only when the name or the logo file changed: the same hash keeps the same address, so the
+  // logo is fetched again only when the file changes.
+  private reportOrgProfile(fresh = false): void {
+    if (fresh) this.orgLogoFailed = undefined
+    const raw = this.rawOrgProfile()
+    if (raw.logo === null) this.dropOrgLogo()
+    else if (raw.logo !== this.orgLogo?.hash && raw.logo !== this.orgLogoLoading && raw.logo !== this.orgLogoFailed) void this.loadOrgLogo(raw.logo)
+    const profile = this.getOrgProfile()
+    const key = JSON.stringify([profile.name, profile.logoUrl])
+    if (key === this.reportedOrgProfile) return
+    this.reportedOrgProfile = key
+    this.emit({ t: 'orgProfile.changed', profile })
+  }
+
+  // A failed download leaves no logo (the UI shows the monogram); the next profile naming that hash tries again.
+  private async loadOrgLogo(hash: string): Promise<void> {
+    const people = this.people
+    if (!people) return
+    this.orgLogoLoading = hash
+    const session = this.orgSession
+    const blob = await people.logo(hash)
+    if (this.orgLogoLoading !== hash || session !== this.orgSession) return
+    this.orgLogoLoading = undefined
+    if (this.rawOrgProfile().logo !== hash) {
+      this.reportOrgProfile()
+      return
+    }
+    this.dropOrgLogo()
+    if (blob !== undefined) this.orgLogo = { hash, url: URL.createObjectURL(blob) }
+    else this.orgLogoFailed = hash
+    this.reportOrgProfile()
+  }
+
+  private dropOrgLogo(): void {
+    if (this.orgLogo) URL.revokeObjectURL(this.orgLogo.url)
+    this.orgLogo = undefined
   }
 
   private reportPolicy(): void {
@@ -3550,6 +3953,45 @@ export class MatrixGateway {
       if (kind === 'agent') throw new Error('Cannot promote an agent')
     }
     await this.require().setPowerLevel(channelIdToRaw(channelId), userIdToRaw(user), roleToPowerLevel(role))
+  }
+
+  async setChannelPosting(id: ChannelId, posting: ChannelPosting): Promise<void> {
+    this.assertNotGroup(id)
+    const room = this.requireRoom(id)
+    const ctx = this.ctx()
+    if (room.getMyMembership() !== 'join' || ctx.isDm(room.roomId))
+      throw new Error('Posting settings require a joined channel')
+
+    const admins = posting === 'admins'
+    if ((this.postingOf(room, ctx).postingRestricted === true) === admins) return
+
+    const next = structuredClone(postingPowerLevels(room))
+    const events = { ...postingEventLevels(next.events) }
+    next.events_default = admins ? roleToPowerLevel('admin') : 0
+    delete events[EventType.RoomMessage]
+    delete events[EventType.RoomMessageEncrypted]
+    if (admins) {
+      events[EventType.Reaction] = 0
+      events[EventType.RoomRedaction] = 0
+    }
+    next.events = events
+    const client = this.require()
+    await this.bounded(POSTING_DEADLINE_MS, (abortSignal) =>
+      client.sendStateEvent(room.roomId, EventType.RoomPowerLevels, next, '', { abortSignal }),
+    )
+  }
+
+  private async bounded<T>(ms: number, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    const own = new AbortController()
+    const ended = new Promise<never>((_, reject) => {
+      own.signal.addEventListener('abort', () => reject(new Error('deadline')), { once: true })
+    })
+    const timer = setTimeout(() => own.abort(), ms)
+    try {
+      return await Promise.race([work(own.signal), ended])
+    } finally {
+      clearTimeout(timer)
+    }
   }
 
   // Open (or reveal) a 1:1 DM — IDEMPOTENT (PLANO-MEMBERSHIP-CANAIS §0.2 / ADR-026 decision 5): an
@@ -3723,7 +4165,7 @@ export class MatrixGateway {
     this.openedDirectRooms.delete(roomId)
     const room = this.client?.getRoom(roomId)
     if (!room || room.getMyMembership() !== 'join' || room.isSpaceRoom()) return
-    this.emit({ t: 'channel.added', channel: roomToChannel(room, this.ctx(room)) })
+    this.emit({ t: 'channel.added', channel: this.toPublishedChannel(room, this.ctx(room)) })
   }
 
   // The group for an exact set of others. The memo wins while its room is still unknown to the store (right
@@ -3972,9 +4414,12 @@ export class MatrixGateway {
   private checkOrgChannel(): void {
     const current = this.joinedOrgChannel()?.roomId
     const appeared = current !== undefined && this.lastOrgChannelId === undefined
+    const disappeared = current === undefined && this.lastOrgChannelId !== undefined
     this.lastOrgChannelId = current
     if (appeared) this.emit({ t: 'people.changed' })
+    if (appeared || disappeared) this.emit({ t: 'mentionGroups.changed' })
     if (appeared) this.reportPolicy()
+    if (appeared) this.reportOrgProfile()
   }
 
   // Memoized: kindOf runs once per roster line, and the roster of the organization channel is the
@@ -4004,7 +4449,7 @@ export class MatrixGateway {
     return this.require()
       .getRooms()
       .filter((r) => r.getMyMembership() === 'join' && !r.isSpaceRoom() && !this.isArchived(r))
-      .map((r) => roomToChannel(r, ctx))
+      .map((r) => this.toChannel(r, ctx))
   }
 
   // ADR-076 dec. 3: the archived read — getChannels() with the archive filter inverted. The join
@@ -4014,11 +4459,11 @@ export class MatrixGateway {
     return this.require()
       .getRooms()
       .filter((r) => r.getMyMembership() === 'join' && !r.isSpaceRoom() && this.isArchived(r))
-      .map((r) => roomToChannel(r, ctx))
+      .map((r) => this.toChannel(r, ctx))
   }
 
   getChannel(id: ChannelId): Channel {
-    return roomToChannel(this.requireRoom(id), this.ctx())
+    return this.toChannel(this.requireRoom(id), this.ctx())
   }
 
   getMembers(id: ChannelId): RosterEntry[] {
@@ -4042,6 +4487,26 @@ export class MatrixGateway {
       .filter((m) => m.membership === 'join' || m.membership === 'invite')
       .filter((m) => m.userId !== custodian && m.userId !== systemAccount)
       .map((m) => memberToUserRole(m, ctx, m.userId === me))
+  }
+
+  private isMentionGroupMember(org: Room, mxid: string): boolean {
+    if (this.isAgentAccount(mxid) || org.getMember(mxid)?.membership !== 'join') return false
+    const content = org.currentState.getStateEvents(ORG_MEMBER_EVENT, mxid.slice(1))?.getContent<{ kind?: unknown; removed?: unknown }>()
+    return content?.kind === 'member' && !isTombstone(content)
+  }
+
+  listMentionGroups(): MentionGroup[] {
+    const org = this.joinedOrgChannel()
+    const system = this.systemAccountMxid()
+    if (!org || system === null) return []
+    return org.currentState.getStateEvents(MENTION_GROUP_EVENT).flatMap((event) => {
+      const key = event.getStateKey()
+      if (event.getSender() !== system || typeof key !== 'string' || key.length === 0) return []
+      const group = mentionGroupOf(event.getContent())
+      if (group === null) return []
+      const members = group.members.filter((member) => this.isMentionGroupMember(org, member)).map(brandUserId)
+      return [{ ...group, id: key as MentionGroupId, members }]
+    })
   }
 
   // ADR-083: io.tayet.member of the organization channel is the single source. Pending = the member's
@@ -4137,12 +4602,15 @@ export class MatrixGateway {
     if (!me || !room || !ctx || room.getMyMembership() !== 'join' || ctx.isDm(room.roomId) || isGroupConversation(room, ctx))
       return NO_CHANNEL_ABILITIES
     const state = room.currentState
+    const setRoles = state.maySendStateEvent(EventType.RoomPowerLevels, me)
+    const usersDefault = safeLevel(postingPowerLevels(room).users_default) ?? 0
     return {
       rename: state.maySendStateEvent(EventType.RoomName, me),
       editTopic: state.maySendStateEvent(EventType.RoomTopic, me),
       addPeople: room.canInvite(me),
       removePeople: state.hasSufficientPowerLevelFor('kick', room.getMember(me)?.powerLevel ?? 0),
-      setRoles: state.maySendStateEvent(EventType.RoomPowerLevels, me),
+      setRoles,
+      setPosting: setRoles && usersDefault < roleToPowerLevel('admin'),
       archive: state.maySendStateEvent(ARCHIVED_EVENT, me),
     }
   }
@@ -4150,6 +4618,9 @@ export class MatrixGateway {
   // ADR-114: every connection state the ACL reports goes through here — the stream, the cards
   // awaiting this person (ADR-099), and the point read.
   private reportConnection(cs: ConnectionState): void {
+    // ADR-118 (Proposto) dec. 7 (E4): without #all (a guest), the profile is read from the public route when the
+    // app opens and each time the connection comes back — every move into 'connected'.
+    if (cs === 'connected' && this.reportedConnection !== 'connected' && !this.joinedOrgChannel()) void this.readPublicOrgProfile()
     this.reportedConnection = cs
     this.emit({ t: 'connection.changed', state: cs })
     this.awaiting.connection(cs === 'connected')
@@ -4487,6 +4958,17 @@ export class MatrixGateway {
     const onAccountData = (ev: MatrixEvent): void => {
       if (!this.client) return
       const type = ev.getType()
+      if (type === SECTIONS_KEY) {
+        this.sections.echo(ev.getContent())
+        return
+      }
+      // A push-rules event, whatever it carries, ends what the gestures wrote; the cached rules are the
+      // state again, and each conversation whose state changed is published.
+      if (type === EventType.PushRules) {
+        this.pushRules.rulesChanged()
+        this.refreshMuted()
+        return
+      }
       if (type !== ACKNOWLEDGED_DEVICES_KEY && type !== LEGACY_ACKNOWLEDGED_DEVICES_KEY) return
       const echoed = readAcknowledged(ev.getContent())
       if (type === ACKNOWLEDGED_DEVICES_KEY) this.ackServerCurrent = echoed
@@ -4494,6 +4976,8 @@ export class MatrixGateway {
       settlePendingRecognitions(myUserId, echoed)
     }
     const gAccountData = guarded('onAccountData', this.opts.mode, onAccountData)
+    const cachedSections = client.getAccountData(SECTIONS_KEY as keyof AccountDataEvents)
+    if (cachedSections) this.sections.echo(cachedSections.getContent())
     client.on(ClientEvent.AccountData, gAccountData)
     this.disposers.push(() => client.off(ClientEvent.AccountData, gAccountData))
     // The server read of the set runs on EVERY boot (ADR-063, adendo; §8.31), in the background — one
@@ -5201,8 +5685,18 @@ export class MatrixGateway {
   // 'pending' bubble, and LocalEchoUpdated drives the sent/failed status. Resolves on the server's
   // accept; rejects on terminal failure. `opts.thread` routes the send into a thread (ADR-011).
   // ADR-074 dec. 3: a send holds the search backfill back.
-  sendMessage(id: ChannelId, body: OutgoingBody, opts?: SendOpts): Promise<MessageId> {
-    return this.asUserOp(() => this.send(id, body, opts))
+  async sendMessage(id: ChannelId, body: OutgoingBody, opts?: SendOpts): Promise<MessageId> {
+    let durationMs: number | undefined
+    if (body.kind === 'attachment' && body.voice !== undefined) {
+      const duration = body.voice?.durationMs
+      const rounded = typeof duration === 'number' ? Math.round(duration) : NaN
+      if (!body.file.type.startsWith('audio/') || !Number.isFinite(rounded) ||
+          rounded < 1 || rounded > MAX_VOICE_DURATION_MS) {
+        throw new Error('invalid voice attachment')
+      }
+      durationMs = rounded
+    }
+    return this.asUserOp(() => this.send(id, body, opts, durationMs))
   }
 
   // ADR-093 (Proposto) (A4-1): SendOpts.command, checked before any effect — no echo, no send. Each refusal
@@ -5214,7 +5708,29 @@ export class MatrixGateway {
     if (!this.isAgentAccount(userIdToRaw(command.agent))) throw new Error('command target is not an agent')
   }
 
-  private async send(id: ChannelId, body: OutgoingBody, opts?: SendOpts): Promise<MessageId> {
+  private expandMentionGroups(room: Room, body: Extract<OutgoingBody, { kind: 'text' }>, opts: SendOpts | undefined, sender: string | null) {
+    if (!opts?.groups?.length) return { mentions: opts?.mentions }
+    const listed = new Map(this.listMentionGroups().map((g) => [g.id, g]))
+    const selected = [...new Set(opts.groups)].flatMap((id) => {
+      const group = listed.get(id)
+      return group?.active ? [group] : []
+    })
+    if (selected.length === 0) return { mentions: opts.mentions }
+    const doc = body.rich ?? [{ t: 'p' as const, children: [{ t: 'text' as const, text: body.text }] }]
+    const handles = groupMentionHandles(doc, selected.map((g) => g.handle))
+    const kept = selected.filter((g) => handles.has(g.handle)).slice(0, MENTION_GROUPS_MAX)
+    if (kept.length === 0) return { mentions: opts.mentions }
+    const mentions = new Set(opts.mentions)
+    for (const group of kept) {
+      for (const member of group.members) {
+        const raw = userIdToRaw(member)
+        if (raw !== sender && room.getMember(raw)?.membership === 'join') mentions.add(member)
+      }
+    }
+    return { groups: kept.map(({ id, handle }) => ({ id, handle })), mentions: [...mentions] }
+  }
+
+  private async send(id: ChannelId, body: OutgoingBody, opts: SendOpts | undefined, durationMs: number | undefined): Promise<MessageId> {
     const client = this.require()
     const roomId = channelIdToRaw(id)
     // Reply-INSIDE-thread is DEFERRED with a written trigger (PLANO-FASE-1-REPLY §0.7/§8): its combined
@@ -5230,17 +5746,16 @@ export class MatrixGateway {
     // pending invite may lack the cipher state too. No wait/retry here: a caller that creates a
     // channel waits for its channel.added first.
     const room = this.requireJoinedRoom(id)
-    const { threadRootId } = this.threadTarget(room, opts)
 
     if (body.kind === 'text') {
+      const { groups, mentions } = this.expandMentionGroups(room, body, opts, client.getUserId())
+      const { threadRootId } = this.threadTarget(room, opts)
       const replyTargetId = opts?.replyTo ? this.replyTargetEventId(room, opts.replyTo) : undefined
       const txnId = client.makeTxnId()
       // The content is assembled by the pure builder (S-a2, @tayet/shared/internal outbound.ts):
       // ADR-012 fragment, ADR-037 (M2) m.mentions (UserId→mxid resolved there, inside the ACL; empty/
       // absent omits it), and the relation. What stays here is the SDK method and its arguments.
-      // Plain (no rich, no mentions) keeps the exact prior sendTextMessage path so plain text stays
-      // byte-for-byte the current contract.
-      const mentions = opts?.mentions
+      // Without rich or a marker or mention, keep the prior sendTextMessage path.
       // ADR-093: the command rides as the encrypted marker and implies the mention of its agent (the
       // builder adds the agent to m.mentions once).
       const command = opts?.command
@@ -5249,7 +5764,7 @@ export class MatrixGateway {
       let sent: { event_id: string }
       try {
         if (threadRootId) {
-          const content = buildTextContent(body.text, body.rich, mentions, { thread: threadRootId }, command)
+          const content = buildTextContent(body.text, body.rich, mentions, { thread: threadRootId }, command, groups)
           sent = await client.sendMessage(roomId, threadRootId, content as never, txnId)
         } else if (replyTargetId) {
           // Reply envelope (PLANO-FASE-1-REPLY §0.4 — the deliberate extension of the manual relation
@@ -5257,10 +5772,10 @@ export class MatrixGateway {
           // builder. No threadId is passed, so the SDK's addThreadRelationIfNeeded stays a no-op
           // (verified on 41.6.0: it only acts when a threadId is given). The envelope assert (§5.3)
           // proves all of this fail-closed.
-          const content = buildTextContent(body.text, body.rich, mentions, { replyTo: replyTargetId }, command)
+          const content = buildTextContent(body.text, body.rich, mentions, { replyTo: replyTargetId }, command, groups)
           sent = await client.sendMessage(roomId, content as never, txnId)
-        } else if (body.rich || mentions?.length || command) {
-          sent = await client.sendMessage(roomId, buildTextContent(body.text, body.rich, mentions, undefined, command) as never, txnId)
+        } else if (body.rich || mentions?.length || command || groups?.length) {
+          sent = await client.sendMessage(roomId, buildTextContent(body.text, body.rich, mentions, undefined, command, groups) as never, txnId)
         } else {
           sent = await client.sendTextMessage(roomId, body.text, txnId)
         }
@@ -5279,6 +5794,7 @@ export class MatrixGateway {
     }
     // Replying with an attachment is outside this slice (PLANO-FASE-1-REPLY §2.4 scopes the reply send to
     // the TEXT path). Fail loud rather than silently dropping the caller's reply intent.
+    const { threadRootId } = this.threadTarget(room, opts)
     if (opts?.replyTo) throw new Error('replying with an attachment is not supported')
     // Attachment: the ACL infers the msgtype from the file's mimetype (P1 — the client never
     // names a msgtype). In an E2E room the bytes are ENCRYPTED before upload (ADR-016 — fatia B
@@ -5307,7 +5823,7 @@ export class MatrixGateway {
     const localRef = brandMediaRef(this.localMedia.mint(file))
     const pendingBody: MessageBody = mimetype.startsWith('image/')
       ? { kind: 'image', media: localRef, alt: name }
-      : { kind: 'file', media: localRef, name, size: file.size, mimetype }
+      : { kind: 'file', media: localRef, name, size: file.size, mimetype, ...(durationMs === undefined ? {} : { voice: { durationMs } }) }
     this.emit({
       t: 'message.received',
       channelId: id,
@@ -5354,7 +5870,7 @@ export class MatrixGateway {
       // The pure builder (S-a2) assembles the content, thread relation last. sendMessage's content is
       // a strict union; the inferred-msgtype object is structurally valid RoomMessage content. The
       // cast is confined here, inside the ACL (the runtime value is the real `content` object).
-      const content = buildAttachmentContent(msgtype, name, mimetype, file.size, media, threadRootId)
+      const content = buildAttachmentContent(msgtype, name, mimetype, file.size, media, threadRootId, durationMs)
       if (threadRootId) {
         sent = await client.sendMessage(roomId, threadRootId, content as never, txnId)
       } else {

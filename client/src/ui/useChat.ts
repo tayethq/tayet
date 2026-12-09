@@ -1,3 +1,4 @@
+import type { SendAttachment } from './composer/VoiceComposer'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type {
   Acl,
@@ -8,10 +9,14 @@ import type {
   Channel,
   ChannelId,
   ChannelPatch,
+  ChannelPosting,
   ConnectionState,
   DataExportOptions,
   DataExportPart,
   Device,
+  MentionGroup,
+  MentionGroupDraft,
+  MentionGroupId,
   Message,
   MessageId,
   MyProfile,
@@ -21,6 +26,8 @@ import type {
   AgentPatch,
   AgentColor,
   AgentPolicy,
+  OrgProfile,
+  OrgProfileDraft,
   OrgAccess,
   OrgAgent,
   AgentTransferCounts,
@@ -33,6 +40,7 @@ import type {
   ChannelAbilities,
   SearchHit,
   SendOpts,
+  Sections,
   ThreadUnread,
   User,
   UserId,
@@ -199,6 +207,7 @@ export interface ChatState {
   // orders them (listCommands on select, then commands.changed). Empty while loading or when there are none.
   commands: AgentCommand[]
   usersById: Record<string, User>
+  activeMemberIds: ReadonlySet<UserId>
   // ADR-039: the operator's own domain identity, for the sidebar footer. null until resolved (or if
   // the self-identity read fails) — the footer falls back to a neutral placeholder.
   currentUser: User | null
@@ -272,6 +281,18 @@ export interface ChatState {
   // write (admin only).
   agentPolicy: AgentPolicy
   setAgentPolicy: (policy: AgentPolicy) => Promise<void>
+  // ADR-118 (Proposto) dec. 7 (PLANO-ADMIN §8.27 F2): Informações básicas. A refusal of the role drops orgAdmin.
+  saveOrgProfile: (profile: OrgProfileDraft) => Promise<void>
+  // ADR-118 (Proposto) dec. 7 (E4, N1): the organization's name and logo, following orgProfile.changed.
+  orgProfile: OrgProfile
+  // ADR-126: the organization groups as read from sync, including inactive groups.
+  mentionGroups: MentionGroup[]
+  // ADR-126: create a group and let sync deliver the updated list.
+  createMentionGroup: (draft: MentionGroupDraft) => Promise<void>
+  // ADR-126: update a group by its stable id.
+  updateMentionGroup: (id: MentionGroupId, draft: MentionGroupDraft) => Promise<void>
+  // ADR-126: deactivate or reactivate a group.
+  setMentionGroupActive: (id: MentionGroupId, active: boolean) => Promise<void>
   updateAgent: (user: UserId, patch: AgentPatch) => Promise<void>
   reissueAgent: (user: UserId) => Promise<{ token: string }>
   removeAgent: (user: UserId) => Promise<void>
@@ -290,8 +311,8 @@ export interface ChatState {
   // The composer emits the rich ComposeResult ({ text, rich? }); the ACL owns the protocol
   // translation (ADR-012). `mentions` rides separately (the opaque UserIds the picker collected, P1).
   // `command`: the picked `/` command (ADR-093 dec. 7) → SendOpts.command.
-  send: (body: ComposeResult, mentions: UserId[], command?: ComposerCommand) => void
-  sendAttachment: (file: File) => void
+  send: (body: ComposeResult, mentions: UserId[], command?: ComposerCommand, groups?: MentionGroupId[]) => void
+  sendAttachment: SendAttachment
   // Edit rides the rich editor surface (ADR-051 PR-5b): the ComposeResult flows straight to the ACL,
   // symmetric with send — no markdown parse in the middle.
   edit: (message: Message, body: ComposeResult) => void
@@ -305,16 +326,28 @@ export interface ChatState {
   loadOlder: () => void
   openThread: (root: Message) => void
   closeThread: () => void
-  sendThread: (body: ComposeResult, mentions: UserId[], command?: ComposerCommand) => void
-  sendThreadAttachment: (file: File) => void
+  sendThread: (body: ComposeResult, mentions: UserId[], command?: ComposerCommand, groups?: MentionGroupId[]) => void
+  sendThreadAttachment: SendAttachment
   // Channel-management verbs (Track U/U1, ADR-029 §2). Unlike send() (fire-and-forget, optimistic),
   // these RETURN the verb's Promise so the panel/dialog can await it, close on success, and keep the
   // error inline on failure (await-and-close). The error is NOT swallowed here — the component owns it.
   manageChannel: (channel: Channel) => void
   closeManage: () => void
   updateChannel: (id: ChannelId, patch: ChannelPatch) => Promise<void>
+  setChannelPosting: (id: ChannelId, posting: ChannelPosting) => Promise<void>
   archiveChannel: (id: ChannelId) => Promise<void>
   unarchiveChannel: (id: ChannelId) => Promise<void>
+  // Sidebar sections and their gestures.
+  sections: Sections
+  setSectionCollapsed: Acl['setSectionCollapsed']
+  renameSection: Acl['renameSection']
+  deleteSection: Acl['deleteSection']
+  moveSection: Acl['moveSection']
+  createSection: Acl['createSection']
+  moveConversation: Acl['moveConversation']
+  // Mute and unmute a conversation. Not optimistic: the row changes on the conversation's channel.changed.
+  muteConversation: (id: ChannelId) => Promise<void>
+  unmuteConversation: (id: ChannelId) => Promise<void>
   leaveChannel: (id: ChannelId) => Promise<void>
   // ADR-094 dec. 9: the group's details panel converts it into a private channel (await-and-close;
   // the same room reconciles through channel.changed and stays selected).
@@ -407,9 +440,11 @@ export function useChat(acl: Acl, { narrow = false }: { narrow?: boolean } = {})
   const [agentExits, setAgentExits] = useState<AgentExitLine[]>([])
   const [commands, setCommands] = useState<AgentCommand[]>([])
   const [usersById, setUsersById] = useState<Record<string, User>>({})
+  const [activeMemberIds, setActiveMemberIds] = useState<ReadonlySet<UserId>>(() => new Set())
   // ADR-039: self-identity, resolved once at boot (mirrors getChannels). Opaque domain User — the
   // footer renders displayName/avatar only; the id stays a non-rendered key.
   const [currentUser, setCurrentUser] = useState<User | null>(null)
+  const [sections, setSections] = useState<Sections>({ sections: [], placement: {}, collapsed: [] })
   // ADR-114 dec. 2: born from the ACL's point read — the events that said the connection is good
   // left before this screen subscribed, and the stream does not re-deliver them.
   const [connection, setConnection] = useState<ConnectionState>(() => acl.getConnectionState())
@@ -436,6 +471,8 @@ export function useChat(acl: Acl, { narrow = false }: { narrow?: boolean } = {})
   const [accesses, setAccesses] = useState<KnownAccess[]>([])
   const [orgAdmin, setIsOrgAdmin] = useState(false)
   const [agentPolicy, setPolicyState] = useState<AgentPolicy>('admins')
+  const [orgProfile, setOrgProfile] = useState<OrgProfile>(() => acl.getOrgProfile())
+  const [mentionGroups, setMentionGroups] = useState<MentionGroup[]>(() => acl.listMentionGroups())
   const [people, setPeople] = useState<Person[]>([])
   // ADR-019: device.attention raised — the recovery hit the interactive wall and the user must
   // reset. A single boolean: the offer is for THIS session, deduped by nature. Cleared when a reset
@@ -464,8 +501,8 @@ export function useChat(acl: Acl, { narrow = false }: { narrow?: boolean } = {})
   }, [channels])
   // ADR-073 dec. 7: the tab title follows the counts of what notifies.
   useEffect(() => {
-    applyTitle(channels)
-  }, [channels])
+    applyTitle(channels, orgProfile.name)
+  }, [channels, orgProfile.name])
   // ADR-073: the notifier's view of the selection (dec. 4 suppression), same idiom as channelsRef.
   const selectedRef = useRef<ChannelId | undefined>(selectedId)
   useEffect(() => {
@@ -549,31 +586,53 @@ export function useChat(acl: Acl, { narrow = false }: { narrow?: boolean } = {})
   )
   const filesByMessageId = useRef<Map<string, File>>(new Map())
 
-  // ADR-083: the people list, only for an admin. A failure leaves the section absent. ADR-120 (Proposto) dec. 2: the
-  // policy, for every session (S2, PLANO-ADMIN §8.17): the state the sync delivered, then every change the ACL
-  // reports. The Admin's "Agentes" reads it, and "Sua conta" shows "+ Criar agente" by it.
+  // Organization settings and mention groups follow the state already delivered by sync.
   useEffect(() => {
     let alive = true
-    let admin = false
-    const read = coalesce(() => {
-      void acl.listPeople().then((list) => alive && setPeople(list)).catch(() => {})
-    })
     setPolicyState(acl.getAgentPolicy())
+    setOrgProfile(acl.getOrgProfile())
+    setMentionGroups(acl.listMentionGroups())
     const unsub = acl.subscribe((e) => {
       if (e.t === 'agentPolicy.changed') setPolicyState(e.policy)
-      else if (e.t === 'people.changed' && admin) read()
+      else if (e.t === 'orgProfile.changed') setOrgProfile(e.profile)
+      else if (e.t === 'mentionGroups.changed') setMentionGroups(acl.listMentionGroups())
     })
     void (async () => {
       if (!(await acl.isOrgAdmin()) || !alive) return
-      admin = true
       setIsOrgAdmin(true)
-      read()
     })().catch(() => {})
     return () => {
       alive = false
       unsub()
     }
   }, [acl])
+
+  // ADR-083 supplies names and avatars for Admin and for active group details (CM18).
+  const needsPeople = orgAdmin || mentionGroups.some((group) => group.active && group.members.length > 0)
+  useEffect(() => {
+    if (!needsPeople) {
+      setPeople([])
+      return
+    }
+    let alive = true
+    let latest: Promise<Person[]> | undefined
+    const read = coalesce(() => {
+      if (!alive) return
+      const pending = acl.listPeople()
+      latest = pending
+      void pending.then((list) => {
+        if (alive && latest === pending) setPeople(list)
+      }).catch(() => {})
+    })
+    const unsub = acl.subscribe((e) => {
+      if (e.t === 'people.changed') read()
+    })
+    read()
+    return () => {
+      alive = false
+      unsub()
+    }
+  }, [acl, needsPeople])
 
   // Global: initial channel load + connection/channel-list updates.
   useEffect(() => {
@@ -608,14 +667,28 @@ export function useChat(acl: Acl, { narrow = false }: { narrow?: boolean } = {})
     // a failure leaves currentUser null (the footer falls back to a neutral placeholder).
     void acl.currentUser().then((u) => alive && setCurrentUser(u)).catch(() => {})
     const unsub = acl.subscribe((e) => {
+      // The lookup the notifier reads follows the active list at once, before React commits: a message delivered
+      // right after its conversation changed (muted, say) is judged by the new state. Same routing as below.
+      if (e.t === 'channel.changed') {
+        if (!e.channel.archived) channelsRef.current = upsertChannel(channelsRef.current, e.channel)
+      } else if (e.t === 'channel.added') {
+        channelsRef.current = e.channel.archived
+          ? channelsRef.current.filter((c) => c.id !== e.channel.id)
+          : upsertChannel(channelsRef.current, e.channel)
+      } else if (e.t === 'channel.removed') channelsRef.current = channelsRef.current.filter((c) => c.id !== e.channelId)
       notifierRef.current?.handle(e)
       liveReadRef.current?.handle(e)
       if (e.t === 'connection.changed') setConnection(e.state)
+      else if (e.t === 'sections.changed') setSections(e.sections)
       // ADR-076: an archived channel's metadata change never resurrects it among the active ones
       // (emitChannelChanged already skips archived rooms — defense in depth).
       else if (e.t === 'channel.changed') {
         if (e.channel.archived) setArchivedChannels((prev) => upsertChannel(prev, e.channel))
         else setChannels((prev) => upsertChannel(prev, e.channel))
+        // Reconcile open channel management. Group details own the conversion until its verb settles.
+        setManaging((cur) => (
+          cur?.id === e.channel.id && cur.kind !== 'group' && e.channel.kind !== 'group' ? e.channel : cur
+        ))
       }
       // ADR-026 lifecycle: a channel was created / I was added (append if absent), or it was
       // removed (archived / I left / I was removed — the event is agnostic of cause, so one handler
@@ -689,6 +762,7 @@ export function useChat(acl: Acl, { narrow = false }: { narrow?: boolean } = {})
     // ADR-114 dec. 2: read again now that the stream is subscribed — a state reported between the
     // first render and this subscribe would otherwise be lost.
     setConnection(acl.getConnectionState())
+    setSections(acl.getSections())
     return () => {
       alive = false
       unsub()
@@ -772,6 +846,7 @@ export function useChat(acl: Acl, { narrow = false }: { narrow?: boolean } = {})
 
   // Per-channel: load timeline + members, mark read, and apply stream deltas.
   useEffect(() => {
+    setActiveMemberIds(new Set())
     if (!selectedId) return
     let alive = true
     const id = selectedId
@@ -797,7 +872,16 @@ export function useChat(acl: Acl, { narrow = false }: { narrow?: boolean } = {})
       const plan = jumpPlan.current
       if (alive && plan?.channel === id && !plan.root) settleJump(plan, false)
     })
-    void acl.getMembers(id).then((ms) => alive && setUsersById(indexUsers(ms)))
+    let rosterRead = 0
+    const refreshRoster = (): void => {
+      const read = ++rosterRead
+      void acl.getMembers(id).then((ms) => {
+        if (!alive || read !== rosterRead) return
+        setUsersById(indexUsers(ms))
+        setActiveMemberIds(new Set(ms.filter((m) => m.state === 'active').map((m) => m.user.id)))
+      }, () => {})
+    }
+    refreshRoster()
     void acl.markRead(id).catch(() => {})
     // The pinned panels (A3-5): read in the background of the timeline — a failed or slow read never
     // blocks it — then kept by panels.changed below (the whole list each time).
@@ -876,8 +960,7 @@ export function useChat(acl: Acl, { narrow = false }: { narrow?: boolean } = {})
         setMessages((prev) =>
           prev.map((m) => (m.id === e.messageId ? { ...m, reactions: e.reactions } : m)),
         )
-      else if (e.t === 'member.changed')
-        void acl.getMembers(id).then((ms) => alive && setUsersById(indexUsers(ms)))
+      else if (e.t === 'member.changed') refreshRoster()
       else if (e.t === 'channel.changed') setUnreadTick((t) => t + 1)
       else if (e.t === 'panels.changed') setPanels(e.panels)
       else if (e.t === 'agentExits.changed') showExits(e.exits)
@@ -923,7 +1006,7 @@ export function useChat(acl: Acl, { narrow = false }: { narrow?: boolean } = {})
   }, [acl, selectedId, rootsKey, unreadTick, threadUnread])
 
   // Managed-channel roster (Track U/U2, ADR-029 — seam A1). Keyed on the PRIMITIVE managing?.id, not
-  // the managing object (which is replaced on every channel.changed, which would churn the effect).
+  // the managing object (which follows channel.changed for an open channel and would churn the effect).
   // Wholly independent of the per-channel effect above: it loads getMembers(managing.id) and
   // re-fetches on this channel's member.changed via its OWN subscription, so the roster reflects the
   // MANAGED channel even when it differs from selectedId. Cleared when no panel is open. usersById is
@@ -1035,14 +1118,15 @@ export function useChat(acl: Acl, { narrow = false }: { narrow?: boolean } = {})
   // SendOpts.replyTo (ADR-011) — the ACL translates intent → relation; the UI never names one — and
   // leave reply mode.
   const send = useCallback(
-    (body: ComposeResult, mentions: UserId[], command?: ComposerCommand) => {
+    (body: ComposeResult, mentions: UserId[], command?: ComposerCommand, groups?: MentionGroupId[]) => {
       if (!selectedId) return
       const opts: SendOpts | undefined =
-        replyTarget || mentions.length || command
+        replyTarget || mentions.length || command || groups?.length
           ? {
               ...(replyTarget ? { replyTo: replyTarget.id } : {}),
               ...(mentions.length ? { mentions } : {}),
               ...(command ? { command } : {}),
+              ...(groups?.length ? { groups } : {}),
             }
           : undefined
       setReplyTarget(undefined)
@@ -1100,15 +1184,14 @@ export function useChat(acl: Acl, { narrow = false }: { narrow?: boolean } = {})
     [acl],
   )
 
-  // Send a picked file to the selected channel. The ACL infers the msgtype, uploads, and (commit 5)
-  // shows the optimistic local preview — the UI only carries the user's intent (a File).
-  const sendAttachment = useCallback(
-    (file: File) => {
+  // Send a picked file to the selected channel. The ACL infers the msgtype, uploads, and
+  // shows the optimistic local preview.
+  const sendAttachment = useCallback<SendAttachment>(
+    (file, voice) => {
       if (!selectedId) return
-      // Remember the File before sending: the ACL emits the optimistic pending echo synchronously,
-      // and the message.received handler above consumes this to map the stable id → File for retry.
+      // The message.received handler consumes the File and maps the stable id → File for retry.
       pendingAttachment.current = file
-      void acl.sendMessage(selectedId, { kind: 'attachment', file }).catch(() => {})
+      void acl.sendMessage(selectedId, { kind: 'attachment', file, ...(voice && { voice }) }).catch(() => {})
     },
     [acl, selectedId],
   )
@@ -1205,13 +1288,13 @@ export function useChat(acl: Acl, { narrow = false }: { narrow?: boolean } = {})
   // Compose into the open thread (ADR-011). We pass only the stable root MessageId; the ACL
   // translates intent → m.thread and routes the optimistic echo into the thread (commit 8).
   const sendThread = useCallback(
-    (body: ComposeResult, mentions: UserId[], command?: ComposerCommand) => {
+    (body: ComposeResult, mentions: UserId[], command?: ComposerCommand, groups?: MentionGroupId[]) => {
       if (selectedId && threadRoot)
         void acl
           .sendMessage(
             selectedId,
             { kind: 'text', ...body },
-            { thread: threadRoot.id, ...(mentions.length ? { mentions } : {}), ...(command ? { command } : {}) },
+            { thread: threadRoot.id, ...(mentions.length ? { mentions } : {}), ...(command ? { command } : {}), ...(groups?.length ? { groups } : {}) },
           )
           .catch(() => {})
     },
@@ -1220,11 +1303,11 @@ export function useChat(acl: Acl, { narrow = false }: { narrow?: boolean } = {})
 
   // A picked file into the open thread: sendAttachment's path (the File remembered for retry) plus
   // the root, which routes the send and its optimistic echo into the thread.
-  const sendThreadAttachment = useCallback(
-    (file: File) => {
+  const sendThreadAttachment = useCallback<SendAttachment>(
+    (file, voice) => {
       if (!selectedId || !threadRoot) return
       pendingAttachment.current = file
-      void acl.sendMessage(selectedId, { kind: 'attachment', file }, { thread: threadRoot.id }).catch(() => {})
+      void acl.sendMessage(selectedId, { kind: 'attachment', file, ...(voice && { voice }) }, { thread: threadRoot.id }).catch(() => {})
     },
     [acl, selectedId, threadRoot],
   )
@@ -1237,6 +1320,10 @@ export function useChat(acl: Acl, { narrow = false }: { narrow?: boolean } = {})
   // panel/dialog awaits it to close on success or surface the error inline on failure. We do NOT
   // .catch() here (that is the component's job) and we do NOT update the channel list optimistically:
   // the list reconciles via the stream (channel.added/removed), the single source of truth.
+  const setChannelPosting = useCallback(
+    (id: ChannelId, posting: ChannelPosting) => acl.setChannelPosting(id, posting),
+    [acl],
+  )
   const updateChannel = useCallback(
     (id: ChannelId, patch: ChannelPatch) => acl.updateChannel(id, patch),
     [acl],
@@ -1244,6 +1331,17 @@ export function useChat(acl: Acl, { narrow = false }: { narrow?: boolean } = {})
   const archiveChannel = useCallback((id: ChannelId) => acl.archiveChannel(id), [acl])
   // ADR-076 dec. 1: not optimistic — the channel.added of the transition moves it back.
   const unarchiveChannel = useCallback((id: ChannelId) => acl.unarchiveChannel(id), [acl])
+  const setSectionCollapsed = useCallback<Acl['setSectionCollapsed']>(
+    (section, collapsed) => acl.setSectionCollapsed(section, collapsed),
+    [acl],
+  )
+  const createSection = useCallback<Acl['createSection']>((name, opts) => acl.createSection(name, opts), [acl])
+  const renameSection = useCallback<Acl['renameSection']>((section, name) => acl.renameSection(section, name), [acl])
+  const deleteSection = useCallback<Acl['deleteSection']>((section) => acl.deleteSection(section), [acl])
+  const moveSection = useCallback<Acl['moveSection']>((section, direction) => acl.moveSection(section, direction), [acl])
+  const moveConversation = useCallback<Acl['moveConversation']>((id, to) => acl.moveConversation(id, to), [acl])
+  const muteConversation = useCallback((id: ChannelId) => acl.muteConversation(id), [acl])
+  const unmuteConversation = useCallback((id: ChannelId) => acl.unmuteConversation(id), [acl])
   const leaveChannel = useCallback((id: ChannelId) => acl.leaveChannel(id), [acl])
   const convertToChannel = useCallback((id: ChannelId, name: string) => acl.convertToChannel(id, name), [acl])
 
@@ -1343,13 +1441,14 @@ export function useChat(acl: Acl, { narrow = false }: { narrow?: boolean } = {})
       const file = filesByMessageId.current.get(message.id)
       if (!file) return
       filesByMessageId.current.delete(message.id)
+      const voice = message.body.kind === 'file' ? message.body.voice : undefined
       // A thread attachment stays in its thread: its failed bubble lives in the thread slice.
       if (message.threadParent !== undefined) {
         setThreadMessages((prev) => prev.filter((m) => m.id !== message.id))
-        sendThreadAttachment(file)
+        sendThreadAttachment(file, voice)
         return
       }
-      sendAttachment(file)
+      sendAttachment(file, voice)
     },
     [send, sendAttachment, sendThreadAttachment],
   )
@@ -1484,6 +1583,16 @@ export function useChat(acl: Acl, { narrow = false }: { narrow?: boolean } = {})
     [acl, orgVerb],
   )
   const setAgentPolicy = useCallback((policy: AgentPolicy) => orgVerb(() => acl.setAgentPolicy(policy)), [acl, orgVerb])
+  const saveOrgProfile = useCallback((profile: OrgProfileDraft) => orgVerb(() => acl.saveOrgProfile(profile)), [acl, orgVerb])
+  const createMentionGroup = useCallback((draft: MentionGroupDraft) => orgVerb(() => acl.createMentionGroup(draft)), [acl, orgVerb])
+  const updateMentionGroup = useCallback(
+    (id: MentionGroupId, draft: MentionGroupDraft) => orgVerb(() => acl.updateMentionGroup(id, draft)),
+    [acl, orgVerb],
+  )
+  const setMentionGroupActive = useCallback(
+    (id: MentionGroupId, active: boolean) => orgVerb(() => acl.setMentionGroupActive(id, active)),
+    [acl, orgVerb],
+  )
   const updateAgent = useCallback(
     (user: UserId, patch: AgentPatch) => orgVerb(() => acl.updateAgent(user, patch)),
     [acl, orgVerb],
@@ -1511,6 +1620,7 @@ export function useChat(acl: Acl, { narrow = false }: { narrow?: boolean } = {})
     agentExits,
     commands,
     usersById,
+    activeMemberIds,
     currentUser,
     connection,
     canLoadOlder: cursor !== undefined,
@@ -1537,6 +1647,12 @@ export function useChat(acl: Acl, { narrow = false }: { narrow?: boolean } = {})
     createAgent,
     agentPolicy,
     setAgentPolicy,
+    saveOrgProfile,
+    orgProfile,
+    mentionGroups,
+    createMentionGroup,
+    updateMentionGroup,
+    setMentionGroupActive,
     updateAgent,
     reissueAgent,
     removeAgent,
@@ -1567,8 +1683,18 @@ export function useChat(acl: Acl, { narrow = false }: { narrow?: boolean } = {})
     manageChannel,
     closeManage,
     updateChannel,
+    setChannelPosting,
     archiveChannel,
     unarchiveChannel,
+    sections,
+    setSectionCollapsed,
+    createSection,
+    renameSection,
+    deleteSection,
+    moveSection,
+    moveConversation,
+    muteConversation,
+    unmuteConversation,
     leaveChannel,
     convertToChannel,
     addMember,

@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactNode } from 'react'
-import type { Channel, ChannelAbilities, ChannelId, ChannelPatch, Presence, Role, RosterEntry, User, UserId } from '@tayet/client'
+import type { Channel, ChannelAbilities, ChannelId, ChannelPatch, ChannelPosting, Presence, Role, RosterEntry, User, UserId } from '@tayet/client'
 import { RateLimitedError } from '@tayet/client'
 import { BottomSheet, Button, ScreenHeader, Segmented } from '../primitives'
 import { ConfirmBody, ConfirmFooter, ConfirmSheet, ConfirmTitle, ManageShell, MemberAvatar, MemberName } from './ManageShell'
@@ -49,6 +49,8 @@ import { GLYPH, t } from '../i18n'
 // back closes the top one. Closing a sheet while its verb runs closes the sheet and the verb goes on
 // (§14 item 3); a verb that settles closes only the surface it started from (R4).
 
+const POSTING_SETTLE_MS = 15_000
+
 type Field = 'name' | 'topic'
 
 type Confirm =
@@ -76,6 +78,7 @@ const NO_ABILITIES: ChannelAbilities = {
   addPeople: false,
   removePeople: false,
   setRoles: false,
+  setPosting: false,
   archive: false,
 }
 
@@ -100,6 +103,7 @@ export function ChannelManagementPanel({
   members,
   abilities,
   onUpdateChannel,
+  onSetPosting,
   onArchiveChannel,
   onLeaveChannel,
   onSetRole,
@@ -119,6 +123,7 @@ export function ChannelManagementPanel({
   // ADR-115: what the session may do in this channel. Absent = not read yet: read-only.
   abilities?: ChannelAbilities
   onUpdateChannel: (id: ChannelId, patch: ChannelPatch) => Promise<void>
+  onSetPosting?: (id: ChannelId, posting: ChannelPosting) => Promise<void>
   onArchiveChannel: (id: ChannelId) => Promise<void>
   onLeaveChannel: (id: ChannelId) => Promise<void>
   // Membership mutations (Track U/U2, ADR-029 §2), await-and-close. REQUIRED: a panel mounted without
@@ -175,6 +180,43 @@ export function ChannelManagementPanel({
   // ADR-115; §15 items 1 and 2: each control by its answer, all closed until the answers are read. On the
   // narrow window the person's sheet opens only if it has something to offer (the role pair or Remove).
   const can = abilities ?? NO_ABILITIES
+  const postingLabelId = useId()
+  const live: ChannelPosting = channel.postingRestricted ? 'admins' : 'everyone'
+  const liveRef = useRef(live)
+  liveRef.current = live
+  const [pendingPosting, setPendingPosting] = useState<ChannelPosting>()
+  const [postingFailed, setPostingFailed] = useState(false)
+  const settled = useRef(false)
+  const release = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const shown = pendingPosting ?? live
+  const postingBusy = pendingPosting !== undefined
+
+  // Only a change of the live posting value can reconcile a successful write.
+  useEffect(() => {
+    if (pendingPosting !== undefined && settled.current) {
+      clearTimeout(release.current)
+      setPendingPosting(undefined)
+    }
+  }, [live])
+  useEffect(() => () => clearTimeout(release.current), [])
+
+  async function pickPosting(value: ChannelPosting): Promise<void> {
+    if (!onSetPosting || postingBusy || value === shown) return
+    setPostingFailed(false)
+    setPendingPosting(value)
+    settled.current = false
+    try {
+      await onSetPosting(channel.id, value)
+      if (!mounted.current) return
+      settled.current = true
+      if (liveRef.current === value) setPendingPosting(undefined)
+      else release.current = setTimeout(() => setPendingPosting(undefined), POSTING_SETTLE_MS)
+    } catch {
+      if (!mounted.current) return
+      setPendingPosting(undefined)
+      setPostingFailed(true)
+    }
+  }
   const sheet = can.setRoles || can.removePeople
   const person = sheet && personId !== undefined ? members.find((m) => m.user.id === personId && !m.self) : undefined
   const confirmShown =
@@ -431,6 +473,38 @@ export function ChannelManagementPanel({
           </div>
         )
       )}
+      <div className="channel-management-panel__field channel-management-panel__posting">
+        {can.setPosting && onSetPosting ? (
+          <>
+            <span className="channel-management-panel__label" id={postingLabelId}>{t('channel.posting')}</span>
+            <Segmented
+              ariaLabel={t('channel.posting')}
+              value={shown}
+              options={[
+                { value: 'everyone', label: t('channel.postingEveryone') },
+                { value: 'admins', label: t('channel.postingAdmins') },
+              ]}
+              onChange={pickPosting}
+              disabled={postingBusy}
+            />
+            {shown === 'admins' && (
+              <p className="channel-management-panel__posting-help">{t('channel.postingHelp')}</p>
+            )}
+            {postingFailed && (
+              <p className="channel-management-panel__error channel-management-panel__posting-error" role="alert">
+                {t('channel.postingFailed')}
+              </p>
+            )}
+          </>
+        ) : (
+          <>
+            <span className="channel-management-panel__label">{t('channel.posting')}</span>
+            <p className="channel-management-panel__value">
+              {live === 'admins' ? t('channel.postingAdmins') : t('channel.postingEveryone')}
+            </p>
+          </>
+        )}
+      </div>
     </>
   )
 

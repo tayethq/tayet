@@ -3,7 +3,7 @@ import { describe, it, expect, afterEach, vi } from 'vitest'
 import { render, cleanup, fireEvent } from '@testing-library/react'
 import { act } from 'react'
 import type { Editor } from '@tiptap/react'
-import type { User, UserId } from '../../src/acl'
+import type { MentionGroup, User, UserId } from '../../src/acl'
 import { RichComposer, shiftEnterSplit } from '../../src/ui/composer/RichComposer'
 import { findProtocolLeaksInText } from '@tayet/shared/leak-scan'
 import { copy } from '../support/copy'
@@ -565,5 +565,85 @@ describe('RichComposer edit mode (PR-5b)', () => {
       getByRole('button', { name: copy.composer.editSave }).click()
     })
     expect(onSave).not.toHaveBeenCalled()
+  })
+})
+
+describe('group suggestions and draft warnings', () => {
+  const group = (n: number, members: UserId[] = []): MentionGroup => ({
+    id: `01234567-abcd-4321-8abc-${String(n).padStart(12, '0')}` as MentionGroup['id'],
+    handle: `backend-${n}`, name: `Backend ${n}`, description: null, active: true, members,
+  })
+  const me = uid('me')
+  const outside = uid('outside')
+  const first = group(1, [me, outside])
+  const second = group(2, [outside, uid('another')])
+
+  it('caps people and sorted groups independently, then selects a model-only chip and sends its id', async () => {
+    const groups = Array.from({ length: 9 }, (_, i) => group(9 - i))
+    groups[8] = first
+    const users = Array.from({ length: 9 }, (_, i): User => ({ id: uid(`b${i}`), displayName: `Backend person ${i}`, kind: 'member' }))
+    const onSend = vi.fn()
+    let editor: Editor | null = null
+    const view = render(<RichComposer onSend={onSend} groups={groups} activeMemberIds={new Set([me])} users={users} onEditor={(e) => (editor = e)} />)
+    expect(view.queryByRole('status')).toBeNull()
+    await act(async () => {
+      editor!.commands.focus()
+      editor!.commands.insertContent('@backend')
+      await flush()
+    })
+    const options = view.getAllByRole('option')
+    expect(options).toHaveLength(16)
+    expect(options[0]?.textContent).toContain('Backend person 0')
+    expect(options[7]?.textContent).toContain('Backend person 7')
+    expect(options[8]?.textContent).toContain('@backend-1')
+    expect(options[15]?.textContent).toContain('@backend-8')
+    await act(async () => {
+      fireEvent.mouseDown(options[8]!)
+      await flush()
+    })
+    expect(view.container.querySelector('.mention')?.textContent).toBe('@backend-1')
+    expect(view.container.innerHTML).not.toContain(first.id)
+    expect(view.getByRole('status').textContent).toBe('1 pessoa do @backend-1 não está nesta conversa e não será avisada.')
+    fireEvent.click(view.getByRole('button', { name: 'Enviar' }))
+    expect(onSend).toHaveBeenCalledWith({ text: '@backend-1' }, [], undefined, [first.id])
+    expect(view.queryByRole('status')).toBeNull()
+  })
+
+  it('uses current group membership for each unique chip and clears warnings in edit mode', () => {
+    let editor: Editor | null = null
+    const onSend = vi.fn()
+    const activeMemberIds = new Set([me])
+    const props = { onSend, onEditor: (e: Editor | null) => (editor = e), activeMemberIds }
+    const view = render(<RichComposer {...props} groups={[first, second]} />)
+    act(() => {
+      editor!.commands.insertContent([first, first, second].flatMap((g) => [
+        { type: 'mention', attrs: { group: g.id, label: g.handle, id: me } },
+        { type: 'text', text: ' ' },
+      ]))
+    })
+    expect(Array.from(view.getByRole('status').children).map((e) => e.textContent)).toEqual([
+      '1 pessoa do @backend-1 não está nesta conversa e não será avisada.',
+      '2 pessoas do @backend-2 não estão nesta conversa e não serão avisadas.',
+    ])
+    view.rerender(<RichComposer {...props} groups={[{ ...first, active: false }, second]} />)
+    expect(view.getByRole('status').children).toHaveLength(1)
+    view.rerender(<RichComposer {...props} groups={[{ ...first, active: false }, { ...second, active: false }]} />)
+    expect(view.queryByRole('status')).toBeNull()
+    fireEvent.click(view.getByRole('button', { name: 'Enviar' }))
+    expect(onSend.mock.calls[0]?.slice(1)).toEqual([[], undefined, [first.id, second.id]])
+    view.rerender(<RichComposer {...props} groups={[first, second]} onSave={() => {}} onCancel={() => {}} />)
+    act(() => { editor!.commands.insertContent({ type: 'mention', attrs: { group: first.id, label: first.handle } }) })
+    expect(view.queryByRole('status')).toBeNull()
+  })
+
+  it('has no group options with an empty list', async () => {
+    let editor: Editor | null = null
+    const view = render(<RichComposer onSend={() => {}} groups={[]} onEditor={(e) => (editor = e)} />)
+    await act(async () => {
+      editor!.commands.focus()
+      editor!.commands.insertContent('@backend')
+      await flush()
+    })
+    expect(view.queryByRole('listbox')).toBeNull()
   })
 })

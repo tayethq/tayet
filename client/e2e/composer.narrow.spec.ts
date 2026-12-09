@@ -81,7 +81,7 @@ test.afterAll(async () => {
   await deleteSharedRooms(IVY_NAME, JOE_NAME)
 })
 
-test('1. the single line sends: attach · field · "Aa" · send, on the touch floor; no mention button', async () => {
+test('1. the single line sends: attach · field · "Aa" · microphone or send, on the touch floor; no mention button', async () => {
   test.setTimeout(150_000)
   await startDm(joe, IVY_NAME)
   await send(joe, fromJoe)
@@ -90,7 +90,7 @@ test('1. the single line sends: attach · field · "Aa" · send, on the touch fl
   await expect(messages(ivy)).toContainText(fromJoe, { timeout: 60_000 })
 
   const line = main(ivy).locator('.composer__line')
-  for (const name of [COMPOSER.attach, COMPOSER.formatting, COMPOSER.send]) {
+  for (const name of [COMPOSER.attach, COMPOSER.formatting, COMPOSER.recordVoice]) {
     expect((await line.getByLabel(name, { exact: true }).boundingBox())!.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)
   }
   expect((await mainComposer(ivy).boundingBox())!.height).toBeGreaterThan(0)

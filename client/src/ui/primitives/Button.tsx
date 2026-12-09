@@ -1,4 +1,4 @@
-import type { ButtonHTMLAttributes } from 'react'
+import type { ComponentPropsWithRef } from 'react'
 import type { Size } from './types'
 
 // Button (leaf, ADR-036). `variant` = semantic role, never a loose style:
@@ -25,7 +25,7 @@ export function Button({
 }: {
   variant?: ButtonVariant
   size?: Size
-} & ButtonHTMLAttributes<HTMLButtonElement>) {
+} & ComponentPropsWithRef<'button'>) {
   return (
     <button
       type={type}

@@ -89,7 +89,7 @@ describe('the management button in a group (workspace.md §22.1 item 4)', () => 
         onSend={() => {}}
         managing={managing}
         members={roster()}
-        channelAbilities={{ rename: true, editTopic: true, addPeople: true, removePeople: true, setRoles: true, archive: true }}
+        channelAbilities={{ rename: true, editTopic: true, addPeople: true, removePeople: true, setRoles: true, setPosting: true, archive: true }}
         onManageChannel={setManaging}
         onCloseManage={() => setManaging(undefined)}
         onUpdateChannel={verb}

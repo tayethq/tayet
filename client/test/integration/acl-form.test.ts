@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest'
 import { createAcl } from '../../src/acl'
 import type { Acl, AclTelemetry, AgentForm, ChannelId, DomainEvent, FormId, Message, MessageId, UserId } from '../../src/acl'
 import { createRoom, HOMESERVER, invite, join, mintToken, sendText, synapseReachable, whoami } from '../support/synapse'
-import { registerUser } from '../support/escrow-harness'
+import { registerFresh } from '../support/provisioning-sync'
 import { freshUsers, type FreshUser } from '../support/fresh-users'
 import {
   APPROVAL_BLOCK,
@@ -174,10 +174,10 @@ describe.skipIf(!SYNAPSE)('agent form — protocol, session and reply', () => {
   beforeAll(async () => {
     ;[person, other] = await freshUsers(['frmp', 'frmo'])
     const localpart = agentLocalpart()
-    registerUser(localpart)
+    await registerFresh(localpart)
     agentToken = await mintToken(localpart)
     const otherLocalpart = agentLocalpart()
-    registerUser(otherLocalpart)
+    await registerFresh(otherLocalpart)
     otherAgentToken = await mintToken(otherLocalpart)
     personId = await whoami(person.token)
     agentId = await whoami(agentToken)

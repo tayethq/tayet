@@ -6,6 +6,7 @@ import { ConsoleLedger, FIRST_LOGIN_404, recognizedSet404 } from './support/cons
 import { APP, LANGUAGE, LIST, SESSION } from './support/labels'
 import { leaveAppForLogin, loginThroughDex, onApp, pinAppLocale } from './support/login'
 import { hasCrossSigningMaster } from './support/server-facts'
+import { title } from './support/workspace'
 
 // The language, end to end, on a device in English (the browser reports en-US and sends it as
 // Accept-Language, so the MAS login pages are in English too, and stay so after the account picks
@@ -25,7 +26,6 @@ import { hasCrossSigningMaster } from './support/server-facts'
 const BOOTS = 5
 
 const footer = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
-const title = (page: Page) => page.getByRole('heading', { name: APP.title, level: 1 })
 
 // Open "Your account" / "Sua conta" and hand back the dialog's language row.
 async function languageRow(page: Page, account: string, control: string) {

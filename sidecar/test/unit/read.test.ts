@@ -1,6 +1,12 @@
-import { describe, it, expect } from 'vitest'
-import { createTsIndex, displayName, dmPeerByRoom, isAgent, projectBody, ReadError, sidecarCtx } from '../../src/core/read'
-import { eventSuffix, messageTs } from '../../src/api/ids'
+import { describe, it, expect, vi } from 'vitest'
+import { MatrixEvent } from 'matrix-js-sdk'
+import { createReadSide, createTsIndex, displayName, dmPeerByRoom, isAgent, projectBody, ReadError, sidecarCtx, type ReadClient } from '../../src/core/read'
+import { withholdMessages } from '../../src/api/edge'
+import type { ApiMessage } from '../../src/api/contract'
+import { CONVERSATION_METHODS } from '../../src/api/slack/conversations'
+import type { SlackCtx } from '../../src/api/slack/router'
+import { richToMrkdwn } from '../../src/api/slack/mrkdwn'
+import { conversationToken, eventSuffix, messageTs, personToken } from '../../src/api/ids'
 
 // Read path (core/read.ts): projection without shape/status/blurhash/arrival, the minimal context,
 // and the ts → event reverse (LRU → timestamp_to_event → same-millisecond neighbours + suffix).
@@ -178,4 +184,102 @@ describe('display name at the edge', () => {
     expect(displayName('Alice (@alice:x)', '@alice:x')).toBe('Alice')
     expect(displayName(' Relatórios ', '@a-abcdefghijkl:x')).toBe('Relatórios')
   })
+})
+
+it('flattens group nodes before agent projection while keeping escaped Slack formatting', () => {
+  const group = '01234567-abcd-4321-8abc-000000000001'
+  const body = projectBody(msg({
+    kind: 'text', text: 'bold <@backend>',
+    rich: [{ t: 'p', children: [
+      { t: 'strong', children: [{ t: 'text', text: 'bold' }] },
+      { t: 'text', text: ' <' }, { t: 'mention', group, handle: 'backend' }, { t: 'text', text: '>' },
+    ] }],
+  }), {})
+  expect(JSON.stringify(body.rich)).not.toContain(group)
+  expect(body.rich).toMatchObject([{ children: [expect.anything(), expect.anything(), { t: 'text', text: '@backend' }, expect.anything()] }])
+  expect(richToMrkdwn(body.text ?? '', body.rich, ['U1', 'U2'], { person: (id) => id === 'U1' ? 'backend' : undefined }))
+    .toBe('*bold* &lt;@backend&gt;')
+  expect(richToMrkdwn('@backend @back', undefined, ['U1'], { person: () => 'back' })).toBe('@backend <@U1>')
+})
+
+it('keeps Slack substitution suppressed through the edge and conversations.replies spread', async () => {
+  const group = '01234567-abcd-4321-8abc-000000000001'
+  const author = 'UAAAAAAAAAA'
+  const mentions = ['UBBBBBBBBBB', 'UCCCCCCCCCC']
+  const conversation = 'CAAAAAAAAAA'
+  const rootId = '1730000100.000100'
+  const body = projectBody(msg({
+    kind: 'text', text: '@backend',
+    rich: [{ t: 'p', children: [{ t: 'mention', group, handle: 'backend' }] }],
+  }), {})
+  const root: ApiMessage = { ...body, id: rootId, text: '@backend', author, conversation, mentions, mentionsMe: false, reactions: [] }
+  const reply: ApiMessage = { id: '1730000300.000300', text: 'reply', thread: rootId, author, conversation, mentionsMe: false, reactions: [] }
+  const ctx = {
+    read: {
+      message: () => Promise.resolve(root),
+      messages: () => Promise.resolve({ messages: [reply] }),
+      person: (id: string) => ({ name: id === mentions[0] ? 'backend' : 'Ana' }),
+    },
+    listing: <T>(value: T) => withholdMessages(value).body,
+    me: () => Promise.resolve({ id: author }),
+    baseUrl: () => null,
+  } as unknown as SlackCtx
+  const res = await CONVERSATION_METHODS['conversations.replies']!({ channel: conversation, ts: rootId }, ctx)
+  expect(res.messages).toMatchObject([{ text: '@backend', reply_count: 1 }, { text: 'reply' }])
+  expect(root.threadSummary).toBeUndefined()
+  expect(root.mentions).toEqual(mentions)
+  expect(JSON.stringify(root)).not.toContain(group)
+})
+
+it('keeps Slack substitution suppressed for a group message buffered in a history cursor', async () => {
+  const roomId = '!room:tayet.local'
+  const author = '@alice:tayet.local'
+  const expanded = ['@backend:tayet.local', '@ana:tayet.local']
+  const group = '01234567-abcd-4321-8abc-000000000001'
+  const event = (id: string, at: number, content: Record<string, unknown>) => new MatrixEvent({
+    event_id: id, room_id: roomId, sender: author, type: 'm.room.message', origin_server_ts: at, content,
+  })
+  const older = event('$older', 1000, {
+    msgtype: 'm.text', body: 'bold <@backend>', format: 'org.matrix.custom.html',
+    formatted_body: '<strong>bold</strong> &lt;@backend&gt;',
+    'io.tayet.mention_groups': [{ id: group, handle: 'backend' }], 'm.mentions': { user_ids: expanded },
+  })
+  const newer = event('$newer', 2000, { msgtype: 'm.text', body: 'newer' })
+  const room = {
+    roomId,
+    getMyMembership: () => 'join', getMembers: () => [], getMember: () => null, getThread: () => null,
+    getLiveTimeline: () => ({ getEvents: () => [older, newer], getPaginationToken: () => null }),
+    relations: { getChildEventsForEvent: () => undefined },
+    currentState: { getStateEvents: () => null },
+  }
+  const read = createReadSide({
+    getUserId: () => '@a-aaaaaaaaaaaa:tayet.local', getRooms: () => [room], getRoom: () => room,
+    getAccountData: () => undefined, decryptEventIfNeeded: async () => {}, on: () => {},
+  } as unknown as ReadClient, () => {}).facade
+  const person = vi.fn((id: string) => ({ name: id === personToken(expanded[0]!) ? 'backend' : 'Ana' }))
+  const ctx = {
+    read: { ...read, person },
+    listing: <T>(value: T) => withholdMessages(value).body,
+    me: () => Promise.resolve({ id: personToken('@a-aaaaaaaaaaaa:tayet.local') }),
+    baseUrl: () => null,
+  } as unknown as SlackCtx
+  const history = CONVERSATION_METHODS['conversations.history']!
+  const channel = conversationToken(roomId, false)
+  const first = await history({ channel, limit: 1 }, ctx)
+  expect(first.messages).toMatchObject([{ text: 'newer' }])
+  const { next_cursor: cursor } = first.response_metadata as { next_cursor: string }
+  expect(cursor).toMatch(/^cur_/)
+
+  const native = await read.messages(channel, { cursor, limit: 1 })
+  expect(native.messages).toMatchObject([{ mentions: expanded.map(personToken) }])
+  expect(native.messages[0]?.rich).toEqual([{ t: 'p', children: [
+    { t: 'strong', children: [{ t: 'text', text: 'bold' }] },
+    { t: 'text', text: ' <' }, { t: 'text', text: '@backend' }, { t: 'text', text: '>' },
+  ] }])
+  expect(JSON.stringify(native)).not.toContain(group)
+
+  const second = await history({ channel, cursor, limit: 1 }, ctx)
+  expect(second.messages).toMatchObject([{ text: '*bold* &lt;@backend&gt;' }])
+  expect(second.has_more).toBe(false)
+  expect(person).not.toHaveBeenCalled()
 })

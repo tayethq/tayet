@@ -139,7 +139,7 @@ describe('render-scan (P1) — a identidade de custódia não alcança o DOM (AD
         connection="connected"
         managing={channel}
         members={members}
-        channelAbilities={{ rename: true, editTopic: true, addPeople: true, removePeople: true, setRoles: true, archive: true }}
+        channelAbilities={{ rename: true, editTopic: true, addPeople: true, removePeople: true, setRoles: true, setPosting: true, archive: true }}
         onManageChannel={() => {}}
         onCloseManage={() => {}}
         onUpdateChannel={noopVerb}

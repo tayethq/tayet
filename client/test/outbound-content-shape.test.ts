@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 import { MatrixEvent } from 'matrix-js-sdk'
 import { APPROVAL_BLOCK, APPROVAL_MSGTYPE } from '@tayet/shared/internal'
 import { MatrixGateway } from '../src/acl/internal/matrix-client'
-import type { AclTelemetry, ChannelId, MessageId, RichDoc, UserId } from '../src/acl'
+import type { AclTelemetry, ChannelId, MentionGroup, MessageId, RichDoc, UserId } from '../src/acl'
 
 // Outbound content SHAPE, pinned (PLANO-AGENTES §0.3.4 adjudicação 9, S-a2). Every send path of the
 // gateway — plain/rich text, mentions, thread, reply, attachment in clear and encrypted, edit, reaction —
@@ -73,16 +73,17 @@ const cardEvent = new MatrixEvent({
 
 type Call = [method: string, ...args: unknown[]]
 
-function harness(opts: { encrypted?: boolean } = {}) {
+function harness(opts: { encrypted?: boolean; groups?: MentionGroup[] } = {}) {
   const room = {
     // PLANO-AGENTES §0.3.11: the translator asks kindOf for every author; the gateway looks for the
     // organization channel by alias — this room is not it.
     getCanonicalAlias: () => null,
     roomId: ROOM_ID,
     getMyMembership: () => 'join',
+    getMember: (id: string) => ({ membership: id.endsWith('invite:local') ? 'invite' : 'join' }),
     findEventById: (id: string) => (id === TARGET_ID ? targetEvent : id === ROOT_ID ? rootEvent : id === CARD_ID ? cardEvent : undefined),
     getLiveTimeline: () => ({ getEvents: () => [rootEvent, targetEvent] }),
-    getThread: (id: string) => (id === ROOT_ID ? { id: ROOT_ID } : undefined),
+    getThread: vi.fn((id: string) => (id === ROOT_ID ? { id: ROOT_ID } : undefined)),
     createThread: () => undefined,
     relations: { getChildEventsForEvent: () => undefined },
     hasEncryptionStateEvent: () => opts.encrypted === true,
@@ -93,7 +94,7 @@ function harness(opts: { encrypted?: boolean } = {}) {
     getRoom: (id: string) => (id === ROOM_ID ? room : null),
     getUserId: () => ME,
     getAccountData: () => undefined,
-    getMediaConfig: async () => ({}),
+    getMediaConfig: vi.fn(async () => ({})),
     makeTxnId: () => TXN,
     // The card's aggregator reads its answers in the background (approval-state.ts): none here.
     fetchRelations: async () => ({ chunk: [] }),
@@ -118,7 +119,8 @@ function harness(opts: { encrypted?: boolean } = {}) {
   }
   const gateway = new MatrixGateway({ mode: 'strict', telemetry: noopTelemetry, serverUrl: 'http://x' })
   ;(gateway as unknown as { client: unknown }).client = fakeClient
-  return { gateway, calls }
+  if (opts.groups) vi.spyOn(gateway, 'listMentionGroups').mockReturnValue(opts.groups)
+  return { gateway, calls, getMediaConfig: fakeClient.getMediaConfig, getThread: room.getThread }
 }
 
 // The one send call of a case (uploads are checked separately).
@@ -325,5 +327,101 @@ describe('outbound content shape (S-a2, pinned before extraction)', () => {
       expect(JSON.stringify(content)).toBe(ANSWER)
       expect(Object.keys(content as object).at(-1)).toBe('m.relates_to')
     })
+  })
+})
+
+describe('outbound voice', () => {
+  const audio = () => new File(['audio'], 'voice.webm', { type: 'audio/webm' })
+
+  it.each([
+    [png, 1000], [audio, 0], [audio, 0.4], [audio, -1], [audio, NaN], [audio, Infinity], [audio, 86_400_001],
+  ])('rejects invalid voice before media configuration, echo or upload', async (file, durationMs) => {
+    const { gateway, calls, getMediaConfig, getThread } = harness()
+    const echo = vi.fn()
+    gateway.subscribeChannel(CHANNEL, echo)
+    await expect(gateway.sendMessage(CHANNEL, { kind: 'attachment', file: file(), voice: { durationMs } },
+      { thread: mid(ROOT_ID) })).rejects.toThrow()
+    expect(getThread).not.toHaveBeenCalled()
+    expect(getMediaConfig).not.toHaveBeenCalled()
+    expect(echo).not.toHaveBeenCalled()
+    expect(calls).toEqual([])
+  })
+
+  it.each([[false, 1234.6, 1235], [true, 86_400_000, 86_400_000]] as const)(
+    'carries the same rounded duration in the echo and wire (encrypted: %s)',
+    async (encrypted, duration, durationMs) => {
+      const { gateway, calls } = harness({ encrypted })
+      const echo = vi.fn()
+      gateway.subscribeChannel(CHANNEL, echo)
+      await gateway.sendMessage(CHANNEL, { kind: 'attachment', file: audio(), voice: { durationMs: duration } }, { thread: mid(ROOT_ID) })
+      expect(echo).toHaveBeenCalledWith(expect.objectContaining({
+        message: expect.objectContaining({
+          status: 'pending', threadParent: mid(ROOT_ID),
+          body: expect.objectContaining({ kind: 'file', voice: { durationMs } }),
+        }),
+      }))
+      const content = sendCall(calls)[3]
+      expect(content).toMatchObject({
+        msgtype: 'm.audio',
+        ...(encrypted ? { file: { url: MXC } } : { url: MXC }),
+        info: { duration: durationMs },
+        'org.matrix.msc1767.audio': { duration: durationMs },
+        'org.matrix.msc3245.voice': {},
+      })
+      expect(Object.keys(content as object).at(-1)).toBe('m.relates_to')
+    },
+  )
+
+  it('rejects a voice attachment with reply intent', async () => {
+    const { gateway, calls, getMediaConfig } = harness()
+    await expect(gateway.sendMessage(CHANNEL, { kind: 'attachment', file: audio(), voice: { durationMs: 1000 } },
+      { replyTo: mid(TARGET_ID) })).rejects.toThrow('replying with an attachment is not supported')
+    expect(getMediaConfig).not.toHaveBeenCalled()
+    expect(calls).toEqual([])
+  })
+})
+
+describe('group mentions on send', () => {
+  const group = (n: number, handle: string, members: string[] = [], active = true): MentionGroup => ({
+    id: `01234567-abcd-4321-8abc-${String(n).padStart(12, '0')}` as MentionGroup['id'],
+    name: handle, handle, description: null, members: members.map(uid), active,
+  })
+  const backend = group(1, 'backend', [ME, BOB, '@joined:local', '@invite:local'])
+  const marker = 'io.tayet.mention_groups'
+
+  it('expands joined members only, preserving explicit order and keeping plain text plain', async () => {
+    const { gateway, calls } = harness({ groups: [backend, group(2, 'ops', [], false), group(3, 'new-handle')] })
+    await gateway.sendMessage(CHANNEL, { kind: 'text', text: '@backend @ops @old-handle @unknown' }, {
+      groups: [backend.id, group(2, 'ops').id, group(3, 'new-handle').id, group(4, 'unknown').id, backend.id],
+      mentions: [uid('@explicit:local'), uid(BOB)],
+    })
+    expect(sendCall(calls)).toEqual(['sendMessage', ROOM_ID, {
+      msgtype: 'm.text', body: '@backend @ops @old-handle @unknown',
+      [marker]: [{ id: backend.id, handle: 'backend' }],
+      'm.mentions': { user_ids: ['@explicit:local', BOB, '@joined:local'] },
+    }, TXN])
+  })
+
+  it('drops code, links and missing selections, retaining the ordinary send', async () => {
+    const { gateway, calls } = harness({ groups: [backend] })
+    const rich: RichDoc = [{ t: 'p', children: [
+      { t: 'code', text: '@backend' },
+      { t: 'link', href: 'https://example.com', children: [{ t: 'text', text: '@backend' }] },
+    ] }]
+    await gateway.sendMessage(CHANNEL, { kind: 'text', text: '@backend @backend', rich }, { groups: [backend.id] })
+    expect(sendCall(calls)[2]).not.toHaveProperty([marker])
+    const dropped = harness({ groups: [backend] })
+    await dropped.gateway.sendMessage(CHANNEL, { kind: 'text', text: 'old' }, { groups: [backend.id] })
+    expect(sendCall(dropped.calls)).toEqual(['sendTextMessage', ROOM_ID, 'old', TXN])
+  })
+
+  it('sends a group-only draft and caps kept groups and expansion at twenty', async () => {
+    const groups = Array.from({ length: 21 }, (_, i) => group(i + 1, `group-${i}`, i === 20 ? ['@extra:local'] : []))
+    const { gateway, calls } = harness({ groups })
+    const text = groups.map((g) => '@' + g.handle).join(' ')
+    await gateway.sendMessage(CHANNEL, { kind: 'text', text }, { groups: groups.map((g) => g.id) })
+    expect(sendCall(calls)).toEqual(['sendMessage', ROOM_ID, {
+      msgtype: 'm.text', body: text, [marker]: groups.slice(0, 20).map(({ id, handle }) => ({ id, handle })),
+    }, TXN])
   })
 })

@@ -1,3 +1,4 @@
+import { MAX_VOICE_DURATION_MS } from './voice-duration'
 import type { Room, MatrixEvent, RoomMember, IMyDevice, Thread } from 'matrix-js-sdk'
 import { Direction, JoinRule, EventStatus, RelationType, EventType } from 'matrix-js-sdk'
 import { DecryptionFailureCode } from 'matrix-js-sdk/lib/crypto-api/index.js'
@@ -27,6 +28,7 @@ import type { AclMode, AclTelemetry, ConceptKind, RosterEntry } from '../acl-typ
 import { UntranslatableConceptError } from '../errors'
 import { roleOf } from './role-mapping'
 import { brandChannelId, brandUserId, brandMessageId } from './protocol-ids'
+import { readMentionGroupsMarker, splitGroupMentions } from './mention-groups'
 import { richFromContent, stripReplyFallback } from './rich-text'
 import { editAppliesTo } from './edit-author'
 import { approvalClosed, isAgentSender, readApprovalAnswerers, readApprovalNeeded, readApprovalOptions } from './approval'
@@ -717,11 +719,23 @@ function extractMedia(content: Record<string, unknown>): { mxc: string; encrypte
   return undefined
 }
 
+function voiceDuration(content: Record<string, unknown>, info: Record<string, unknown>): number | undefined {
+  const mark = content['org.matrix.msc3245.voice']
+  if (!mark || typeof mark !== 'object' || Array.isArray(mark)) return undefined
+  const audio = content['org.matrix.msc1767.audio'] as { duration?: unknown } | undefined
+  for (const duration of [info.duration, audio?.duration]) {
+    if (typeof duration === 'number' && Number.isFinite(duration) && duration > 0 && duration <= MAX_VOICE_DURATION_MS) {
+      return Math.round(duration)
+    }
+  }
+  return undefined
+}
+
 // `isReply` is the caller-owned signal (a genuine m.in_reply_to on the event — PLANO-FASE-1-REPLY §2.3)
 // that conditions the strip of the legacy plain-text reply fallback. NEVER strip without it: a
 // `> ` quote typed by the user in a non-reply is genuine content. The <mx-reply> counterpart in
 // formatted_body needs no signal — that wrapper exists only as fallback (HARD_DROP in rich-text).
-function translateBody(content: Record<string, unknown>, ctx: Ctx, isReply = false, card?: CardSource): MessageBody {
+function translateBody(content: Record<string, unknown>, ctx: Ctx, isReply = false, card?: CardSource, markSource = card?.original): MessageBody {
   const msgtype = typeof content.msgtype === 'string' ? content.msgtype : undefined
   const shape: UnsupportedShape = { msgtype, eventType: 'm.room.message' }
   if (msgtype === APPROVAL_MSGTYPE) return approvalBody(content, ctx, isReply, shape, card)
@@ -733,7 +747,11 @@ function translateBody(content: Record<string, unknown>, ctx: Ctx, isReply = fal
     // rich-text.ts); inbound is fail-closed — only known nodes survive. Edit content goes through
     // THIS same path: editToMessage passes the m.new_content dict, so no duplicate logic in the
     // m.replace branch. Absent/unparseable formatted_body → undefined → plain text unchanged.
-    const rich = richFromContent(content)
+    const formatted = richFromContent(content)
+    const groups = markSource ? readMentionGroupsMarker(markSource) : []
+    const rich = (groups.length > 0
+      ? splitGroupMentions(formatted ?? [{ t: 'p', children: [{ t: 'text', text }] }], groups)
+      : undefined) ?? formatted
     return rich ? { kind: 'text', text, rich } : { kind: 'text', text }
   }
   if (msgtype === 'm.image' || msgtype === 'm.file' || msgtype === 'm.video' || msgtype === 'm.audio') {
@@ -760,13 +778,15 @@ function translateBody(content: Record<string, unknown>, ctx: Ctx, isReply = fal
             : undefined,
       }
     }
-    // file/video/audio render as a downloadable file in this slice (domain has no a/v kind).
+    // Audio stays a file, with additive duration metadata for voice messages.
+    const durationMs = msgtype === 'm.audio' ? voiceDuration(content, info) : undefined
     return {
       kind: 'file',
       media: ref,
       name,
       size: typeof info.size === 'number' ? info.size : 0,
       mimetype: mimetype ?? 'application/octet-stream',
+      ...(durationMs === undefined ? {} : { voice: { durationMs } }),
     }
   }
   // Genuinely unknown msgtype → fail-closed in strict, visible placeholder in lenient.
@@ -925,6 +945,7 @@ export function editToMessage(
   stableTargetId: string,
   ctx: Ctx,
   original?: MatrixEvent,
+  markSource?: Record<string, unknown>,
 ): Message {
   const content = editEvent.getContent() as Record<string, unknown>
   const newContent = (content['m.new_content'] ?? {}) as Record<string, unknown>
@@ -937,7 +958,7 @@ export function editToMessage(
   const body = translateBody(
       newContent,
       ctx,
-      relations.replyTo !== undefined,
+      relations.replyTo !== undefined || (!original && !!markSource && genuineReplyTarget(markSource) !== undefined),
       original
         ? {
             original: original.getOriginalContent() as Record<string, unknown>,
@@ -947,6 +968,7 @@ export function editToMessage(
             sentAt: original.getTs(),
           }
         : undefined,
+      original ? undefined : markSource,
     )
   return {
     id: brandMessageId(stableTargetId),

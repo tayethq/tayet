@@ -25,9 +25,13 @@ function fakeAcl(devices: () => Device[], emitRef: { emit?: (e: DomainEvent) => 
     getThreadUnread: async () => ({ unread: false }),
     getTimeline: async () => ({ items: [], nextCursor: undefined }),
     getConnectionState: () => 'connecting' as const,
-    getChannelAbilities: () => ({ rename: false, editTopic: false, addPeople: false, removePeople: false, setRoles: false, archive: false }),
+    getSections: () => ({ sections: [], placement: {}, collapsed: [] }),
+    getChannelAbilities: () => ({ rename: false, editTopic: false, addPeople: false, removePeople: false, setRoles: false, setPosting: false, archive: false }),
     // ADR-120 dec. 2 (PLANO-ADMIN §8.17 S2): useChat reads the policy for every session.
     getAgentPolicy: () => 'admins' as const,
+    listMentionGroups: () => [],
+    getOrgProfile: () => ({ name: null, logoUrl: null }),
+    saveOrgProfile: async () => {},
     subscribe: (handler: (e: DomainEvent) => void) => {
       emitRef.emit = handler
       return noopUnsub
@@ -47,11 +51,14 @@ function fakeAcl(devices: () => Device[], emitRef: { emit?: (e: DomainEvent) => 
     createChannel: async () => undefined as never,
     archiveChannel: async () => {},
     unarchiveChannel: async () => {},
+    muteConversation: async () => {},
+    unmuteConversation: async () => {},
     updateChannel: async () => {},
     leaveChannel: async () => {},
     addMember: async () => {},
     removeMember: async () => {},
     setRole: async () => {},
+    setChannelPosting: async () => {},
     openDirectMessage: async () => undefined as never,
     openGroupConversation: async () => {
       throw new Error('group verb not used in this test')

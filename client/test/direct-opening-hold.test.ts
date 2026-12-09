@@ -52,6 +52,7 @@ function harness() {
       hasEncryptionStateEvent: () => false,
       currentState: {
         roomId: id,
+        maySendEvent: () => true,
         // The creation comes first, with the join: this session is the room's creator from the start.
         getStateEvents: (type: string, key: string) => {
           if (type === 'm.room.create' && key === '') return { getSender: () => ME, getType: () => type }

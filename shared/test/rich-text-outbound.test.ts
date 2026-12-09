@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { richTextContent, htmlToRichDoc } from '../src/internal'
+import { richTextContent, htmlToRichDoc, isInlineEmpty } from '../src/internal'
 import type { RichDoc } from '../src'
 
 // Commit 6 (ADR-012): the OUTBOUND serializer — RichDoc → formatted_body (sanitized HTML) + plain
@@ -71,5 +71,14 @@ describe('round-trip: RichDoc → formatted_body → RichDoc is stable', () => {
     ]
     const html = richTextContent('', doc).formatted_body!
     expect(htmlToRichDoc(html)).toEqual(doc)
+  })
+})
+
+it('serializes a group node to escaped HTML text and plain fallback without exposing its id', () => {
+  const mention = { t: 'mention', group: 'group' as never, handle: 'a<b' } as const
+  const doc: RichDoc = [{ t: 'p', children: [mention] }]
+  expect(isInlineEmpty([mention])).toBe(false)
+  expect(richTextContent('', doc)).toEqual({
+    body: '@a<b', format: 'org.matrix.custom.html', formatted_body: '<p>@a&lt;b</p>',
   })
 })

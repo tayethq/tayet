@@ -5,7 +5,7 @@ import { ConsoleLedger, FIRST_LOGIN_404, recognizedSet404 } from './support/cons
 import { signIn } from './support/login'
 import { NotificationStub } from './support/notifications'
 import { setHidden, VISIBILITY_SHIM } from './support/visibility'
-import { conversations, dmWith, highlighted, messages, orgChannel, row, send, threadPanel, title } from './support/workspace'
+import { conversations, dmWith, expectTabTitle, highlighted, messages, orgChannel, row, send, threadPanel, title } from './support/workspace'
 import { expectNoProtocolLeak } from './support/assertions'
 import { deleteSharedRooms } from './support/rooms'
 import { countedInDirectMessage } from './support/server-facts'
@@ -44,9 +44,9 @@ function expectCleanNotification(n: { title: string; body: string }): void {
 // pia's tab title, with the server's side when it is off (issue #7: once "(3) Tayet" after two messages).
 // On failure the message carries what the server counted for pia in the DM with oto, next to what the
 // screen shows — shapes only (support/server-facts.ts), never an id or a body.
-async function expectPiaTitle(page: Page, expected: string): Promise<void> {
+async function expectPiaTitle(page: Page, count: number): Promise<void> {
   try {
-    await expect(page).toHaveTitle(expected)
+    await expectTabTitle(page, count)
   } catch (err) {
     const screen = { title: await page.title(), row: (await dmWith(page, OTO_NAME).innerText().catch(() => '')).replace(/\s+/g, ' ') }
     const server = await countedInDirectMessage('pia', 'oto').catch((e: unknown) => ({ probeFailed: String(e) }))
@@ -101,11 +101,11 @@ test('web notifications: permission by gesture, denied without error, DM to a hi
       await dmWith(pageA, PIA_NAME).click()
       // The invite is auto-joined on pia's side (ADR-044).
       await expect(dmWith(pageB, OTO_NAME)).toBeVisible()
-      await expectPiaTitle(pageB, 'Tayet')
+      await expectPiaTitle(pageB, 0)
 
       await setHidden(pageB, true)
       await send(pageA, d1)
-      await expectPiaTitle(pageB, '(1) Tayet')
+      await expectPiaTitle(pageB, 1)
       await pageB.waitForTimeout(SETTLE_MS)
       expect(shown).toEqual([])
       expect(stub.requests, 'requestPermission before any click').toBe(0)
@@ -120,7 +120,7 @@ test('web notifications: permission by gesture, denied without error, DM to a hi
       await expect(pageB.getByRole('alert')).toHaveCount(0)
       await setHidden(pageB, true)
       await send(pageA, d2)
-      await expectPiaTitle(pageB, '(2) Tayet')
+      await expectPiaTitle(pageB, 2)
       await pageB.waitForTimeout(SETTLE_MS)
       expect(shown).toEqual([])
       await pageB.reload()
@@ -145,7 +145,7 @@ test('web notifications: permission by gesture, denied without error, DM to a hi
       await expect(pageB.getByRole('alert')).toHaveCount(0)
       await dmWith(pageB, OTO_NAME).click()
       await expect(messages(pageB)).toContainText(d2)
-      await expectPiaTitle(pageB, 'Tayet')
+      await expectPiaTitle(pageB, 0)
       await orgChannel(pageB).click()
       expect(shown).toEqual([])
     })
@@ -156,7 +156,7 @@ test('web notifications: permission by gesture, denied without error, DM to a hi
       await expect.poll(() => shown.length).toBe(1)
       expect({ title: shown[0]!.title, body: shown[0]!.body }).toEqual({ title: OTO_NAME, body: n1 })
       expectCleanNotification(shown[0]!)
-      await expectPiaTitle(pageB, '(1) Tayet')
+      await expectPiaTitle(pageB, 1)
     })
 
     await test.step('5. the click on the notification: the window is focused, the DM is selected and on screen, the notification closes', async () => {
@@ -167,7 +167,7 @@ test('web notifications: permission by gesture, denied without error, DM to a hi
       expect(stub.focuses).toBe(focusesBefore + 1)
       await expect.poll(() => shown[0]!.closed).toBe(true)
       await setHidden(pageB, false)
-      await expectPiaTitle(pageB, 'Tayet')
+      await expectPiaTitle(pageB, 0)
     })
 
     await test.step('6. pia visible, focused, on the DM: another DM does not notify', async () => {

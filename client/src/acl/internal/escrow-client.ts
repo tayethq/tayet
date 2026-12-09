@@ -11,6 +11,8 @@
 // through any channel but the authenticated request itself.
 
 import type { AgentColor, UserKind } from '@tayet/shared'
+import { orgProfileOf } from '@tayet/shared/internal'
+import type { MentionGroupDraft } from '../types'
 
 // ADR-086 (Proposto) dec. 4: an agent never enters through /v1/people — the escrow refuses it at
 // runtime (slice 2) and the client cannot even ask for it. Mirrors the escrow's own PersonKind.
@@ -107,6 +109,15 @@ export type AgentCreateOutcome =
   | { kind: 'unavailable' }
 // ADR-120 (Proposto) dec. 2: a escrita da política, só admin.
 export type PolicyWriteOutcome = { kind: 'written' } | { kind: 'rejected' } | { kind: 'forbidden' } | { kind: 'unavailable' }
+export type GroupWriteOutcome =
+  | { kind: 'written' }
+  | { kind: 'handle_taken' }
+  | { kind: 'invalid'; field: keyof MentionGroupDraft }
+  | { kind: 'not_found' }
+  | { kind: 'rejected' }
+  | { kind: 'forbidden' }
+  | { kind: 'unavailable' }
+
 export type AgentUpdateOutcome =
   | { kind: 'updated' }
   | { kind: 'name_taken' }
@@ -141,6 +152,18 @@ export type AgentLeaveOutcome =
   | { kind: 'rejected' }
   | { kind: 'forbidden' }
   | { kind: 'unavailable' }
+
+// ADR-118 (Proposto) dec. 7 (I1): the two writes of the organization profile, admin only. On the upload, 413 is the
+// size and 400 the format (the service checks the bytes against the Content-Type); on the profile, any 400 is a
+// refusal (the name is checked by the ACL first; a file swept by another save also reads 400).
+export type LogoUploadOutcome =
+  | { kind: 'uploaded'; logo: string }
+  | { kind: 'too_large' }
+  | { kind: 'format' }
+  | { kind: 'rejected' }
+  | { kind: 'forbidden' }
+  | { kind: 'unavailable' }
+export type ProfileSaveOutcome = { kind: 'saved' } | { kind: 'rejected' } | { kind: 'forbidden' } | { kind: 'unavailable' }
 
 // Papel de admin (ADR-118 dec. 4 e 5). A leitura traz os dois conjuntos em ids crus (a ACL os marca);
 // o 409 se lê pelo `reason` do corpo e o 403/400 pelo `error`.
@@ -191,8 +214,20 @@ export interface PeopleClient {
   previewTransfer(userId: string, to: string): Promise<TransferOutcome>
   transfer(userId: string, to: string): Promise<TransferOutcome>
   setPolicy(agents: 'members' | 'admins'): Promise<PolicyWriteOutcome>
+  createGroup(draft: MentionGroupDraft): Promise<GroupWriteOutcome>
+  updateGroup(id: string, draft: MentionGroupDraft): Promise<GroupWriteOutcome>
+  setGroupActive(id: string, active: boolean): Promise<GroupWriteOutcome>
   agentConversations(userId: string): Promise<AgentConversationsOutcome>
   leaveConversation(userId: string, conversation: string): Promise<AgentLeaveOutcome>
+  // ADR-118 (Proposto) dec. 7 (E4): the public read of the organization's name and logo hash, with no
+  // Authorization. Undefined when the read fails (network, deadline, any status but 200); a 200 whose body is
+  // not a profile reads as no profile (orgProfileOf).
+  orgProfile(): Promise<{ name: string | null; logo: string | null } | undefined>
+  // The logo's bytes by hash (public, no Authorization, immutable cache). Undefined when the read fails.
+  logo(hash: string): Promise<Blob | undefined>
+  // POST /v1/org/logo with the file's bytes and its type, and PUT /v1/org/profile (I1), with Authorization.
+  uploadLogo(file: Blob): Promise<LogoUploadOutcome>
+  saveProfile(profile: { name: string; logo: string | null }): Promise<ProfileSaveOutcome>
 }
 
 // O escrow espera até 20 s por escrita sob 429 (ADR-083, addendum), e um convite faz mais de uma.
@@ -325,6 +360,34 @@ export function createPeopleClient(opts: EscrowClientOpts & { timeoutMs?: number
   const orgUrl = `${opts.baseUrl.replace(/\/+$/, '')}/v1/org`
   const failure = (res: Response): 'rejected' | 'forbidden' | 'unavailable' =>
     res.status >= 500 ? 'unavailable' : res.status === 403 ? 'forbidden' : 'rejected'
+  async function writeGroup(
+    method: 'POST' | 'PUT',
+    body: MentionGroupDraft | { active: boolean },
+    id?: string,
+    suffix = '',
+  ): Promise<GroupWriteOutcome> {
+    try {
+      const path = id === undefined ? '' : `/${encodeURIComponent(id)}${suffix}`
+      const res = await request(`${orgUrl}/groups${path}`, { method, body: JSON.stringify(body) })
+      if (res.status === 200) return { kind: 'written' }
+      if (res.status === 404) return { kind: 'not_found' }
+      if (res.status === 409) {
+        const reason = await groupReasonOf(res)
+        if (reason === 'handle_taken') return { kind: 'handle_taken' }
+        if (reason === 'not_member') return { kind: 'invalid', field: 'members' }
+      }
+      if (res.status === 400) {
+        const reason = await groupReasonOf(res)
+        if (reason === 'name' || reason === 'handle' || reason === 'description' || reason === 'members') {
+          return { kind: 'invalid', field: reason }
+        }
+      }
+      return { kind: failure(res) }
+    } catch {
+      return { kind: 'unavailable' }
+    }
+  }
+
   const ids = (value: unknown): string[] | undefined =>
     Array.isArray(value) && value.every((v) => typeof v === 'string') ? (value as string[]) : undefined
 
@@ -498,6 +561,52 @@ export function createPeopleClient(opts: EscrowClientOpts & { timeoutMs?: number
       }
     },
 
+    async orgProfile() {
+      try {
+        const res = await fetchFn(`${orgUrl}/profile`, { method: 'GET', signal: AbortSignal.timeout(timeoutMs) })
+        if (res.status !== 200) return undefined
+        return orgProfileOf(await res.json())
+      } catch {
+        return undefined
+      }
+    },
+
+    async logo(hash) {
+      try {
+        const res = await fetchFn(`${orgUrl}/logo/${encodeURIComponent(hash)}`, { method: 'GET', signal: AbortSignal.timeout(timeoutMs) })
+        return res.status === 200 ? await res.blob() : undefined
+      } catch {
+        return undefined
+      }
+    },
+
+    async uploadLogo(file): Promise<LogoUploadOutcome> {
+      try {
+        const res = await fetchFn(`${orgUrl}/logo`, {
+          method: 'POST',
+          body: file,
+          signal: AbortSignal.timeout(timeoutMs),
+          headers: { Authorization: `Bearer ${typeof token === 'function' ? token() : token}`, 'Content-Type': file.type },
+        })
+        if (res.status === 413) return { kind: 'too_large' }
+        if (res.status === 400) return { kind: 'format' }
+        if (res.status !== 200) return { kind: failure(res) }
+        const logo = ((await res.json()) as { logo?: unknown }).logo
+        return typeof logo === 'string' && /^[0-9a-f]{64}$/.test(logo) ? { kind: 'uploaded', logo } : { kind: 'unavailable' }
+      } catch {
+        return { kind: 'unavailable' }
+      }
+    },
+
+    async saveProfile(profile): Promise<ProfileSaveOutcome> {
+      try {
+        const res = await request(`${orgUrl}/profile`, { method: 'PUT', body: JSON.stringify(profile) })
+        return res.status === 200 ? { kind: 'saved' } : { kind: failure(res) }
+      } catch {
+        return { kind: 'unavailable' }
+      }
+    },
+
     async setPolicy(agents): Promise<PolicyWriteOutcome> {
       try {
         const res = await request(`${orgUrl}/policy`, { method: 'PUT', body: JSON.stringify({ agents }) })
@@ -506,6 +615,10 @@ export function createPeopleClient(opts: EscrowClientOpts & { timeoutMs?: number
         return { kind: 'unavailable' }
       }
     },
+
+    createGroup: (draft) => writeGroup('POST', draft),
+    updateGroup: (id, draft) => writeGroup('PUT', draft, id),
+    setGroupActive: (id, active) => writeGroup('PUT', { active }, id, '/active'),
 
     async agentConversations(userId): Promise<AgentConversationsOutcome> {
       try {
@@ -576,6 +689,14 @@ const isConversationRow = (value: unknown): value is AgentConversationRow => {
 }
 
 const reasonOf = async (res: Response): Promise<unknown> => ((await res.json().catch(() => ({}))) as { reason?: unknown }).reason
+
+async function groupReasonOf(res: Response): Promise<unknown> {
+  const body: unknown = await res.json().catch(() => undefined)
+  if (body === null || typeof body !== 'object') return undefined
+  const proto: unknown = Object.getPrototypeOf(body)
+  if (proto !== Object.prototype && proto !== null) return undefined
+  return (body as { reason?: unknown }).reason
+}
 
 // The opaque version tag (D1 §2.2). The service emits an unquoted hex; we never parse it, only
 // echo it back in If-Match. Header name is case-insensitive per the spec.

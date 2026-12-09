@@ -62,6 +62,7 @@ export const NO_ABILITIES: ChannelAbilities = {
   addPeople: false,
   removePeople: false,
   setRoles: false,
+  setPosting: false,
   archive: false,
 }
 export const ALL_ABILITIES: ChannelAbilities = {
@@ -70,6 +71,7 @@ export const ALL_ABILITIES: ChannelAbilities = {
   addPeople: true,
   removePeople: true,
   setRoles: true,
+  setPosting: true,
   archive: true,
 }
 

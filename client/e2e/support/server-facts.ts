@@ -229,6 +229,8 @@ export interface ChannelFacts {
   powerLevels: Record<string, number>
   /** `users_default` of `m.room.power_levels`. */
   usersDefault: number
+  eventsDefault: number
+  events: Record<string, number>
 }
 
 const localpartOf = (userId: string): string => userId.replace(/^@/, '').split(':')[0]!
@@ -259,6 +261,8 @@ export async function channelFacts(name: string): Promise<ChannelFacts> {
       ),
       powerLevels: Object.fromEntries(Object.entries(users).map(([id, level]) => [localpartOf(id), level])),
       usersDefault: Number(pl['users_default'] ?? 0),
+      eventsDefault: Number(pl['events_default'] ?? 0),
+      events: (pl['events'] ?? {}) as Record<string, number>,
     }
   })
 }

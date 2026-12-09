@@ -50,7 +50,8 @@ function fakeAcl(opts: Opts = {}) {
     ],
     getPresence: () => 'offline' as const,
     getConnectionState: () => 'connecting' as const,
-    getChannelAbilities: () => ({ rename: false, editTopic: false, addPeople: false, removePeople: false, setRoles: false, archive: false }),
+    getSections: () => ({ sections: [], placement: {}, collapsed: [] }),
+    getChannelAbilities: () => ({ rename: false, editTopic: false, addPeople: false, removePeople: false, setRoles: false, setPosting: false, archive: false }),
     getDevices: async () => [],
     currentUser: async () => me,
     getMyProfile: async () => ({ fullName: me.displayName }),
@@ -64,6 +65,9 @@ function fakeAcl(opts: Opts = {}) {
       o?.thread ? { items: [IN_THREAD] } : { items: id === B.id ? [ROOT, IN_B] : [] },
     // ADR-120 dec. 2 (PLANO-ADMIN §8.17 S2): useChat reads the policy for every session.
     getAgentPolicy: () => 'admins' as const,
+    listMentionGroups: () => [],
+    getOrgProfile: () => ({ name: null, logoUrl: null }),
+    saveOrgProfile: async () => {},
     subscribe: (fn: (e: DomainEvent) => void) => {
       globals.add(fn)
       return () => globals.delete(fn)

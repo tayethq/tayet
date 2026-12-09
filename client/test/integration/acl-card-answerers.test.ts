@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { createAcl } from '../../src/acl'
 import type { Acl, AclTelemetry, DomainEvent, Message, MessageBody, MessageId } from '../../src/acl'
 import { createRoom, HOMESERVER, invite, join, mintToken, synapseReachable, whoami } from '../support/synapse'
-import { registerUser } from '../support/escrow-harness'
+import { registerFresh } from '../support/provisioning-sync'
 import { freshUsers, type FreshUser } from '../support/fresh-users'
 import { APPROVAL_BLOCK, APPROVAL_MSGTYPE, APPROVAL_RESPONSE_BLOCK, APPROVAL_RESPONSE_MSGTYPE, RESPONSE_REL_TYPE } from '@tayet/shared/internal'
 
@@ -99,7 +99,7 @@ describe.skipIf(!SYNAPSE)('approval card that names who may answer — three peo
     people = await freshUsers(['answa', 'answb', 'answc'])
     ids = await Promise.all(people.map((p) => whoami(p.token)))
     const localpart = agentLocalpart()
-    registerUser(localpart)
+    await registerFresh(localpart)
     agentToken = await mintToken(localpart)
     acls = people.map(() => createAcl({ mode: 'strict', telemetry: noopTelemetry, serverUrl: HOMESERVER }))
     acls.forEach((acl, i) => acl.subscribe((e) => events[i]!.push(e)))

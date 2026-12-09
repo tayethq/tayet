@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, afterEach, vi } from 'vitest'
-import { render, cleanup, waitFor, fireEvent } from '@testing-library/react'
+import { render, cleanup, waitFor, fireEvent, within } from '@testing-library/react'
 import { Workspace } from '../../src/ui/components/Workspace'
 import { MediaProvider } from '../../src/ui/MediaContext'
 import type { Channel, Message, User, ChannelId, UserId, MessageId, MediaRef } from '../../src/acl'
@@ -19,7 +19,7 @@ const mid = (s: string): MessageId => s as unknown as MessageId
 const tms = (n: number) => n as unknown as Message['sentAt']
 const ref = (s: string): MediaRef => s as unknown as MediaRef
 
-afterEach(cleanup)
+afterEach(() => { cleanup(); vi.restoreAllMocks() })
 
 const alice: User = { id: uid('@alice:tayet.local'), displayName: 'Alice Anderson', kind: 'member' }
 const usersById: Record<string, User> = { [alice.id]: alice }
@@ -91,6 +91,33 @@ describe('received attachment render-scan (P1 on screen)', () => {
     expect(saveFile).toHaveBeenCalledWith('blob:tayet/resolved', 'report.pdf')
     expect(container.textContent).toContain('report.pdf')
     expect(findProtocolLeaksInText(container.innerHTML)).toEqual([])
+  })
+
+  it('scans a voice row at rest, during playback and on failure', async () => {
+    vi.spyOn(HTMLMediaElement.prototype, 'canPlayType').mockReturnValue('maybe')
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+    const voice: Message = {
+      id: mid('$voice:tayet.local'), channelId: channel.id, author: alice.id,
+      body: { kind: 'file', media: ref('mxc://tayet.local/voice-secret'), name: 'voice.wav', size: 1234, mimetype: 'audio/wav', voice: { durationMs: 3000 } },
+      sentAt: tms(3), reactions: [], mine: false, mentionsMe: false,
+    }
+    const { container, getByRole, resolve } = renderWith([voice])
+    const group = within(getByRole('group', { name: 'Mensagem de voz, 0:03' }))
+    const scan = () => expect(findProtocolLeaksInText(container.innerHTML)).toEqual([])
+    const audio = container.querySelector('audio')!
+    expect(audio.getAttribute('src')).toBeNull()
+    expect(resolve).not.toHaveBeenCalled()
+    scan()
+    fireEvent.click(group.getByRole('button', { name: 'Tocar' }))
+    await waitFor(() => expect(play).toHaveBeenCalled())
+    expect(audio.getAttribute('src')).toBe('blob:tayet/resolved')
+    fireEvent.playing(audio)
+    expect(group.getByRole('button', { name: 'Pausar' })).toBeTruthy()
+    scan()
+    fireEvent.error(audio)
+    expect(group.getByRole('alert').textContent).toBe('Não foi possível tocar o áudio.')
+    scan()
   })
 
   it('the composer file picker forwards the picked File as user intent', () => {

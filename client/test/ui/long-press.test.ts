@@ -207,6 +207,22 @@ describe('useLongPress', () => {
     vi.unstubAllGlobals()
   })
 
+  it('anyWidth arms on a wide window too; the default does not', () => {
+    vi.useFakeTimers()
+    narrow(false)
+    const onFire = vi.fn()
+    const { result } = renderHook(() => useLongPress(true, onFire, { anyWidth: true }))
+    result.current!.onPointerDown(ev())
+    vi.advanceTimersByTime(LONG_PRESS_MS)
+    expect(onFire).toHaveBeenCalledOnce()
+    const other = vi.fn()
+    const plain = renderHook(() => useLongPress(true, other))
+    plain.result.current!.onPointerDown(ev({ pointerId: 2 }))
+    vi.advanceTimersByTime(LONG_PRESS_MS)
+    expect(other).not.toHaveBeenCalled()
+    vi.unstubAllGlobals()
+  })
+
   it('a scroll anywhere cancels an armed press', () => {
     vi.useFakeTimers()
     narrow(true)

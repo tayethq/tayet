@@ -9,7 +9,7 @@ import { NotificationStub } from './support/notifications'
 import { deleteGroupsOf } from './support/rooms'
 import { setHidden, VISIBILITY_SHIM } from './support/visibility'
 import { escapeRegExp } from '../test/support/stack-env'
-import { channelRow, conversations, groupWith, mainComposer, orgChannel, send } from './support/workspace'
+import { channelRow, conversations, expectTabTitle, groupWith, mainComposer, orgChannel, send } from './support/workspace'
 
 // PR-4 (PLANO-CONVERSAS §0.3.5 item 1; ADR-094 dec. 7, 8 and 11; manifest new-conversation.md §10).
 // val (A), wes (B) and xin (C) — the spec's own Dex trio (fixtures/users.ts; the rule holds per trio).
@@ -19,7 +19,7 @@ import { channelRow, conversations, groupWith, mainComposer, orgChannel, send } 
 // B's tab is hidden and B never opened the group: B gets one notification, "val em conversa em grupo" with
 // the text and no id shape, and B's tab title counts it (ADR-094 dec. 10; ADR-073, addendum of 12/Nov) —
 // window.Notification is the tier's stub with the permission granted (support/notifications.ts). Then B
-// opens the group and reads, and the title is back to "Tayet".
+// opens the group and reads, and the title is back to the bare name.
 // Opening the same set again, picked in the other order, focuses the existing group (dec. 8).
 // C never opens a page: the group is between three, and two browsers are enough to prove it.
 //
@@ -112,7 +112,7 @@ test('group conversation: created from the dialog, seen by the others, written a
     })
 
     await test.step('4. B hidden, never opened the group: A writes without a mention; B is notified and the title counts; B reads', async () => {
-      await expect(pageB).toHaveTitle('Tayet')
+      await expectTabTitle(pageB, 0)
       await setHidden(pageB, true)
       await mainComposer(pageA).click()
       await send(pageA, text)
@@ -121,14 +121,14 @@ test('group conversation: created from the dialog, seen by the others, written a
       expect({ title: n!.title, body: n!.body }).toEqual({ title: NOTIFICATIONS.titleInGroup(A_NAME), body: text })
       expect(findProtocolLeaksInText(`${n!.title}\n${n!.body}`)).toEqual([])
       for (const shape of ['@', '!', ':tayet.local']) expect(`${n!.title}\n${n!.body}`).not.toContain(shape)
-      await expect(pageB).toHaveTitle('(1) Tayet')
+      await expectTabTitle(pageB, 1)
       await setHidden(pageB, false)
       await groupWith(pageB, [A_NAME, C_NAME]).click()
       await expectReadable(pageB, text)
       // Issue #421: B joined the new group after its first sync; the first read reaches the room's start, so the
       // timeline offers no older messages.
       await expect(pageB.getByRole('main').getByRole('button', { name: TIMELINE.loadOlder })).toHaveCount(0)
-      await expect(pageB).toHaveTitle('Tayet')
+      await expectTabTitle(pageB, 0)
       expect(stubB.shown).toHaveLength(1)
       await expectNoProtocolLeak(pageA, pageB)
     })

@@ -37,7 +37,7 @@ function harness(opts: { topic: string; archived?: boolean; membership?: string 
     getMember: () => null,
     getJoinedMemberCount: () => 1,
     hasEncryptionStateEvent: () => false,
-    currentState: { roomId: ROOM, getStateEvents: (type: string) => state[type] ?? null },
+    currentState: { maySendEvent: () => true, roomId: ROOM, getStateEvents: (type: string) => state[type] ?? null },
   }
   const handlers = new Map<string, (...args: unknown[]) => void>()
   const fakeClient = {

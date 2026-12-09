@@ -5,7 +5,7 @@ import { findProtocolLeaksInText } from '@tayet/shared/leak-scan'
 import { readExportManifest } from '@tayet/shared'
 import { FORM_BLOCK, FORM_MSGTYPE, FORM_REL_TYPE, FORM_RESULT_BLOCK, FORM_RESULT_MSGTYPE } from '@tayet/shared/internal'
 import { HOMESERVER, synapseReachable, whoami, invite, join, mintToken, setDisplayName } from '../support/synapse'
-import { registerUser } from '../support/escrow-harness'
+import { registerFresh } from '../support/provisioning-sync'
 import { freshUsers } from '../support/fresh-users'
 import { until } from '../support/until'
 
@@ -241,7 +241,7 @@ describe.skipIf(!SYNAPSE)('exportMyData (integration)', () => {
   it('a form sent through the verb in an encrypted conversation: one item per send, title, labels, values and the agent; no other text of the form', async () => {
     const BASE32 = 'abcdefghijklmnopqrstuvwxyz234567'
     const localpart = `a-expf${Array.from({ length: 8 }, () => BASE32[Math.floor(Math.random() * 32)]).join('')}`
-    registerUser(localpart)
+    await registerFresh(localpart)
     const agentToken = await mintToken(localpart)
     const agentMxid = await whoami(agentToken)
     await setDisplayName(agentToken, agentMxid, 'Export Agent')

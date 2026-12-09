@@ -2,10 +2,10 @@ import { test, expect } from '@playwright/test'
 import { SOL, TOM } from './fixtures/users'
 import { ConsoleLedger, FIRST_LOGIN_404, recognizedSet404 } from './support/console'
 import { signIn } from './support/login'
-import { conversations, dmWith, messages, row, search, searchResults, send, threadPanel } from './support/workspace'
+import { conversations, dmWith, messages, row, search, searchResults, send, threadPanel, title } from './support/workspace'
 import { expectNoProtocolLeak } from './support/assertions'
 import { deleteSharedRooms } from './support/rooms'
-import { APP, COMPOSER, LIST, NEW_CONVERSATION, SEARCH, THREAD, TIMELINE } from './support/labels'
+import { COMPOSER, LIST, NEW_CONVERSATION, SEARCH, THREAD, TIMELINE } from './support/labels'
 
 // ADR-075: deleting one's own message, end to end. tom (A) writes and deletes; sol (B) watches — the
 // spec's own Dex pair (fixtures/users.ts, one pair per spec). The message vanishes for tom without a
@@ -95,7 +95,7 @@ test('delete: own message vanishes for both, leaves search, stays gone on reload
 
     await test.step('6. tom reloads: the message is still gone', async () => {
       await pageA.reload()
-      await expect(pageA.getByRole('heading', { name: APP.title, level: 1 })).toBeVisible()
+      await expect(title(pageA)).toBeVisible()
       await dmWith(pageA, SOL_NAME).click()
       await expect(messages(pageA)).toContainText(keeper)
       await expect(row(pageA, doomed)).toHaveCount(0)

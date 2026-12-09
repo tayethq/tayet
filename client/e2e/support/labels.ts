@@ -40,6 +40,34 @@ export const LIST = {
   enableNotifications: 'Ativar notificações',
   privateMark: 'Canal privado',
   orgChannel: '#all',
+  // The row's options (ChannelList.tsx Row, ConversationMenu.tsx) and the muted mark of the row and the header.
+  options: (name: string) => `Opções de ${name}`,
+  mute: 'Silenciar',
+  unmute: 'Reativar avisos',
+  muted: 'Avisos silenciados',
+  muteFailed: 'Não foi possível silenciar. Tente de novo.',
+  unmuteFailed: 'Não foi possível reativar os avisos. Tente de novo.',
+  empty: 'Nenhuma conversa ainda',
+  unreadSome: 'Não lidas',
+  sectionSaveFailed: 'Não foi possível salvar. Tente de novo.',
+  moveTo: 'Mover para…',
+  moveToMenu: 'Mover para',
+  defaultSection: 'Seção padrão',
+  newSection: 'Nova seção…',
+  sectionName: 'Nome da seção',
+  sectionNameTaken: 'Já existe uma seção com esse nome',
+  sectionNameTooLong: 'Use no máximo 40 caracteres.',
+  back: 'Voltar',
+  sectionOptions: (name: string) => `Opções da seção ${name}`,
+  renameSection: 'Renomear',
+  moveSectionUp: 'Mover para cima',
+  moveSectionDown: 'Mover para baixo',
+  deleteSection: 'Apagar',
+  deleteSectionTitle: (name: string) => `Apagar a seção ${name}?`,
+  deleteSectionEmpty: 'Esta seção não tem conversas.',
+  deleteSectionBody: (n: number) => n === 1
+    ? 'A conversa volta para a seção padrão.'
+    : `As ${n} conversas voltam para Canais e Mensagens diretas.`,
 } as const
 
 // The new-conversation dialog. Fonte: NewConversationDialog.tsx:128-134 (submits, title), :153
@@ -119,6 +147,15 @@ export const MANAGE = {
   failed: 'Não foi possível concluir. Tente de novo.', // a confirm whose verb the server refused
 } as const
 
+export const POSTING = {
+  label: 'Quem pode postar',
+  everyone: 'Todos',
+  admins: 'Só admins',
+  help: 'Vale também para respostas em thread. Todos podem reagir.',
+  failed: 'Não foi possível mudar quem pode postar. Tente de novo.',
+  closed: 'Só admins do canal postam aqui.',
+  closedLabel: 'Postagem restrita',
+} as const
 
 // The timeline and a message row. Fonte: Timeline.tsx:676 (log), :304 (quote), :338 (edited), :341
 // (edit), :352 (delete), :364 (pending), :386 (reply), :393 (thread), :408 (summary), :411 (unread
@@ -149,6 +186,21 @@ export const TIMELINE = {
   actionsSheet: 'Ações da mensagem',
   moreActions: 'Mais ações',
   cancel: 'Cancelar',
+} as const
+
+export const VOICE = {
+  play: 'Tocar',
+  pause: 'Pausar',
+  group: (duration: string) => `Mensagem de voz, ${duration}`,
+  position: 'Posição do áudio',
+  speed: (value: string) => `Velocidade: ${value}`,
+  failed: 'Não foi possível tocar o áudio.',
+  stop: 'Parar gravação',
+  discard: 'Descartar',
+  timer: (time: string) => `Gravando, ${time}`,
+  short: 'Gravação muito curta.',
+  denied: 'Não foi possível usar o microfone. Libere o acesso nas configurações do navegador.',
+  filename: (extension: string) => `Mensagem de voz.${extension}`,
 } as const
 
 // The image viewer and the file states (workspace.md §25.2, §23.3 items 12 and 13; PLANO-MOBILE §0.14). Fonte:
@@ -236,6 +288,7 @@ export const COMPOSER = {
   placeholderFor: (name: string) => `Mensagem para ${name}`,
   send: 'Enviar',
   attach: 'Anexar',
+  recordVoice: 'Gravar mensagem de voz',
   formatting: 'Formatação',
   bold: 'Negrito',
   italic: 'Itálico',
@@ -269,6 +322,8 @@ export const THREAD = {
 // Search. Fonte: SearchField.tsx:57, SearchResults.tsx:68.
 export const SEARCH = {
   field: 'Buscar mensagens',
+  // The line under the focused, empty field on a wide window (SearchField.tsx, pt-BR search.hint).
+  hint: 'Busque em todas as suas conversas',
   results: 'Resultados da busca',
   partial: 'Mostrando o que já foi carregado neste dispositivo',
   nothingFound: (query: string) => `Nada encontrado para “${query}”`,
@@ -434,6 +489,55 @@ export const ADMIN = {
   countSeeListSuffix: ', ver na lista',
 } as const
 
+// Informações básicas (organization-admin.md §2.4, §4; PLANO-ADMIN §8.27). Fonte: AdminOrganization.tsx and the shell's
+// signature in OrgAdmin.tsx.
+export const ADMIN_ORG = {
+  page: 'Informações básicas',
+  name: 'Nome da organização',
+  nameEmpty: 'Dê um nome à organização.',
+  upload: 'Enviar logo',
+  replace: 'Trocar logo',
+  remove: 'Remover logo',
+  format: 'Esse formato não é aceito. Use PNG, JPEG ou WebP.',
+  tooLarge: 'O arquivo passa de 1 MB. Escolha uma imagem menor.',
+  discard: 'Descartar',
+  save: 'Salvar',
+  saved: 'Salvo.',
+  previewLight: 'Prévia no claro',
+  previewDark: 'Prévia no escuro',
+  signature: 'Tayet',
+} as const
+
+export const ADMIN_GROUPS = {
+  nav: 'Grupos',
+  subtitle: 'Um @ que avisa um time inteiro de uma vez. Só pessoas da organização entram em grupos.',
+  create: 'Criar grupo',
+  inactive: 'Desativado',
+  members: (n: number) => n === 1 ? '1 pessoa' : `${n} pessoas`,
+  empty: 'Nenhum grupo ainda.',
+  actionsFor: (handle: string) => `Ações para @${handle}`,
+  edit: 'Editar',
+  deactivate: 'Desativar',
+  reactivate: 'Reativar',
+  editTitle: (handle: string) => `Editar @${handle}`,
+  name: 'Nome',
+  handle: 'Handle',
+  description: 'Descrição',
+  membersLabel: 'Membros',
+  peoplePlaceholder: 'Adicionar pessoa da organização',
+  people: 'Pessoas da organização',
+  chosen: (n: number) => n === 1 ? '1 membro escolhido' : `${n} membros escolhidos`,
+  removeMember: (name: string) => `Remover ${name}`,
+  handleTaken: 'Já existe um grupo com esse @.',
+  nameTooLong: 'Use no máximo 40 caracteres.',
+  saveFailed: 'Não foi possível salvar. Tente de novo.',
+  save: 'Salvar',
+  saving: 'Salvando…',
+  cancel: 'Cancelar',
+  deactivateTitle: (handle: string) => `Desativar @${handle}?`,
+  actionFailed: 'Não foi possível concluir. Tente de novo.',
+} as const
+
 // Agents in the Admin (organization-admin.md §8.3; ADR-120 Proposto; PLANO-ADMIN 2a-2). Fonte: OrgAdmin.tsx (the
 // confirm's agents block, the transfer dialog), OperatorPicker.tsx and AdminPeople.tsx (the ⋯ item).
 export const ADMIN_AGENTS = {
@@ -572,4 +676,13 @@ export const LANGUAGE = {
     searchField: 'Search messages',
     scoped: 'here',
   },
+} as const
+
+export const MENTION_GROUPS = {
+  members: (n: number) => `${n} ${n === 1 ? 'pessoa' : 'pessoas'}`,
+  outside: (n: number, handle: string) => n === 1
+    ? `1 pessoa do @${handle} não está nesta conversa e não será avisada.`
+    : `${n} pessoas do @${handle} não estão nesta conversa e não serão avisadas.`,
+  detail: (handle: string) => `Grupo @${handle}`,
+  more: (n: number) => `e mais ${n}`,
 } as const

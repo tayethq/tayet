@@ -22,6 +22,7 @@ import {
   COMMANDS_MSGTYPE,
   COMMANDS_REL_TYPE,
   COMMAND_MARKER,
+  MENTION_GROUPS_MARKER,
   PANEL_BLOCK,
   PANEL_MSGTYPE,
   PANEL_REL_TYPE,
@@ -43,21 +44,30 @@ export type TextRelation = { thread: string } | { replyTo: string }
 export type TextCommand = { name: string; agent: UserId }
 
 // Text content: the serializer's fragment (ADR-012), the command marker (ADR-093, when the send carries a
-// command), the intentional mentions (ADR-037 M2 — UserId → mxid resolved HERE, empty/absent omits the
+// command), the group mark (ADR-127), the intentional mentions (ADR-037 M2 — UserId → mxid resolved HERE, empty/absent omits the
 // annotation; a command adds its agent once) and at most one relation, always last. The caller has
 // checked the command (name rule, text prefix, an agent).
-export function buildTextContent(text: string, rich?: RichDoc, mentions?: UserId[], relation?: TextRelation, command?: TextCommand) {
+export function buildTextContent(
+  text: string,
+  rich?: RichDoc,
+  mentions?: UserId[],
+  relation?: TextRelation,
+  command?: TextCommand,
+  groups?: Array<{ id: string; handle: string }>,
+) {
   const fragment = richTextContent(text, rich)
   const userIds = (mentions ?? []).map(userIdToRaw)
   const agent = command ? userIdToRaw(command.agent) : undefined
   if (agent !== undefined && !userIds.includes(agent)) userIds.push(agent)
   const markerFragment = command && agent !== undefined ? { [COMMAND_MARKER]: { name: command.name, to: agent } } : undefined
+  const groupsFragment = groups?.length ? { [MENTION_GROUPS_MARKER]: groups } : undefined
   const mentionsFragment = userIds.length ? { 'm.mentions': { user_ids: userIds } } : undefined
   if (relation && 'thread' in relation) {
     return {
       msgtype: 'm.text',
       ...fragment,
       ...markerFragment,
+      ...groupsFragment,
       ...mentionsFragment,
       'm.relates_to': { rel_type: RelationType.Thread, event_id: relation.thread },
     }
@@ -69,11 +79,12 @@ export function buildTextContent(text: string, rich?: RichDoc, mentions?: UserId
       msgtype: 'm.text',
       ...fragment,
       ...markerFragment,
+      ...groupsFragment,
       ...mentionsFragment,
       'm.relates_to': { 'm.in_reply_to': { event_id: relation.replyTo } },
     }
   }
-  return { msgtype: 'm.text', ...fragment, ...markerFragment, ...mentionsFragment }
+  return { msgtype: 'm.text', ...fragment, ...markerFragment, ...groupsFragment, ...mentionsFragment }
 }
 
 // Where the uploaded bytes live: in an E2E room, the envelope minted by the cipher plus the mxc of the
@@ -89,11 +100,17 @@ export function buildAttachmentContent(
   size: number,
   media: AttachmentMedia,
   threadRoot?: string,
+  durationMs?: number,
 ): Record<string, unknown> {
+  const info = { mimetype, size, ...(durationMs === undefined ? {} : { duration: durationMs }) }
   const content: Record<string, unknown> =
     'encrypted' in media
-      ? { msgtype, body: name, file: { ...media.encrypted, url: media.url }, info: { mimetype, size } }
-      : { msgtype, body: name, url: media.url, info: { mimetype, size } }
+      ? { msgtype, body: name, file: { ...media.encrypted, url: media.url }, info }
+      : { msgtype, body: name, url: media.url, info }
+  if (durationMs !== undefined) {
+    content['org.matrix.msc1767.audio'] = { duration: durationMs }
+    content['org.matrix.msc3245.voice'] = {}
+  }
   if (threadRoot) content['m.relates_to'] = { rel_type: RelationType.Thread, event_id: threadRoot }
   return content
 }

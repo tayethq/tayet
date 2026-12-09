@@ -37,7 +37,7 @@ function inlineChildren(content: JSONContent[] | undefined): RichInline[] {
     if (node.type === 'text') out.push(...inlineFromText(node))
     // Mention node (RichComposer-local, ADR-051): the opaque UserId NEVER enters the rich — it
     // leaves only via collectMentions → m.mentions.user_ids (P1). Here the chip degrades to its
-    // product label as plain "@label" text, matching the textarea path (whose inserted text was
+    // person label or group handle as plain "@label" text, matching the textarea path (whose inserted text was
     // "@displayName") and the node's own renderText.
     // ADR-093 (Proposto): the command chip is the same node with `command` set — it flattens to "/nome"
     // (the agent rides SendOpts.command, never the rich).

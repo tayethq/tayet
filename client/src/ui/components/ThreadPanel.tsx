@@ -1,11 +1,14 @@
+import type { SendAttachment } from '../composer/VoiceComposer'
 import { useEffect, useRef } from 'react'
 import type { ReactNode } from 'react'
-import type { AgentCommand, Channel, Message, MessageId, ThreadUnread, User, UserId } from '@tayet/client'
+import type { AgentCommand, Channel, MentionGroupId, Message, MessageId, ThreadUnread, User, UserId } from '@tayet/client'
 import type { ComposeResult } from '../compose'
 import type { ComposerCommand, ComposerModeProps } from '../composer/RichComposer'
 import { MessageRow, initialsOf, type ActionsOrigin } from './Timeline'
 import { resolveAuthor } from '../author'
 import { Composer } from './Composer'
+import type { GroupMentionContext } from './GroupMention'
+import { PostingClosed } from './PostingClosed'
 import { ChannelLabel } from './ChannelLabel'
 import { t, GLYPH } from '../i18n'
 
@@ -19,6 +22,8 @@ export function ThreadPanel({
   channel,
   messages,
   usersById,
+  groupMentions,
+  activeMemberIds,
   unread,
   onClose,
   onSend,
@@ -30,6 +35,7 @@ export function ThreadPanel({
   onDelete,
   onOpenProfile,
   disabled,
+  postingClosed = false,
   highlight,
   onHighlightEnd,
   selfId,
@@ -47,11 +53,13 @@ export function ThreadPanel({
   channel?: Channel
   messages: Message[]
   usersById: Record<string, User>
+  groupMentions?: GroupMentionContext
+  activeMemberIds?: ReadonlySet<UserId>
   // ADR-067: the open thread still has a reply the viewer has not read (cleared by the markRead on open).
   unread?: ThreadUnread
   onClose: () => void
-  onSend: (body: ComposeResult, mentions: UserId[], command?: ComposerCommand) => void
-  onSendAttachment?: (file: File) => void
+  onSend: (body: ComposeResult, mentions: UserId[], command?: ComposerCommand, groups?: MentionGroupId[]) => void
+  onSendAttachment?: SendAttachment
   // ADR-093 (Proposto): the conversation's `/` commands — the thread composer opens the same popup (§21.1 item 2).
   commands?: AgentCommand[]
   onRetry?: (message: Message) => void
@@ -62,6 +70,7 @@ export function ThreadPanel({
   // como na Timeline. Só o header (isGroupStart) o usa.
   onOpenProfile?: (user: UserId) => void
   disabled?: boolean
+  postingClosed?: boolean
   // The reply a search jump reached (manifest workspace.md §8 item 9): centred and highlighted, with
   // the thread's padding/negative-margin treatment (§6.1).
   highlight?: { id: MessageId; seq: number }
@@ -119,6 +128,7 @@ export function ThreadPanel({
             selfId={selfId}
             message={root}
             usersById={usersById}
+            groupMentions={groupMentions}
             isGroupStart
             avatarLabel={initialsOf(resolveAuthor(root, usersById, t('thread.someone')).name)}
             mine={root.mine === true}
@@ -167,6 +177,7 @@ export function ThreadPanel({
                     key={m.id}
                     message={m}
                     usersById={usersById}
+                    groupMentions={groupMentions}
                     isGroupStart={idx === 0}
                     avatarLabel={avatarLabel}
                     mine={m.mine === true}
@@ -193,15 +204,21 @@ export function ThreadPanel({
         })()}
       </div>
 
-      <Composer
-        onSend={onSend}
-        onSendAttachment={onSendAttachment}
-        users={Object.values(usersById)}
-        commands={commands}
-        disabled={disabled}
-        variant="compact"
-        {...composer}
-      />
+      {postingClosed && <PostingClosed compact />}
+      <div className="composer-slot" hidden={postingClosed}>
+        <Composer
+          onSend={onSend}
+          onSendAttachment={onSendAttachment}
+          voiceScope={root.id}
+          users={Object.values(usersById)}
+          groups={groupMentions?.groups}
+          activeMemberIds={activeMemberIds}
+          commands={commands}
+          disabled={disabled || postingClosed}
+          variant="compact"
+          {...composer}
+        />
+      </div>
     </aside>
   )
 }

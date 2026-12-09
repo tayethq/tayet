@@ -142,12 +142,16 @@ describe('chat state: commands and SendOpts.command (§0.3.24 items 1 and 4)', (
       getTimeline: async () => ({ items: [] }),
       getPresence: () => 'offline' as const,
       getConnectionState: () => 'connecting' as const,
-      getChannelAbilities: () => ({ rename: false, editTopic: false, addPeople: false, removePeople: false, setRoles: false, archive: false }),
+      getSections: () => ({ sections: [], placement: {}, collapsed: [] }),
+      getChannelAbilities: () => ({ rename: false, editTopic: false, addPeople: false, removePeople: false, setRoles: false, setPosting: false, archive: false }),
       listPanels: async () => [],
       listCommands,
       sendMessage,
       // ADR-120 dec. 2 (PLANO-ADMIN §8.17 S2): useChat reads the policy for every session.
       getAgentPolicy: () => 'admins' as const,
+      listMentionGroups: () => [],
+      getOrgProfile: () => ({ name: null, logoUrl: null }),
+      saveOrgProfile: async () => {},
       subscribe: () => () => {},
       subscribeChannel: (_id: ChannelId, h: (e: DomainEvent) => void) => {
         handlers.add(h)

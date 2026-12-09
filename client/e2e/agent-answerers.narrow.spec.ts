@@ -170,7 +170,7 @@ test('a card that names who may answer it, on the phone: the disabled options at
       await expect(optionButtons(c)).toHaveText(['Aprovar', 'Recusar'])
       await expect(who(c)).toHaveText(APPROVAL.whoOne('elza'))
       await expect(c.locator('.approval__slot > .approval__footer')).toHaveCount(0)
-      expect(await agent.answers(roomId, card1)).toEqual([])
+      expect((await agent.answers(roomId, card1)).length, 'answers on the card').toBe(0)
     })
 
     await test.step('3. the card is not in "Aguardando você" for fabi', async () => {

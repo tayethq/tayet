@@ -3,6 +3,8 @@ import { flushSync } from 'react-dom'
 import type { AgentColor, Message, MessageBody, MessageId, Presence, RichDoc, User, UserId } from '@tayet/client'
 import { QuickReact, Reactions } from './Reactions'
 import { RichText } from './RichText'
+import { GroupMention, type GroupMentionContext } from './GroupMention'
+import { VoicePlayer } from './VoicePlayer'
 import { Avatar, Button, Sweep, type ButtonVariant } from '../primitives'
 import { AgentAvatar } from './AgentAvatar'
 import { resolveAuthor, initialsOf } from '../author'
@@ -567,6 +569,7 @@ function formReplyLine(reply: NonNullable<Message['formReply']>, usersById: Reco
 function MessageBodyView({
   body,
   usersById = {},
+  groupMentions,
   selfId,
   onAnswer,
   command,
@@ -577,6 +580,7 @@ function MessageBodyView({
   // Opens the viewer from an image's ready thumbnail (§25.2); absent, the thumbnail is not a button.
   onOpenImage?: (thumb: HTMLElement) => void
   usersById?: Record<string, User>
+  groupMentions?: GroupMentionContext
   selfId?: UserId
   onAnswer?: (option: string) => void
   formReply?: Message['formReply']
@@ -594,7 +598,8 @@ function MessageBodyView({
       const chip = prefix ? <span className="message__command">{prefix}</span> : null
       if (body.rich) {
         const rest = prefix ? richWithoutPrefix(body.rich, prefix) : undefined
-        return rest ? <RichText doc={rest} lead={chip} /> : <RichText doc={body.rich} />
+        return <RichText doc={rest ?? body.rich} lead={rest ? chip : undefined}
+          mention={(node, key) => <GroupMention key={key} node={node} context={groupMentions} />} />
       }
       return prefix && body.text.startsWith(prefix) ? (
         <span className="message__body">
@@ -610,6 +615,9 @@ function MessageBodyView({
     case 'image':
       return <ImageBody body={body} onOpen={onOpenImage} />
     case 'file':
+      if (body.voice && supportsVoicePlayback(body.mimetype)) {
+        return <VoicePlayer key={body.media} mediaRef={body.media} durationMs={body.voice.durationMs} />
+      }
       return <FileBody body={body} />
     case 'unsupported':
       return <span className="message__body message__body--unsupported">{t('timeline.unsupported')}</span>
@@ -696,6 +704,7 @@ export interface ActionsOrigin {
 export function MessageRow({
   message: m,
   usersById,
+  groupMentions,
   onRetry,
   onReact,
   onOpenThread,
@@ -720,6 +729,7 @@ export function MessageRow({
 }: {
   message: Message
   usersById: Record<string, User>
+  groupMentions?: GroupMentionContext
   onRetry?: (message: Message) => void
   onReact?: (message: Message, emoji: string) => void
   onOpenThread?: (message: Message) => void
@@ -797,6 +807,9 @@ export function MessageRow({
   // ADR-075 and ADR-091: see actionsOf. A card's line offers neither Edit nor Delete (§17.1).
   const actions = actionsOf(m, { onReact, onReply, onOpenThread, onEdit, onDelete })
   const canEdit = actions.edit
+  useEffect(() => {
+    if (editing && !canEdit) setEditing(false)
+  }, [editing, canEdit])
   const canDelete = actions.delete
   // The action sheet (§23.8): a row with no action opens nothing.
   const rowRefLocal = useRef<HTMLElement | null>(null)
@@ -887,6 +900,7 @@ export function MessageRow({
     ) : (
       <MessageBodyView
         body={m.body}
+        groupMentions={groupMentions}
         usersById={usersById}
         selfId={selfId}
         onAnswer={onAnswer ? (option) => onAnswer(m, option) : undefined}
@@ -1254,6 +1268,7 @@ export function Timeline({
   messages,
   exits = NO_EXITS,
   usersById,
+  groupMentions,
   onRetry,
   onReact,
   onOpenThread,
@@ -1277,6 +1292,7 @@ export function Timeline({
   // ADR-120 (Proposto) dec. 9: the conversation's agent exits, each placed by its time between the messages.
   exits?: AgentExitLine[]
   usersById: Record<string, User>
+  groupMentions?: GroupMentionContext
   onRetry?: (message: Message) => void
   onReact?: (message: Message, emoji: string) => void
   onOpenThread?: (message: Message) => void
@@ -1469,6 +1485,7 @@ export function Timeline({
                 key={m.id}
                 message={m}
                 usersById={usersById}
+                groupMentions={groupMentions}
                 onRetry={onRetry}
                 onReact={onReact}
                 onOpenThread={onOpenThread}
@@ -1501,4 +1518,14 @@ export function Timeline({
       })}
     </div>
   )
+}
+
+const voiceSupportByMime = new Map<string, boolean>()
+
+function supportsVoicePlayback(mimetype: string): boolean {
+  const cached = voiceSupportByMime.get(mimetype)
+  if (cached !== undefined) return cached
+  const supported = document.createElement('audio').canPlayType(mimetype) !== ''
+  voiceSupportByMime.set(mimetype, supported)
+  return supported
 }

@@ -30,6 +30,9 @@ export interface AuditEntry {
     | 'agents.leave' // ADR-120 dec. 10: the operator takes the agent out of one conversation; never which
     | 'org.profile' // the admin saves the organization's name and logo, with `fields`; never the name or hash
     | 'org.logo' // the admin uploads logo bytes; never the hash
+    | 'org.groups.create'
+    | 'org.groups.update'
+    | 'org.groups.active'
   outcome:
     | 'created'
     | 'conflict'
@@ -53,6 +56,7 @@ export interface AuditEntry {
   // Só em people.*: username de quem chamou, mxid do alvo. Nunca o email.
   actor?: string
   target?: string
+  group?: string // Opaque group id only.
   kind?: 'member' | 'guest' | 'agent'
   step?: string // passo em que a operação parou
   completed?: string[] // passos que um reconvite completou

@@ -33,6 +33,29 @@ export function png(width: number, height: number): Buffer {
   ])
 }
 
+// PCM WAV, unsigned 8-bit mono at 8000 Hz.
+export function wav(seconds: number): Buffer {
+  const sampleRate = 8000
+  const samples = Math.round(seconds * sampleRate)
+  const bytes = Buffer.alloc(44 + samples)
+  bytes.write('RIFF', 0)
+  bytes.writeUInt32LE(bytes.length - 8, 4)
+  bytes.write('WAVEfmt ', 8)
+  bytes.writeUInt32LE(16, 16)
+  bytes.writeUInt16LE(1, 20) // PCM
+  bytes.writeUInt16LE(1, 22) // mono
+  bytes.writeUInt32LE(sampleRate, 24)
+  bytes.writeUInt32LE(sampleRate, 28) // byte rate
+  bytes.writeUInt16LE(1, 32) // block alignment
+  bytes.writeUInt16LE(8, 34) // bits per sample
+  bytes.write('data', 36)
+  bytes.writeUInt32LE(samples, 40)
+  for (let i = 0; i < samples; i++) {
+    bytes[44 + i] = Math.round(128 + 32 * Math.sin(i * (2 * Math.PI * 440 / sampleRate)))
+  }
+  return bytes
+}
+
 // A minimal PDF 1.4: one page with one line of text (Helvetica). The xref offsets are computed, so
 // the file is well-formed for any `text`: parentheses and backslashes are escaped, and anything
 // outside printable ASCII becomes '?' (the base-14 font has no encoding for it).

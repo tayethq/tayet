@@ -33,10 +33,16 @@ const channel = (id: ChannelId, kind: Channel['kind'], name: string): Channel =>
   memberCount: 2,
   unread: { count: 0, mentions: 0 },
 })
+const MDM = cid('!mdm:tayet.local')
+const MGRP = cid('!mgrp:tayet.local')
+const MCH = cid('!mch:tayet.local')
 const CHANNELS: Record<string, Channel> = {
   [DM]: channel(DM, 'dm', 'alice'),
   [ORG]: channel(ORG, 'public', '#all'),
   [PRIV]: channel(PRIV, 'private', '#core'),
+  [MDM]: { ...channel(MDM, 'dm', 'bruno'), muted: true },
+  [MGRP]: { ...channel(MGRP, 'group', 'ana, bruno'), muted: true },
+  [MCH]: { ...channel(MCH, 'public', '#ops'), muted: true },
 }
 
 let seq = 0
@@ -428,5 +434,24 @@ describe('notifier — dispose', () => {
     await h.flush()
     expect(h.shown).toHaveLength(0)
     expect(h.pendingTimers()).toBe(0)
+  })
+})
+
+describe('a muted conversation notifies only a mention', () => {
+  it('shouldNotify: muted of each kind, with and without mentionsMe; never an own message', () => {
+    for (const id of [MDM, MGRP, MCH]) {
+      const c = CHANNELS[id]!
+      expect(shouldNotify(msg(id), c)).toBe(false)
+      expect(shouldNotify(msg(id, { mentionsMe: true }), c)).toBe(true)
+      expect(shouldNotify(msg(id, { mine: true, mentionsMe: true }), c)).toBe(false)
+    }
+  })
+
+  it('the expiry path does not notify a muted direct conversation or group', async () => {
+    const h = harness()
+    for (const id of [MDM, MGRP, DM]) h.notifier.handle(received(msg(id, { body: unavailable })))
+    h.advance(UTD_WAIT_MS)
+    await h.flush()
+    expect(h.shown.map((s) => s.title)).toEqual(['alice'])
   })
 })

@@ -6,8 +6,8 @@ import { signIn } from './support/login'
 import { setHidden, VISIBILITY_SHIM } from './support/visibility'
 import { png } from './support/media'
 import { closePicker, createChannel, deleteSharedRooms } from './support/rooms'
-import { channelRow, conversations, dmWith, messages, row, send, threadPanel } from './support/workspace'
-import { APP, COMPOSER, LIST, MANAGE, NEW_CONVERSATION, THREAD, TIMELINE } from './support/labels'
+import { channelRow, conversations, dmWith, expectTabTitle, messages, row, send, threadPanel, title } from './support/workspace'
+import { COMPOSER, LIST, MANAGE, NEW_CONVERSATION, THREAD, TIMELINE } from './support/labels'
 
 // PLANO-RELEASE-PUBLICA §8.27 (ROTEIRO-U2 2.6, achados A e B). Par próprio do tier: mia (A) escreve
 // na DM, noa (B) abre e responde em thread.
@@ -25,7 +25,6 @@ import { APP, COMPOSER, LIST, MANAGE, NEW_CONVERSATION, THREAD, TIMELINE } from 
 //    (VISIBILITY_SHIM), conta (linha com 1, título `(1) Tayet`) e zera sem clique quando a aba volta.
 
 const MIA_NAME = 'mia'
-const TAB_TITLE = APP.title
 const NOA_NAME = 'noa'
 
 // The DM is at its latest message: the last text is inside the scroller's viewport, the image above
@@ -49,11 +48,11 @@ async function expectOpenedAtLatest(page: Page, imageName: string, lastText: str
 // ADR-100: the DM row has no unread and the tab title is bare — and stays so for a few seconds.
 async function expectReadHeld(page: Page, peer: string): Promise<void> {
   await expect(dmWith(page, peer)).not.toHaveAccessibleName(LIST.unreadSuffix, { timeout: 30_000 })
-  await expect(page).toHaveTitle(TAB_TITLE)
+  await expectTabTitle(page, 0)
   for (let i = 0; i < 3; i++) {
     await page.waitForTimeout(1_000)
     await expect(dmWith(page, peer)).not.toHaveAccessibleName(LIST.unreadSuffix, { timeout: 0 })
-    await expect(page).toHaveTitle(TAB_TITLE, { timeout: 0 })
+    expect(await page.title()).toBe(((await page.locator('.sidebar__brand h1').textContent()) ?? '').trim())
   }
 }
 
@@ -136,7 +135,7 @@ test('a DM with an image opens at its latest message; a thread reply shows on th
       await expect(row(pageB, texts[0]!)).not.toContainText(/\d{2}:\d{2}\s?[AP]M/)
       await expect(messages(pageB).getByRole('separator', { name: TIMELINE.dayToday })).toBeVisible()
       await pageB.reload()
-      await expect(pageB.getByRole('heading', { name: APP.title, level: 1 })).toBeVisible()
+      await expect(title(pageB)).toBeVisible()
       await dmWith(pageB, MIA_NAME).click()
       await expectOpenedAtLatest(pageB, imageName, lastText, texts[0]!)
       // ADR-100: opened right after the reload. The messages that land after the selection's receipt
@@ -175,7 +174,7 @@ test('a DM with an image opens at its latest message; a thread reply shows on th
       await expect(summary()).toBeVisible()
       await expect(dot()).toBeVisible()
       await pageA.reload()
-      await expect(pageA.getByRole('heading', { name: APP.title, level: 1 })).toBeVisible()
+      await expect(title(pageA)).toBeVisible()
       await expect(dmWith(pageA, NOA_NAME)).toHaveAccessibleName(new RegExp(`\\s${LIST.unread(1)}$`), { timeout: 60_000 })
       await dmWith(pageA, NOA_NAME).click()
       await expect(summary()).toBeVisible({ timeout: 60_000 })
@@ -205,7 +204,7 @@ test('a DM with an image opens at its latest message; a thread reply shows on th
       await send(pageB, hidden)
       await expect(messages(pageA)).toContainText(hidden, { timeout: 60_000 })
       await expect(dmWith(pageA, NOA_NAME)).toHaveAccessibleName(new RegExp(`\\s${LIST.unread(1)}$`), { timeout: 30_000 })
-      await expect(pageA).toHaveTitle(`(1) ${TAB_TITLE}`)
+      await expectTabTitle(pageA, 1)
 
       await setHidden(pageA, false)
       await expectReadHeld(pageA, NOA_NAME)

@@ -125,3 +125,27 @@ describe('BottomSheet', () => {
     expect(document.activeElement).toBe(document.body)
   })
 })
+
+it.each(['Escape', 'scrim'])('focuses the panel, cancels both Tabs and restores focus on %s', (close) => {
+  function PanelHarness() {
+    const [opener, setOpener] = useState<HTMLElement | null>(null)
+    return <div>
+      <button type="button" onClick={(e) => setOpener(e.currentTarget)}>open</button>
+      {opener && <BottomSheet ariaLabel="Grupo" focus="panel" returnFocus={opener} onClose={() => setOpener(null)}>
+        <p>Members</p>
+      </BottomSheet>}
+    </div>
+  }
+  const view = render(<PanelHarness />)
+  const opener = view.getByRole('button')
+  fireEvent.click(opener)
+  const panel = view.getByRole('dialog')
+  expect(panel.tabIndex).toBe(-1)
+  expect(document.activeElement).toBe(panel)
+  expect(fireEvent.keyDown(panel, { key: 'Tab' })).toBe(false)
+  expect(fireEvent.keyDown(panel, { key: 'Tab', shiftKey: true })).toBe(false)
+  if (close === 'Escape') fireEvent.keyDown(panel, { key: 'Escape' })
+  else fireEvent.click(view.container.querySelector('.ui-sheet__scrim')!)
+  expect(view.queryByRole('dialog')).toBeNull()
+  expect(document.activeElement).toBe(opener)
+})

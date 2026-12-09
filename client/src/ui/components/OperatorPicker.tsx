@@ -20,6 +20,8 @@ export function OperatorPicker({
   indent = false,
   label,
   chosenName,
+  placeholder,
+  overlay = false,
   onChoose,
 }: {
   candidates: Person[]
@@ -31,6 +33,8 @@ export function OperatorPicker({
   label?: string
   // How the chosen person shows in the closed field; the person's name when absent.
   chosenName?: string
+  placeholder?: string
+  overlay?: boolean
   onChoose: (person: Person) => void
 }) {
   const inputId = useId()
@@ -75,7 +79,7 @@ export function OperatorPicker({
   }
   const name = chosen?.user.displayName ?? ''
   return (
-    <div className={indent ? 'operator-picker operator-picker--indent' : 'operator-picker'}>
+    <div className={`operator-picker${indent ? ' operator-picker--indent' : ''}${overlay ? ' operator-picker--overlay' : ''}`}>
       <label htmlFor={inputId} className="operator-picker__label">
         {label ?? t('admin.transferTo')}
       </label>
@@ -89,7 +93,7 @@ export function OperatorPicker({
           aria-autocomplete="list"
           aria-activedescendant={open && shown[active] ? `${listId}-${active}` : undefined}
           className="operator-picker__input"
-          placeholder={t('admin.transferPlaceholder')}
+          placeholder={placeholder ?? t('admin.transferPlaceholder')}
           autoComplete="off"
           value={open ? text : (chosenName ?? name)}
           onFocus={() => setOpen(true)}

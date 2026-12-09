@@ -54,7 +54,7 @@ const notices = (page: Page) => page.getByRole('region', { name: SESSION.notices
 
 // The peer's name as cid's list shows it: the accessible name of the only DM row, without the badge.
 async function nameOfOnlyDm(page: Page): Promise<string> {
-  const only = dms(page).getByRole('button', { name: new RegExp(`^(?!${LIST.newDm}$)`) })
+  const only = dms(page).getByRole('button', { name: new RegExp(`^(?!(?:${escapeRegExp(LIST.newDm)}|${escapeRegExp(LIST.dms)})$)`) })
   await expect(only).toHaveCount(1, { timeout: 60_000 })
   const snapshot = await only.ariaSnapshot()
   return (/^- button "(.*)"/m.exec(snapshot)?.[1] ?? '').replace(LIST.unreadSuffix, '').replace(LIST.mentionsSuffix, '')

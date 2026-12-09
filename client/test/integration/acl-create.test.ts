@@ -3,7 +3,7 @@ import { admitToOrg } from '../support/org-membership'
 import { createAcl } from '../../src/acl'
 import type { Acl, AclTelemetry, ChannelId, DomainEvent, UserId } from '../../src/acl'
 import { HOMESERVER, synapseReachable, mintToken, whoami } from '../support/synapse'
-import { registerUser } from '../support/escrow-harness'
+import { registerFresh } from '../support/provisioning-sync'
 
 // Gate de integração da fatia U3 (criar canal / abrir DM) — a VARIÁVEL NOVEL é o seam S1: a UI
 // seleciona a sala recém-criada on-`channel.added`, NÃO selecionando o id imediatamente. Achado vivo
@@ -52,7 +52,7 @@ describe.skipIf(!SYNAPSE)('gate criação/DM — seam S1 + idempotência (ADR-02
   const aliceEvents: DomainEvent[] = []
 
   beforeAll(async () => {
-    for (const u of [aliceName, bobName]) registerUser(u)
+    for (const u of [aliceName, bobName]) await registerFresh(u)
     aliceToken = await mintToken(aliceName)
     const bobToken = await mintToken(bobName)
     bobId = (await whoami(bobToken)) as unknown as UserId

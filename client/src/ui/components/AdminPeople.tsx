@@ -78,7 +78,7 @@ const SITUATION: Record<Row['kind'], Parameters<typeof t>[0]> = {
   member: 'people.kindMember',
 }
 
-export type MenuItem = { action: RowAction; label: string; danger?: boolean; disabled?: boolean } | 'separator'
+export type MenuItem<Action extends string = RowAction> = { action: Action; label: string; danger?: boolean; disabled?: boolean } | 'separator'
 
 // The ⋯ menu per kind of row (§2.3 item 5). A guest is never an admin (ADR-118 dec. 5): only removal. Before
 // the role read lands (or when it failed) the admin items are left out, never guessed.
@@ -112,15 +112,15 @@ export function menuOf(row: Row, access: AccessState, agents: OrgAgents): MenuIt
 
 // The local ⋯ menu (C9, below the tier's bar of ADR-036): the arrows, Home and End move; Esc and Tab close, Esc
 // handing the focus back to ⋯. A disabled item stays focusable, with its hint as the description.
-function RowMenu({
+function RowMenu<Action extends string = RowAction>({
   label,
   items,
   onPick,
   onClose,
 }: {
   label: string
-  items: MenuItem[]
-  onPick: (action: RowAction) => void
+  items: MenuItem<Action>[]
+  onPick: (action: Action) => void
   onClose: (refocus: boolean) => void
 }) {
   const ref = useRef<HTMLDivElement>(null)
@@ -185,7 +185,7 @@ function RowMenu({
 
 // The row's ⋯ and its menu, shared by Pessoas and Agentes (organization-admin.md §8.3 item 6: the menu of item 4).
 // Esc hands the focus back to ⋯.
-export function RowActions({
+export function RowActions<Action extends string = RowAction>({
   label,
   items,
   open,
@@ -194,11 +194,11 @@ export function RowActions({
   onPick,
 }: {
   label: string
-  items: MenuItem[]
+  items: MenuItem<Action>[]
   open: boolean
   onOpen: () => void
   onDismiss: () => void
-  onPick: (action: RowAction) => void
+  onPick: (action: Action) => void
 }) {
   const more = useRef<HTMLButtonElement>(null)
   return (

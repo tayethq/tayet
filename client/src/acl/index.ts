@@ -13,6 +13,7 @@ export type {
   Brand,
   ChannelId,
   UserId,
+  MentionGroupId,
   MessageId,
   DeviceId,
   AccessId,
@@ -64,6 +65,11 @@ export type {
   AgentPatch, // ADR-086: input de updateAgent (nome, cor).
   OrgAccess, // ADR-118 dec. 4: resultado de getOrgAccess (admins e sem acesso válido).
   AgentPolicy, // ADR-120 (Proposto) dec. 2: quem cria agentes (membros ou só admins).
+  OrgProfile, // ADR-118 (Proposto) dec. 7: nome e endereço do logo da organização (getOrgProfile).
+  OrgProfileDraft, // ADR-118 (Proposto) dec. 7 (PLANO-ADMIN §8.27 F2): input de saveOrgProfile (nome e logo).
+  OrgLogoChange, // ADR-118 (Proposto) dec. 7 (F2): manter, remover ou trocar o logo, no saveOrgProfile.
+  MentionGroup,
+  MentionGroupDraft,
   OrgAgent, // ADR-120 (Proposto) dec. 11: linha de getOrgAgents (operador, conversas, órfão).
   OwnAgent, // ADR-120 (Proposto) dec. 11: linha de getOwnAgents (conversas, precisa de credencial).
   AgentConversation, // ADR-120 (Proposto) dec. 10: uma conversa do agente, para quem o opera (getAgentConversations).
@@ -73,6 +79,8 @@ export type {
   AgentsOnRemoval, // ADR-120 (Proposto) dec. 4: o destino dos agentes de quem é removido.
   AgentExit, // ADR-120 (Proposto) dec. 9: a saída de um agente, linha da conversa que não é mensagem.
   AgentExitCode, // ADR-120 (Proposto) dec. 8: o motivo da saída.
+  SectionId,
+  Sections,
   PageCursor,
   Page,
   AwaitingApproval, // ADR-099: one item of approvals.awaiting, for the "Aguardando você" screen (M9b).
@@ -80,6 +88,7 @@ export type {
   Unsubscribe,
   ConnectionState,
   ChannelAbilities, // ADR-115: what the session may do in one channel, the shape of getChannelAbilities.
+  ChannelPosting,
   DomainEvent,
   ResetOutcome,
   OutgoingBody,
@@ -115,6 +124,11 @@ export {
   NotOperatorError, // ADR-120 (Proposto) dec. 10: as conversas do agente são só de quem o opera; não mexe no papel de admin.
   AgentBusyError, // ADR-120 (Proposto) dec. 10: o agente ainda está saindo de outras conversas; repetir depois funciona.
   OrgAccessDeniedError, // ADR-118 dec. 6: o serviço recusou o verbo de organização (a superfície fecha).
+  OrgNameError, // ADR-118 (Proposto) dec. 7 (I3): nome da organização vazio ou acima de 40 caracteres.
+  MentionGroupHandleTakenError,
+  MentionGroupDraftError,
+  LogoFormatError, // ADR-118 (Proposto) dec. 7 (I2): logo fora de PNG, JPEG e WebP.
+  LogoTooLargeError, // ADR-118 (Proposto) dec. 7 (I1): logo acima de 1 MB.
   NameInUseError, // ADR-086 dec. 6: nome de agente em uso (criar/renomear) ou apelido igual a nome de agente.
 } from '@tayet/shared'
 

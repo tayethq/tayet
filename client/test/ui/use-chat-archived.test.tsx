@@ -43,9 +43,13 @@ function fakeAcl(over: {
     getThreadUnread: async () => ({ unread: false }),
     getTimeline: async () => ({ items: [] as Message[], nextCursor: undefined as PageCursor | undefined }),
     getConnectionState: () => 'connecting' as const,
-    getChannelAbilities: () => ({ rename: false, editTopic: false, addPeople: false, removePeople: false, setRoles: false, archive: false }),
+    getSections: () => ({ sections: [], placement: {}, collapsed: [] }),
+    getChannelAbilities: () => ({ rename: false, editTopic: false, addPeople: false, removePeople: false, setRoles: false, setPosting: false, archive: false }),
     // ADR-120 dec. 2 (PLANO-ADMIN §8.17 S2): useChat reads the policy for every session.
     getAgentPolicy: () => 'admins' as const,
+    listMentionGroups: () => [],
+    getOrgProfile: () => ({ name: null, logoUrl: null }),
+    saveOrgProfile: async () => {},
     subscribe: (handler: (e: DomainEvent) => void) => {
       over.emitRef.emit = handler
       return noopUnsub
@@ -55,6 +59,8 @@ function fakeAcl(over: {
     acknowledgeAccess: () => {},
     archiveChannel: async () => {},
     unarchiveChannel: over.unarchiveChannel ?? (async () => {}),
+    muteConversation: async () => {},
+    unmuteConversation: async () => {},
     connect: async () => {},
     disconnect: async () => {},
   } as unknown as Acl

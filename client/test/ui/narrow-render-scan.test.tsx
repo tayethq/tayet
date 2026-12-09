@@ -17,7 +17,7 @@ const uid = (s: string): UserId => s as unknown as UserId
 const mid = (s: string): MessageId => s as unknown as MessageId
 const tms = (n: number) => n as unknown as Message['sentAt']
 
-afterEach(cleanup)
+afterEach(() => { cleanup(); vi.restoreAllMocks() })
 
 const alice: User = { id: uid('@alice:tayet.local'), displayName: 'Alice Anderson', kind: 'member' }
 const agent: User = { id: uid('@a-abcdefghijkl:tayet.local'), displayName: 'Relatório', kind: 'agent', agentColor: 'ocre' }
@@ -117,6 +117,20 @@ describe('narrow render-scan (P1 on screen)', () => {
     // The strip sits right under the header.
     expect(header.nextElementSibling?.classList.contains('connection-strip')).toBe(true)
     expect(getAllByRole('button', { name: copy.dialog.back }).length).toBeGreaterThan(0)
+    expect(findProtocolLeaksInText(container.innerHTML)).toEqual([])
+  })
+
+  it('scans a voice row in the narrow conversation with accessible controls', () => {
+    vi.spyOn(HTMLMediaElement.prototype, 'canPlayType').mockReturnValue('maybe')
+    const voice: Message = {
+      ...root,
+      body: { kind: 'file', media: 'mxc://tayet.local/voice-secret' as MediaRef, name: 'voice.wav', size: 100, mimetype: 'audio/wav', voice: { durationMs: 3000 } },
+    }
+    const { container, getByRole } = mount({ selectedChannelId: ENG.id, messages: [voice] })
+    const group = within(getByRole('group', { name: 'Mensagem de voz, 0:03' }))
+    expect(group.getByRole('button', { name: 'Tocar' })).toBeTruthy()
+    expect(group.getByRole('slider', { name: 'Posição do áudio' })).toBeTruthy()
+    expect(group.getByRole('button', { name: 'Velocidade: 1×' })).toBeTruthy()
     expect(findProtocolLeaksInText(container.innerHTML)).toEqual([])
   })
 
@@ -357,5 +371,107 @@ describe('narrow render-scan (P1 on screen)', () => {
     expect(onCloseThread).toHaveBeenCalledTimes(1)
     fireEvent.click(container.querySelector('.main .ui-screen-header__back')!)
     expect(onBackToList).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('posting restrictions in the workspace', () => {
+  const closed: Channel = { ...ENG, postingRestricted: true, cannotPost: true }
+  const mine = { ...root, threadSummary: undefined, mine: true }
+  const actions = {
+    onEdit: vi.fn(),
+    onReply: vi.fn(),
+    onOpenThread: vi.fn(),
+    onReact: vi.fn(),
+    onDelete: vi.fn(),
+    onCancelReply: vi.fn(),
+  }
+  const props = {
+    channels: [ENG], messages: [mine], usersById, connection: 'connected' as const,
+    selectedChannelId: ENG.id, onSelectChannel: vi.fn(), onSend: vi.fn(), ...actions,
+  }
+  const note = { name: copy.composer.postingClosedLabel }
+  const editor = { name: copy.composer.field }
+  const action = (panel: HTMLElement, name: string) => within(panel).queryByRole('button', { name })
+
+  it('keeps both disabled editors and their text mounted, while retaining thread, react and delete actions', async () => {
+    const thread = { threadRoot: mine, threadMessages: [{ ...reply, mine: true }], onCloseThread: vi.fn(), onSendThread: vi.fn() }
+    const ui = render(<Workspace {...props} {...thread} />)
+    const main = ui.getByRole('main')
+    const side = ui.getByRole('complementary', { name: copy.thread.title })
+    const boxes = [main, side].map((el) =>
+      within(el).getByRole('textbox', editor) as HTMLElement & { editor: import('@tiptap/core').Editor },
+    )
+    act(() => boxes.forEach((box, i) => box.editor.commands.insertContent(`Draft ${i}`)))
+    const ownRow = () => side.querySelector<HTMLElement>('.thread-panel__replies article')!
+    expect(action(main, copy.timeline.reply)).toBeTruthy()
+    expect(action(main, copy.timeline.editMessage)).toBeTruthy()
+    expect(action(ownRow(), copy.timeline.editMessage)).toBeTruthy()
+
+    ui.rerender(<Workspace {...props} {...thread} channels={[closed]} />)
+    for (const [i, el] of [main, side].entries()) {
+      expect(within(el).getByRole('note', note).textContent).toBe(copy.composer.postingClosed)
+      expect(within(el).queryByRole('textbox', editor)).toBeNull()
+      expect(el.contains(boxes[i]!)).toBe(true)
+      expect(boxes[i]!.closest('.composer-slot')?.hasAttribute('hidden')).toBe(true)
+      expect(boxes[i]!.getAttribute('contenteditable')).toBe('false')
+      expect(action(el, copy.timeline.reply)).toBeNull()
+      expect(action(el, copy.timeline.editMessage)).toBeNull()
+    }
+    expect(action(main, copy.timeline.replyInThread)).toBeTruthy()
+    for (const el of [main, ownRow()]) {
+      expect(action(el, copy.timeline.reactOpen)).toBeTruthy()
+      expect(action(el, copy.timeline.deleteMessage)).toBeTruthy()
+    }
+
+    ui.rerender(<Workspace {...props} {...thread} />)
+    for (const [i, el] of [main, side].entries()) {
+      expect(within(el).queryByRole('note', note)).toBeNull()
+      expect(within(el).getByRole('textbox', editor)).toBe(boxes[i])
+      expect(boxes[i]!.textContent).toBe(`Draft ${i}`)
+      expect(boxes[i]!.getAttribute('contenteditable')).toBe('true')
+    }
+  })
+
+  it('cancels an open narrow edit and reply and removes their buttons from the action sheet', () => {
+    actions.onCancelReply.mockClear()
+    const ui = render(<Workspace {...props} narrow replyTarget={mine} />)
+    const open = () => fireEvent.click(ui.getByRole('button', { name: copy.timeline.moreActions }))
+    const sheet = () => ui.getByRole('dialog', { name: copy.timeline.actionsSheet })
+    open()
+    fireEvent.click(within(sheet()).getByRole('button', { name: copy.timeline.editMessage }))
+    expect(ui.container.querySelector('.composer__band--edit')).not.toBeNull()
+    actions.onCancelReply.mockClear()
+    ui.rerender(<Workspace {...props} narrow channels={[closed]} replyTarget={mine} />)
+    expect(ui.container.querySelector('.composer__band--edit')).toBeNull()
+    expect(actions.onCancelReply).toHaveBeenCalledTimes(1)
+    open()
+    expect(action(sheet(), copy.timeline.reply)).toBeNull()
+    expect(action(sheet(), copy.timeline.editMessage)).toBeNull()
+    expect(action(sheet(), copy.timeline.replyInThread)).toBeTruthy()
+    expect(within(sheet()).getByRole('group', { name: copy.timeline.reactOpen })).toBeTruthy()
+    expect(action(sheet(), copy.timeline.deleteMessage)).toBeTruthy()
+  })
+
+  it('keeps reacting and removing a reply available from the narrow thread sheet', () => {
+    const ui = render(<Workspace {...props} narrow channels={[closed]} threadRoot={mine}
+      threadMessages={[{ ...reply, mine: true }]} onCloseThread={() => {}} onSendThread={() => {}} />)
+    const side = ui.getByRole('complementary', { name: copy.thread.title })
+    const replies = within(side).getByRole('log', { name: copy.thread.replies })
+    fireEvent.click(within(replies).getByRole('button', { name: copy.timeline.moreActions }))
+    const sheet = ui.getByRole('dialog', { name: copy.timeline.actionsSheet })
+    expect(action(sheet, copy.timeline.editMessage)).toBeNull()
+    expect(action(sheet, copy.timeline.reply)).toBeNull()
+    expect(action(sheet, copy.timeline.deleteMessage)).toBeTruthy()
+    expect(within(sheet).getByRole('group', { name: copy.timeline.reactOpen })).toBeTruthy()
+  })
+
+  it('closes the inline editor when the room stops accepting edits', () => {
+    const ui = render(<Workspace {...props} />)
+    fireEvent.click(ui.getByRole('button', { name: copy.timeline.editMessage }))
+    expect(ui.container.querySelector('.message__edit')).not.toBeNull()
+    ui.rerender(<Workspace {...props} channels={[closed]} />)
+    expect(ui.container.querySelector('.message__edit')).toBeNull()
+    ui.rerender(<Workspace {...props} />)
+    expect(ui.container.querySelector('.message__edit')).toBeNull()
   })
 })

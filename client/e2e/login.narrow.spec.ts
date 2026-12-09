@@ -2,7 +2,8 @@ import { test, expect } from '@playwright/test'
 import { IPHONE_SAFARI_UA, ZAK } from './fixtures/users'
 import { leaveAppForLogin, loginThroughDex, onApp, pinAppLocale } from './support/login'
 import { expectNoProtocolLeak } from './support/assertions'
-import { ACCOUNT_PHONE, APP } from './support/labels'
+import { ACCOUNT_PHONE } from './support/labels'
+import { title } from './support/workspace'
 
 // Phone project: the login completes when the provider's return lands in a fresh browsing context.
 // The installed app on a phone can reopen the page instead of the tab that left; a new tab of the same
@@ -37,7 +38,7 @@ test('login completes when the return from the provider opens in a new tab', asy
   // callback on success and on failure). The URL is kept, never printed.
   const held = page.url()
   expect(new URL(held).searchParams.has('code')).toBe(true)
-  await expect(page.getByRole('heading', { name: APP.title, level: 1 })).toHaveCount(0)
+  await expect(title(page)).toHaveCount(0)
   expect(new URL(page.url()).searchParams.has('code')).toBe(true)
   await page.unroute(appScript)
 
@@ -52,7 +53,7 @@ test('login completes when the return from the provider opens in a new tab', asy
   }, SDK_STATE_PREFIX)
   await tab.goto(held)
 
-  await expect(tab.getByRole('heading', { name: APP.title, level: 1 })).toBeVisible()
+  await expect(title(tab)).toBeVisible()
   expect(await tab.evaluate(() => (window as unknown as { __sdkStateAtStart: number }).__sdkStateAtStart)).toBe(0)
   expect(tab.url()).not.toContain('code=')
   expect(tab.url()).not.toContain('state=')

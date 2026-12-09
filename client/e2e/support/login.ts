@@ -105,7 +105,8 @@ export async function pinAppLocale(page: Page, language = 'pt-BR'): Promise<void
   }, language)
 }
 
-// The whole thing from a fresh page: `/` → SSO entry → Dex → app ready (h1 "Tayet").
+// The whole thing from a fresh page: `/` → SSO entry → Dex → app ready (the sidebar's h1: the organization's name,
+// or "Tayet" without a profile).
 export async function signIn(page: Page, user: E2eUser, options: LoginOptions = {}): Promise<void> {
   await pinAppLocale(page)
   await page.goto('/')
@@ -113,5 +114,5 @@ export async function signIn(page: Page, user: E2eUser, options: LoginOptions = 
   await expect(sso).toBeVisible()
   await leaveAppForLogin(page, sso)
   await loginThroughDex(page, user, options)
-  await expect(page.getByRole('heading', { name: 'Tayet', level: 1 })).toBeVisible()
+  await expect(page.locator('.sidebar__brand').getByRole('heading', { level: 1 })).toBeVisible()
 }

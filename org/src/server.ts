@@ -20,6 +20,7 @@ import { masAdmin } from './mas-admin.ts'
 import { adminLock, createAdmins, type Admins } from './admins.ts'
 import { createAgents, DEFAULT_AGENT_COLOR, isAgentColor, type AgentColor, type AgentPatch, type Agents } from './agents.ts'
 import { exitWorker } from './exits.ts'
+import { createGroups, MAX_GROUP_BODY_BYTES, type GroupDraft, type Groups } from './groups.ts'
 import { isAgentPolicy, type AgentPolicy } from './policy.ts'
 import { createProfile, isLogoHash, MAX_LOGO_BYTES, normalizeName, type Profile } from './profile.ts'
 import { createPeople, randomLocalpart, systemWriter, type AgentChoice, type InviteRequest, type People } from './people.ts'
@@ -34,6 +35,7 @@ export interface OrgDeps {
   agents: Agents
   admins: Admins
   profile: Profile
+  groups: Groups
 }
 
 function send(
@@ -116,6 +118,31 @@ function parsePolicy(raw: Buffer): AgentPolicy | null {
   return Object.keys(parsed).join(',') === 'agents' && isAgentPolicy(agents) ? agents : null
 }
 
+function parseGroupBody(raw: Buffer): Record<string, unknown> | null {
+  try {
+    const parsed: unknown = JSON.parse(raw.toString('utf8'))
+    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
+      ? parsed as Record<string, unknown>
+      : null
+  } catch {
+    return null
+  }
+}
+
+function groupDraft(body: Record<string, unknown>): GroupDraft | null {
+  if (Object.keys(body).sort().join(',') !== 'description,handle,members,name') return null
+  const { name, handle, description, members } = body
+  if (typeof name !== 'string' || typeof handle !== 'string' || (description !== null && typeof description !== 'string')) return null
+  if (!Array.isArray(members)) return null
+  const draftMembers: unknown[] = members
+  if (!draftMembers.every((member) => typeof member === 'string')) return null
+  return { name, handle, description, members: draftMembers }
+}
+
+type GroupRoute =
+  | { verb: 'org.groups.create' }
+  | { verb: 'org.groups.update' | 'org.groups.active'; id: string }
+
 // PUT /v1/org/profile: exactly { name, logo }; the name trimmed, 1 to 40 code points; `logo` a sha256 hex
 // hash or null.
 function parseProfile(raw: Buffer): { name: string; logo: string | null } | null {
@@ -185,7 +212,7 @@ function bearerToken(req: IncomingMessage): string | null {
 }
 
 export function createOrgServer(deps: OrgDeps): Server {
-  const { introspector, audit, people, agents, admins, profile } = deps
+  const { introspector, audit, people, agents, admins, profile, groups } = deps
 
   // ── Pessoas (ADR-083): GET /v1/people/me, POST /v1/people, DELETE /v1/people/:userId ───
   // O chamador vem SÓ do token; ser admin da org quem decide é o people.ts. :userId é o mxid do alvo,
@@ -209,7 +236,10 @@ export function createOrgServer(deps: OrgDeps): Server {
       | 'agents.leave'
       | 'org.policy'
       | 'org.profile'
-      | 'org.logo',
+      | 'org.logo'
+      | 'org.groups.create'
+      | 'org.groups.update'
+      | 'org.groups.active',
     req: IncomingMessage,
     res: ServerResponse,
   ): Promise<{ sub: string; username: string } | null> {
@@ -451,6 +481,56 @@ export function createOrgServer(deps: OrgDeps): Server {
     }
   }
 
+  async function handleGroup(route: GroupRoute, req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const { verb } = route
+    const actor = await peopleActor(verb, req, res)
+    if (actor === null) return
+    let group: string | undefined
+    const auditError = (reason?: string): Promise<void> => audit.record({
+      sub: actor.sub,
+      actor: actor.username,
+      verb,
+      outcome: 'error',
+      ...(group === undefined ? {} : { group }),
+      ...(reason === undefined ? {} : { reason }),
+    })
+    if ('id' in route) {
+      try {
+        group = decodeURIComponent(route.id)
+      } catch {
+        await auditError()
+        fail(res, 400, 'bad_request')
+        return
+      }
+    }
+    try {
+      const raw = await readBody(req, MAX_GROUP_BODY_BYTES)
+      const isJson = req.headers['content-type']?.split(';')[0]?.trim() === 'application/json'
+      const body = raw === 'too_large' || !isJson ? null : parseGroupBody(raw)
+      if (body !== null) {
+        if (verb === 'org.groups.active') {
+          if (Object.keys(body).join(',') === 'active' && typeof body.active === 'boolean') {
+            const result = await groups.setActive(group!, body.active, actor)
+            send(res, result.status, result.body)
+            return
+          }
+        } else {
+          const draft = groupDraft(body)
+          if (draft !== null) {
+            const result = group === undefined ? await groups.create(draft, actor) : await groups.update(group, draft, actor)
+            send(res, result.status, result.body)
+            return
+          }
+        }
+      }
+      await auditError()
+      fail(res, 400, 'bad_request')
+    } catch (err) {
+      await auditError(errorReason(err))
+      fail(res, 502, 'admin_unavailable')
+    }
+  }
+
   // ── The organization's name and logo. The two reads are public: no Authorization is read, nothing is
   // introspected or audited, and they answer from the in-memory copy (503 until the boot read lands).
   function handleProfileRead(res: ServerResponse): void {
@@ -556,6 +636,15 @@ export function createOrgServer(deps: OrgDeps): Server {
 
     if (req.method === 'PUT' && url.pathname === '/v1/org/policy') {
       await handlePolicy(req, res)
+      return
+    }
+    if (req.method === 'POST' && url.pathname === '/v1/org/groups') {
+      await handleGroup({ verb: 'org.groups.create' }, req, res)
+      return
+    }
+    const group = /^\/v1\/org\/groups\/([^/]+)(\/active)?$/.exec(url.pathname)
+    if (req.method === 'PUT' && group) {
+      await handleGroup({ verb: group[2] ? 'org.groups.active' : 'org.groups.update', id: group[1]! }, req, res)
       return
     }
     if (req.method === 'GET' && url.pathname === '/v1/org/agents') {
@@ -665,6 +754,7 @@ if (isMain) {
   const exits = exitWorker({ dir: join(storeDir, 'exits'), masAdmin: admin, synapse: org.synapse })
   const agents = createAgents({ masAdmin: admin, ...org, audit, exits, randomId: randomLocalpart })
   const profile = createProfile({ masAdmin: admin, ...org, audit, storeDir })
+  const groups = createGroups({ masAdmin: admin, ...org, audit })
   const server = createOrgServer({
     introspector: rfc7662Introspector({
       url: introspectionUrl,
@@ -685,6 +775,7 @@ if (isMain) {
     admins: createAdmins({ masAdmin: admin, ...org, audit, serialize, custodyUsername }),
     agents,
     profile,
+    groups,
   })
   // Outside the listen path: until it lands, GET /v1/org/profile answers 503 and the read retries.
   void profile.start()

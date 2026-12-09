@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, afterEach, vi } from 'vitest'
 import { render, cleanup } from '@testing-library/react'
 import { ThreadPanel } from '../../src/ui/components/ThreadPanel'
-import type { Message, User, ChannelId, UserId, MessageId } from '../../src/acl'
+import type { Message, User, ChannelId, UserId, MessageId, MediaRef } from '../../src/acl'
 import { findProtocolLeaksInText } from '@tayet/shared/leak-scan'
 import { copy } from '../support/copy'
 
@@ -17,7 +17,7 @@ const uid = (s: string): UserId => s as unknown as UserId
 const mid = (s: string): MessageId => s as unknown as MessageId
 const tms = (n: number) => n as unknown as Message['sentAt']
 
-afterEach(cleanup)
+afterEach(() => { cleanup(); vi.restoreAllMocks() })
 
 describe('Thread panel DOM render-scan (P1 on screen)', () => {
   const alice: User = { id: uid('@alice:tayet.local'), displayName: 'Alice Anderson', kind: 'member' }
@@ -62,6 +62,19 @@ describe('Thread panel DOM render-scan (P1 on screen)', () => {
       status: 'pending',
     },
   ]
+
+  it('renders a voice reply through the shared row and scans the thread', () => {
+    vi.spyOn(HTMLMediaElement.prototype, 'canPlayType').mockReturnValue('maybe')
+    const voice: Message = {
+      ...replies[0]!,
+      body: { kind: 'file', media: 'mxc://tayet.local/voice-secret' as MediaRef, name: 'voice.wav', size: 100, mimetype: 'audio/wav', voice: { durationMs: 3000 } },
+    }
+    const { container, getByRole } = render(
+      <ThreadPanel root={root} messages={[voice]} usersById={usersById} onClose={() => {}} onSend={() => {}} />,
+    )
+    expect(getByRole('group', { name: 'Mensagem de voz, 0:03' })).toBeTruthy()
+    expect(findProtocolLeaksInText(container.innerHTML)).toEqual([])
+  })
 
   it('renders root + replies and leaks NO protocol shape into the DOM', () => {
     const { container } = render(

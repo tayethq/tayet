@@ -44,9 +44,13 @@ function fakeAcl() {
     listCommands: async () => [],
     isOrgAdmin: async () => false,
     getConnectionState: () => 'connecting' as const,
-    getChannelAbilities: () => ({ rename: false, editTopic: false, addPeople: false, removePeople: false, setRoles: false, archive: false }),
+    getSections: () => ({ sections: [], placement: {}, collapsed: [] }),
+    getChannelAbilities: () => ({ rename: false, editTopic: false, addPeople: false, removePeople: false, setRoles: false, setPosting: false, archive: false }),
     // ADR-120 dec. 2 (PLANO-ADMIN §8.17 S2): useChat reads the policy for every session.
     getAgentPolicy: () => 'admins' as const,
+    listMentionGroups: () => [],
+    getOrgProfile: () => ({ name: null, logoUrl: null }),
+    saveOrgProfile: async () => {},
     subscribe: (h: (e: DomainEvent) => void) => {
       handlers.add(h)
       return () => handlers.delete(h)

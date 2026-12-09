@@ -75,3 +75,16 @@ describe('MessageBody contract — unavailable (ADR-015 / ADR-057 dec. 7)', () =
     expect(exhaustive(_lost)).toBe('lost')
   })
 })
+
+type FileBody = Extract<MessageBody, { kind: 'file' }>
+type Voice = NonNullable<FileBody['voice']>
+type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false
+
+it('keeps voice optional and limits it to a numeric duration', () => {
+  const exactVoice: Equal<Voice, { durationMs: number }> = true
+  const file: FileBody = { kind: 'file', media: 'opaque' as FileBody['media'], name: 'voice.wav', mimetype: 'audio/wav', size: 10 }
+  const voice: FileBody = { ...file, voice: { durationMs: 3000 } }
+  expect(exactVoice).toBe(true)
+  expect(file).not.toHaveProperty('voice')
+  expect(voice.voice?.durationMs).toBe(3000)
+})

@@ -29,30 +29,34 @@ import { savePendingTarget, saveWorkerLocale, takePendingTarget, workerLocale } 
 // gate. A fake browser stands in for the Push API; a fake ACL records the order of the calls.
 
 interface FakeSub extends BrowserSubscription {
+  options?: { applicationServerKey: ArrayBuffer | null }
   unsubscribe: ReturnType<typeof vi.fn<() => Promise<boolean>>>
 }
 
 function fakeBrowser() {
   const log: string[] = []
+  const applicationServerKey = Uint8Array.of(4, 5, 6)
   const state = {
     supported: true,
     registered: true,
     permission: 'default' as PermissionState | undefined,
     answer: 'granted' as PermissionState,
     pendingAnswer: undefined as Promise<PermissionState> | undefined,
+    pendingCurrent: undefined as Promise<FakeSub | null> | undefined,
     subscribeFails: false,
     sub: null as FakeSub | null,
   }
   // The shape PushSubscription.toJSON gives (low-entropy stand-ins: nothing here is a real secret).
-  const makeSub = (): FakeSub => {
+  const makeSub = (key?: ArrayBuffer | null, id = 's'): FakeSub => {
     const sub: FakeSub = {
-      toJSON: () => ({ endpoint: 'https://push.example/s', keys: { p256dh: 'A'.repeat(87), auth: 'B'.repeat(22) } }),
+      toJSON: () => ({ endpoint: `https://push.example/${id}`, keys: { p256dh: 'A'.repeat(87), auth: 'B'.repeat(22) } }),
       unsubscribe: vi.fn(async () => {
         log.push('browser.unsubscribe')
         if (state.sub === sub) state.sub = null
         return true
       }),
     }
+    if (key !== undefined) sub.options = { applicationServerKey: key }
     return sub
   }
   const env: DeviceNotificationsEnv = {
@@ -60,11 +64,12 @@ function fakeBrowser() {
     registration: async () =>
       state.registered
         ? {
-            current: async () => state.sub,
+            applicationServerKey,
+            current: async () => state.pendingCurrent ?? state.sub,
             subscribe: async () => {
               log.push('browser.subscribe')
               if (state.subscribeFails) throw new Error('refused')
-              state.sub ??= makeSub()
+              state.sub ??= makeSub(applicationServerKey.slice().buffer)
               return state.sub
             },
           }
@@ -77,7 +82,7 @@ function fakeBrowser() {
       return Promise.resolve(state.answer)
     },
   }
-  return { log, state, env, makeSub }
+  return { log, state, env, makeSub, applicationServerKey }
 }
 
 function fakeAcl(log: string[]) {
@@ -369,6 +374,193 @@ describe('the opening check (F2)', () => {
     const asking = setup((b) => (b.state.permission = 'default'))
     await opened(asking.hook, 'off')
     expect(asking.log).toEqual([])
+  })
+})
+
+describe('replacement after a build key change', () => {
+  it.each([
+    ['equal bytes in a distinct buffer', Uint8Array.of(4, 5, 6).buffer],
+    ['missing options', undefined],
+    ['a null key', null],
+  ] as const)('reuses the subscription with %s', async (_case, key) => {
+    const { hook, acl, state, log } = setup((b) => {
+      localStorage.setItem('tayet.notifications', 'on')
+      b.state.permission = 'granted'
+      b.state.sub = b.makeSub(key, 'old')
+    })
+    await opened(hook, 'on')
+    expect(log).toEqual(['acl.enable'])
+    expect(acl.enableDeviceNotifications).toHaveBeenCalledExactlyOnceWith(state.sub!.toJSON())
+  })
+
+  it.each(['app opening', 'account switch', 'list prompt'] as const)('swaps in order on %s', async (entry) => {
+    const { hook, acl, log, state, applicationServerKey } = setup((b) => {
+      if (entry === 'app opening') localStorage.setItem('tayet.notifications', 'on')
+      b.state.permission = 'granted'
+      const oldKey = entry === 'account switch' ? Uint8Array.of(4, 5) : Uint8Array.of(4, 5, 7)
+      b.state.sub = b.makeSub(oldKey.buffer, 'old')
+    })
+    const old = state.sub!
+    if (entry !== 'app opening') {
+      await opened(hook, 'off')
+      act(() => {
+        if (entry === 'list prompt') hook.result.current.prompt!.onEnable()
+        else hook.result.current.row.onEnable()
+      })
+    }
+    await opened(hook, 'on')
+    expect(log).toEqual([
+      ...(entry === 'list prompt' ? ['browser.request'] : []),
+      'acl.enable', 'acl.disable', 'browser.unsubscribe', 'browser.subscribe', 'acl.enable',
+    ])
+    expect(acl.enableDeviceNotifications.mock.calls).toEqual([[old.toJSON()], [state.sub!.toJSON()]])
+    expect(state.sub!.toJSON()).not.toEqual(old.toJSON())
+    expect(new Uint8Array(state.sub!.options!.applicationServerKey!)).toEqual(applicationServerKey)
+    expect(loadNotificationsPref()).toBe('on')
+  })
+
+  it.each(['enable', 'disable'] as const)('continues the swap if old server %s fails', async (verb) => {
+    const { hook, acl, log, state } = setup((b) => {
+      localStorage.setItem('tayet.notifications', 'on')
+      b.state.permission = 'granted'
+      b.state.sub = b.makeSub(Uint8Array.of(4, 5, 7).buffer, 'old')
+    })
+    const operation = verb === 'enable' ? acl.enableDeviceNotifications : acl.disableDeviceNotifications
+    operation.mockImplementationOnce(async () => {
+      log.push(`acl.${verb}`)
+      throw new Error('offline')
+    })
+    await opened(hook, 'on')
+    expect(log).toEqual([
+      'acl.enable', ...(verb === 'disable' ? ['acl.disable'] : []),
+      'browser.unsubscribe', 'browser.subscribe', 'acl.enable',
+    ])
+    expect(acl.enableDeviceNotifications).toHaveBeenLastCalledWith(state.sub!.toJSON())
+  })
+
+  it.each(['returns false', 'rejects'] as const)('keeps the old subscription and retries on the next opening when cancellation %s (PK6)', async (outcome) => {
+    const { hook, acl, env, log, state } = setup((b) => {
+      localStorage.setItem('tayet.notifications', 'on')
+      b.state.permission = 'granted'
+      b.state.sub = b.makeSub(Uint8Array.of(4, 5, 7).buffer, 'old')
+    })
+    const old = state.sub!
+    if (outcome === 'rejects') old.unsubscribe.mockRejectedValueOnce(new Error('cancellation refused'))
+    else old.unsubscribe.mockResolvedValueOnce(false)
+
+    await act(async () => {})
+    expect(old.unsubscribe).toHaveBeenCalledTimes(1)
+    expect(log).toEqual(['acl.enable', 'acl.disable'])
+    expect(state.sub).toBe(old)
+    expect(loadNotificationsPref()).toBe('on')
+
+    hook.unmount()
+    const next = renderHook(() => useDeviceNotifications(acl, env))
+    await opened(next, 'on')
+    expect(old.unsubscribe).toHaveBeenCalledTimes(2)
+    expect(log.slice(2)).toEqual(['acl.enable', 'acl.disable', 'browser.unsubscribe', 'browser.subscribe', 'acl.enable'])
+    expect(state.sub).not.toBe(old)
+  })
+
+  it('continues the swap when cancellation returns false and the browser has already dropped the old subscription', async () => {
+    const { hook, acl, log, state } = setup((b) => {
+      localStorage.setItem('tayet.notifications', 'on')
+      b.state.permission = 'granted'
+      const old = b.makeSub(Uint8Array.of(4, 5, 7).buffer, 'old')
+      old.unsubscribe.mockImplementationOnce(async () => {
+        b.log.push('browser.unsubscribe')
+        b.state.sub = null
+        return false
+      })
+      b.state.sub = old
+    })
+
+    await opened(hook, 'on')
+    expect(log).toEqual(['acl.enable', 'acl.disable', 'browser.unsubscribe', 'browser.subscribe', 'acl.enable'])
+    expect(acl.enableDeviceNotifications).toHaveBeenLastCalledWith(state.sub!.toJSON())
+    expect(loadNotificationsPref()).toBe('on')
+  })
+
+  it('cancels the replacement and keeps the preference when the ACL refuses its registration on opening', async () => {
+    const { hook, acl, log, state } = setup((b) => {
+      localStorage.setItem('tayet.notifications', 'on')
+      b.state.permission = 'granted'
+      b.state.sub = b.makeSub(Uint8Array.of(4, 5, 7).buffer, 'old')
+    })
+    const old = state.sub!
+    acl.enableDeviceNotifications
+      .mockImplementationOnce(async () => {
+        log.push('acl.enable')
+      })
+      .mockImplementationOnce(async () => {
+        log.push('acl.enable')
+        throw new Error('offline')
+      })
+
+    await act(async () => {})
+    expect(log).toEqual([
+      'acl.enable', 'acl.disable', 'browser.unsubscribe', 'browser.subscribe', 'acl.enable', 'browser.unsubscribe',
+    ])
+    expect(old.unsubscribe).toHaveBeenCalledTimes(1)
+    expect(acl.enableDeviceNotifications.mock.calls[1]?.[0]).not.toEqual(old.toJSON())
+    expect(state.sub).toBeNull()
+    expect(loadNotificationsPref()).toBe('on')
+    expect(hook.result.current.row.status).toBe('off')
+  })
+
+  it.each(['app opening', 'account switch', 'list prompt'] as const)('settles off when replacement is refused on %s', async (entry) => {
+    const { hook, log, state } = setup((b) => {
+      if (entry === 'app opening') localStorage.setItem('tayet.notifications', 'on')
+      if (entry === 'account switch') localStorage.setItem('tayet.notifications', 'off')
+      b.state.permission = 'granted'
+      b.state.sub = b.makeSub(Uint8Array.of(4, 5, 7).buffer, 'old')
+      b.state.subscribeFails = true
+    })
+    if (entry !== 'app opening') {
+      await opened(hook, 'off')
+      await act(async () => {
+        if (entry === 'list prompt') hook.result.current.prompt!.onEnable()
+        else hook.result.current.row.onEnable()
+      })
+    }
+    await waitFor(() => expect(log.slice(-4)).toEqual(['acl.enable', 'acl.disable', 'browser.unsubscribe', 'browser.subscribe']))
+    await opened(hook, 'off')
+    expect(state.sub).toBeNull()
+    expect(loadNotificationsPref()).toBeUndefined()
+    expect(hook.result.current.prompt).toBeDefined()
+    if (entry === 'app opening') {
+      // Refreshing the preference before the browser read settles must never show the old subscription as on.
+      let finishRead!: (sub: FakeSub | null) => void
+      state.pendingCurrent = new Promise((resolve) => { finishRead = resolve })
+      localStorage.setItem('tayet.notifications', 'on')
+      act(() => hook.result.current.row.onOpen())
+      expect(hook.result.current.row.status).toBe('off')
+      await act(async () => finishRead(null))
+    }
+  })
+
+  it('keeps the opening swap single-flight with the account actions', async () => {
+    let finishBinding!: () => void
+    const binding = new Promise<void>((resolve) => { finishBinding = resolve })
+    const { hook, acl, log } = setup((b) => {
+      localStorage.setItem('tayet.notifications', 'on')
+      b.state.permission = 'granted'
+      b.state.sub = b.makeSub(Uint8Array.of(4, 5, 7).buffer, 'old')
+    })
+    acl.enableDeviceNotifications.mockImplementationOnce(async () => {
+      log.push('acl.enable')
+      await binding
+    })
+    await waitFor(() => expect(log).toEqual(['acl.enable']))
+    await act(async () => {
+      hook.result.current.row.onOpen()
+      hook.result.current.row.onEnable()
+      hook.result.current.row.onDisable()
+    })
+    expect(log).toEqual(['acl.enable'])
+    await act(async () => finishBinding())
+    await opened(hook, 'on')
+    expect(log).toEqual(['acl.enable', 'acl.disable', 'browser.unsubscribe', 'browser.subscribe', 'acl.enable'])
   })
 })
 

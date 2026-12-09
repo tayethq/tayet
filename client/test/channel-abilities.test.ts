@@ -1,8 +1,8 @@
-import { describe, expect, it } from 'vitest'
-import { EventType, MatrixEvent, Room } from 'matrix-js-sdk'
+import { describe, expect, it, vi } from 'vitest'
+import { EventType, MatrixEvent, Room, RoomStateEvent } from 'matrix-js-sdk'
 import { brandChannelId } from '@tayet/shared/internal'
 import { MatrixGateway } from '../src/acl/internal/matrix-client'
-import type { AclTelemetry, ChannelAbilities } from '../src/acl'
+import type { AclTelemetry, ChannelAbilities, DomainEvent } from '../src/acl'
 
 // ADR-115 (Proposto): getChannelAbilities, one yes or no per verb of the management screen, read off the
 // room state the SDK holds. The rooms are the SDK's own Room and RoomState, fed the state the server
@@ -21,6 +21,7 @@ const NONE: ChannelAbilities = {
   addPeople: false,
   removePeople: false,
   setRoles: false,
+  setPosting: false,
   archive: false,
 }
 
@@ -42,6 +43,9 @@ interface RoomSpec {
   myLevel: number
   myMembership?: 'join' | 'invite' | 'leave'
   marker?: 'group' | 'channel'
+  encrypted?: boolean
+  power?: Record<string, unknown>
+  archived?: boolean
 }
 
 function makeRoom(client: unknown, spec: RoomSpec): Room {
@@ -72,9 +76,12 @@ function makeRoom(client: unknown, spec: RoomSpec): Room {
       kick: 50,
       redact: 50,
       invite: spec.kind === 'public' ? 50 : 0,
+      ...spec.power,
     }),
   ]
   if (spec.marker) events.push(state(spec.roomId, 'io.tayet.conversation', { kind: spec.marker }))
+  if (spec.encrypted) events.push(state(spec.roomId, EventType.RoomEncryption, { algorithm: 'm.megolm.v1.aes-sha2' }))
+  if (spec.archived) events.push(state(spec.roomId, 'io.tayet.archived', { active: true }))
   room.currentState.setStateEvents(events)
   room.updateMyMembership(spec.myMembership ?? 'join')
   return room
@@ -82,7 +89,16 @@ function makeRoom(client: unknown, spec: RoomSpec): Room {
 
 function harness(specs: RoomSpec[], direct: Record<string, string[]> = {}) {
   const rooms: Room[] = []
+  const listeners = new Map<string, (...args: unknown[]) => void>()
+  const sendStateEvent = vi.fn<(
+    roomId: string, type: EventType, content: Record<string, unknown>, key: string, opts: { abortSignal: AbortSignal },
+  ) => Promise<void>>(async () => {})
   const client = {
+    on: (type: string, handler: (...args: unknown[]) => void) => listeners.set(type, handler),
+    off: (type: string) => listeners.delete(type),
+    stopClient: () => {},
+    getCrypto: () => undefined,
+    sendStateEvent,
     getUserId: () => ME,
     getRooms: () => rooms,
     getRoom: (id: string) => rooms.find((r) => r.roomId === id) ?? null,
@@ -96,11 +112,17 @@ function harness(specs: RoomSpec[], direct: Record<string, string[]> = {}) {
   for (const spec of specs) rooms.push(makeRoom(client, spec))
   const gateway = new MatrixGateway({ mode: 'strict', telemetry: noopTelemetry, serverUrl: 'http://x' })
   ;(gateway as unknown as { client: unknown }).client = client
-  return { gateway, abilities: (roomId: string) => gateway.getChannelAbilities(brandChannelId(roomId)) }
+  const internal = gateway as unknown as { wireEvents: (c: unknown) => void; powerLevelRooms: Set<string> }
+  internal.wireEvents(client)
+  for (const room of rooms) {
+    room.currentState.on(RoomStateEvent.Events, (...args) => listeners.get(RoomStateEvent.Events)?.(...args))
+    room.currentState.on(RoomStateEvent.Update, (...args) => listeners.get(RoomStateEvent.Update)?.(...args))
+  }
+  return { gateway, rooms, sendStateEvent, internal, abilities: (roomId: string) => gateway.getChannelAbilities(brandChannelId(roomId)) }
 }
 
 describe('ADR-115 dec. 1 — getChannelAbilities', () => {
-  it('the creator (level 100) may do all six', () => {
+  it('the creator (level 100) may do all seven', () => {
     const { abilities } = harness([{ roomId: `!c:${DOMAIN}`, kind: 'private', myLevel: 100 }])
     expect(abilities(`!c:${DOMAIN}`)).toEqual({
       rename: true,
@@ -108,6 +130,7 @@ describe('ADR-115 dec. 1 — getChannelAbilities', () => {
       addPeople: true,
       removePeople: true,
       setRoles: true,
+      setPosting: true,
       archive: true,
     })
   })
@@ -120,6 +143,7 @@ describe('ADR-115 dec. 1 — getChannelAbilities', () => {
       addPeople: true,
       removePeople: true,
       setRoles: false,
+  setPosting: false,
       archive: true,
     })
   })
@@ -144,6 +168,7 @@ describe('ADR-115 dec. 1 — getChannelAbilities', () => {
       addPeople: true,
       removePeople: true,
       setRoles: true,
+      setPosting: true,
       archive: true,
     })
   })
@@ -176,5 +201,169 @@ describe('ADR-115 dec. 1 — getChannelAbilities', () => {
   it('answers nothing before connect, without throwing', () => {
     const gateway = new MatrixGateway({ mode: 'strict', telemetry: noopTelemetry, serverUrl: 'http://x' })
     expect(gateway.getChannelAbilities(brandChannelId(`!c:${DOMAIN}`))).toEqual(NONE)
+  })
+})
+
+const POSTING_ROOM = `!posting:${DOMAIN}`
+const POSTING_ID = brandChannelId(POSTING_ROOM)
+
+function postingRoom(spec: Partial<RoomSpec> = {}, direct: Record<string, string[]> = {}) {
+  const harnessed = harness([{ roomId: POSTING_ROOM, kind: 'public', myLevel: 0, ...spec }], direct)
+  const { gateway, rooms } = harnessed
+  const roomState = rooms[0]!.currentState
+  const levelEvent = (power: Record<string, unknown>) => state(POSTING_ROOM, EventType.RoomPowerLevels, power)
+  const updatePower = (power: Record<string, unknown>) => roomState.setStateEvents([levelEvent(power)])
+  const read = () => gateway.getChannel(POSTING_ID)
+  const content = () => roomState.getStateEvents(EventType.RoomPowerLevels, '')!.getContent()
+  return { ...harnessed, roomState, levelEvent, updatePower, read, content }
+}
+
+describe('channel posting reads', () => {
+  it('omits both fields in a new channel', async () => {
+    const channel = await postingRoom().read()
+    expect(channel).not.toHaveProperty('postingRestricted')
+    expect(channel).not.toHaveProperty('cannotPost')
+  })
+
+  it.each([0, 50, 100])('reads a channel threshold of 50 with a session level of %s', async (myLevel) => {
+    const h = postingRoom({ myLevel, power: { events_default: 50 } })
+    const channel = await h.read()
+    expect(channel.postingRestricted).toBe(true)
+    if (myLevel === 0) expect(channel.cannotPost).toBe(true)
+    else expect(channel).not.toHaveProperty('cannotPost')
+    expect(h.abilities(POSTING_ROOM).setPosting).toBe(h.abilities(POSTING_ROOM).setRoles)
+  })
+
+  it.each([false, true])('reads only the applicable message type (encrypted = %s)', async (encrypted) => {
+    const events = { [EventType.RoomMessage]: 70, [EventType.RoomMessageEncrypted]: 12 }
+    const channel = await postingRoom({ encrypted, power: { events, users_default: 12 } }).read()
+    if (encrypted) {
+      expect(channel).not.toHaveProperty('postingRestricted')
+      expect(channel).not.toHaveProperty('cannotPost')
+    } else {
+      expect(channel).toMatchObject({ postingRestricted: true, cannotPost: true })
+    }
+  })
+
+  it('reads an encrypted event override that restricts posting', async () => {
+    const events = { [EventType.RoomMessage]: 0, [EventType.RoomMessageEncrypted]: 50 }
+    const h = postingRoom({ encrypted: true, power: { events } })
+    expect(await h.read()).toMatchObject({ postingRestricted: true, cannotPost: true })
+  })
+
+  it.each([50, 80])('keeps posting read-only for a creator when the default level is %s', (users_default) => {
+    const h = postingRoom({ myLevel: 100, power: { users_default } })
+    expect(h.abilities(POSTING_ROOM)).toMatchObject({ setRoles: true, setPosting: false })
+  })
+
+  it.each([
+    [{}, true],
+    [{ marker: 'group' }, false],
+    [{ myMembership: 'invite' }, false],
+  ] as const)('omits posting fields in ineligible rooms (%j, direct = %s)', async (spec, direct) => {
+    const h = postingRoom({ ...spec, power: { events_default: 50 } }, direct ? { [CREATOR]: [POSTING_ROOM] } : {})
+    const channel = await h.read()
+    expect(channel).not.toHaveProperty('postingRestricted')
+    expect(channel).not.toHaveProperty('cannotPost')
+    await expect(h.gateway.setChannelPosting(POSTING_ID, 'admins')).rejects.toThrow()
+    expect(h.sendStateEvent).not.toHaveBeenCalled()
+  })
+})
+
+describe('setting channel posting', () => {
+  it.each(['admins', 'everyone'] as const)('writes %s without altering synced content', async (posting) => {
+    const admins = posting === 'admins'
+    const h = postingRoom({
+      myLevel: 100,
+      power: {
+        events_default: admins ? 0 : 50,
+        events: {
+          [EventType.RoomMessage]: admins ? 0 : 60,
+          [EventType.RoomMessageEncrypted]: 25,
+          [EventType.Reaction]: 20,
+          [EventType.RoomRedaction]: 10,
+          [EventType.RoomPowerLevels]: 100,
+        },
+      },
+    })
+    const before = structuredClone(h.content())
+    await h.gateway.setChannelPosting(POSTING_ID, posting)
+    expect(h.sendStateEvent).toHaveBeenCalledExactlyOnceWith(POSTING_ROOM, EventType.RoomPowerLevels, {
+      ...before,
+      events_default: admins ? 50 : 0,
+      events: {
+        [EventType.Reaction]: admins ? 0 : 20,
+        [EventType.RoomRedaction]: admins ? 0 : 10,
+        [EventType.RoomPowerLevels]: 100,
+      },
+    }, '', { abortSignal: expect.any(AbortSignal) })
+    expect(h.content()).toEqual(before)
+  })
+
+  it.each(['admins', 'everyone'] as const)('does not write when %s is already live', async (posting) => {
+    const h = postingRoom({ power: { events_default: posting === 'admins' ? 50 : 0 } })
+    await h.gateway.setChannelPosting(POSTING_ID, posting)
+    expect(h.sendStateEvent).not.toHaveBeenCalled()
+  })
+
+  it('propagates a server refusal', async () => {
+    const h = postingRoom()
+    const refusal = new Error('refused')
+    h.sendStateEvent.mockRejectedValueOnce(refusal)
+    await expect(h.gateway.setChannelPosting(POSTING_ID, 'admins')).rejects.toBe(refusal)
+  })
+
+  it('aborts and rejects at the deadline even if the request never settles', async () => {
+    vi.useFakeTimers()
+    try {
+      const h = postingRoom()
+      h.sendStateEvent.mockImplementationOnce(() => new Promise(() => {}))
+      const result = expect(h.gateway.setChannelPosting(POSTING_ID, 'admins')).rejects.toThrow('deadline')
+      const signal = h.sendStateEvent.mock.calls[0]?.[4].abortSignal
+      await vi.advanceTimersByTimeAsync(14_999)
+      expect(signal?.aborted).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      await result
+      expect(signal?.aborted).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe('posting updates from synced state', () => {
+  it('waits for the member levels and publishes once per setting, promotion and demotion', async () => {
+    const h = postingRoom()
+    const changed: DomainEvent[] = []
+    h.gateway.subscribe((event) => changed.push(event))
+    h.roomState.on(RoomStateEvent.Events, () => expect(changed).toEqual([]))
+    const check = (power: Record<string, unknown>, blocked: boolean) => {
+      h.updatePower({ ...h.content(), ...power })
+      expect(changed.map((event) => event.t)).toEqual(['channel.changed'])
+      const event = changed.pop()
+      if (event?.t !== 'channel.changed') throw new Error('channel change missing')
+      expect(event.channel.postingRestricted).toBe(true)
+      if (blocked) expect(event.channel.cannotPost).toBe(true)
+      else expect(event.channel).not.toHaveProperty('cannotPost')
+      expect(h.internal.powerLevelRooms.size).toBe(0)
+    }
+    check({ events_default: 50 }, true)
+    check({ users: { [CREATOR]: 100, [ME]: 50 } }, false)
+    check({ users: { [CREATOR]: 100 } }, true)
+
+    h.roomState.emit(RoomStateEvent.Events, h.levelEvent({}), h.roomState, null)
+    expect(changed).toEqual([])
+    expect(h.internal.powerLevelRooms.size).toBe(1)
+    await h.gateway.disconnect()
+    expect(h.internal.powerLevelRooms.size).toBe(0)
+  })
+
+  it('keeps an archived channel out of the stream', () => {
+    const h = postingRoom({ archived: true })
+    const onEvent = vi.fn()
+    h.gateway.subscribe(onEvent)
+    h.updatePower({ ...h.content(), events_default: 50 })
+    expect(onEvent).not.toHaveBeenCalled()
+    expect(h.internal.powerLevelRooms.size).toBe(0)
   })
 })

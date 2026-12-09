@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { createAcl } from '../../src/acl'
 import type { Acl, AclTelemetry, ChannelId, UserId } from '../../src/acl'
 import { HOMESERVER, synapseReachable, mintToken, whoami, leave, findOwnEvent } from '../support/synapse'
-import { registerUser } from '../support/escrow-harness'
+import { registerFresh } from '../support/provisioning-sync'
 import { until } from '../support/until'
 
 // ADR-057 norm 1, re-add in the same session (addendum of 24/Nov/2026, issue #421): the history of
@@ -66,8 +66,8 @@ describe.skipIf(!SYNAPSE)('norma 1 — removida e adicionada de novo na mesma se
     (await membership(tokenA, String(channelId), String(mxidB))) === state ? true : undefined
 
   beforeAll(async () => {
-    registerUser(userA)
-    registerUser(userB)
+    await registerFresh(userA)
+    await registerFresh(userB)
     tokenA = await mintToken(userA)
     tokenB = await mintToken(userB)
     mxidB = (await whoami(tokenB)) as unknown as UserId

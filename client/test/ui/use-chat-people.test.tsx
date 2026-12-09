@@ -25,12 +25,16 @@ function fakeAcl(admin: boolean | Error, listPeople: () => Promise<Person[]>) {
     isOrgAdmin,
     listPeople,
     getAgentPolicy: () => 'members' as const,
+    listMentionGroups: () => [],
+    getOrgProfile: () => ({ name: null, logoUrl: null }),
+    saveOrgProfile: async () => {},
     getChannels: async () => [],
     getArchivedChannels: async () => [],
     getDevices: async () => [],
     currentUser: async () => ({ id: 'me', displayName: 'Me', kind: 'member' }),
     getConnectionState: () => 'connecting' as const,
-    getChannelAbilities: () => ({ rename: false, editTopic: false, addPeople: false, removePeople: false, setRoles: false, archive: false }),
+    getSections: () => ({ sections: [], placement: {}, collapsed: [] }),
+    getChannelAbilities: () => ({ rename: false, editTopic: false, addPeople: false, removePeople: false, setRoles: false, setPosting: false, archive: false }),
     subscribe: (handler: (e: DomainEvent) => void) => {
       handlers.add(handler)
       return () => handlers.delete(handler)
@@ -115,6 +119,23 @@ describe('useChat — a política de agentes (ADR-120 dec. 2, PLANO-ADMIN §8.16
     await act(async () => emit({ t: 'agentPolicy.changed', policy: 'members' }))
     expect(result.current.agentPolicy).toBe('members')
     expect(listPeople).not.toHaveBeenCalled()
+  })
+
+  // ADR-118 (Proposto) dec. 7 (E4, N1; PLANO-ADMIN 4a-2a): the organization's profile on mount, then
+  // orgProfile.changed; the tab title takes the name, and goes back to the product's without one (K2).
+  it('lê o perfil da organização na montagem, segue o orgProfile.changed, e o título da aba leva o nome', async () => {
+    const { acl, isOrgAdmin, emit } = fakeAcl(false, async () => [])
+    Object.assign(acl, { getOrgProfile: () => ({ name: 'Estúdio Vega', logoUrl: null }) })
+    const { result } = renderHook(() => useChat(acl))
+    expect(result.current.orgProfile).toEqual({ name: 'Estúdio Vega', logoUrl: null })
+    await waitFor(() => expect(document.title).toBe('Estúdio Vega'))
+    await waitFor(() => expect(isOrgAdmin).toHaveBeenCalled())
+    const next = { name: 'Vega', logoUrl: 'blob:logo-1' }
+    await act(async () => emit({ t: 'orgProfile.changed', profile: next }))
+    expect(result.current.orgProfile).toEqual(next)
+    expect(document.title).toBe('Vega')
+    await act(async () => emit({ t: 'orgProfile.changed', profile: { name: null, logoUrl: null } }))
+    expect(document.title).toBe('Tayet')
   })
 
   it('a leitura do papel que falha não impede a política', async () => {

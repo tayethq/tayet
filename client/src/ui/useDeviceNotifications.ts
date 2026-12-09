@@ -5,12 +5,12 @@ import {
   asDeviceSubscription,
   browserDeviceNotificationsEnv,
   cancelLocalSubscription,
-  type BrowserSubscription,
   type DeviceNotificationsEnv,
   type PermissionState,
   type PushHandle,
 } from './device-notifications'
 import {
+  clearNotificationsPref,
   dismissNotificationsPrompt,
   loadNotificationsPref,
   notificationsPromptDismissed,
@@ -26,8 +26,8 @@ import {
 //   subscription (or a new one) is handed to the ACL once per page. The screen never calls the ACL when it opens.
 // - F3: hidden without push here or where the install row stands in (useCanInstall); blocked when denied; on needs
 //   the preference on and a subscription; "Your account" re-reads the permission and the subscription when it opens.
-// - F6: a failure keeps the preference, cancels a subscription made for it and says so; a denial reads as blocked.
-//   On opening (R1), a subscription that was already there is never cancelled: the row follows the browser.
+// - F6: an ACL registration failure keeps the preference and only cancels a subscription made in that attempt.
+//   A confirmed build key mismatch triggers a deliberate replacement (PK1–PK3).
 
 export type DeviceNotificationsStatus = 'hidden' | 'off' | 'enabling' | 'on' | 'failed' | 'blocked'
 
@@ -49,6 +49,7 @@ export interface DeviceNotifications {
 }
 
 type Verbs = Pick<Acl, 'enableDeviceNotifications' | 'disableDeviceNotifications'>
+type EnableResult = 'enabled' | 'retained' | 'failed' | 'reset'
 
 export function useDeviceNotifications(acl: Verbs, injected?: DeviceNotificationsEnv): DeviceNotifications {
   const [env] = useState<DeviceNotificationsEnv>(() => injected ?? browserDeviceNotificationsEnv())
@@ -62,7 +63,8 @@ export function useDeviceNotifications(acl: Verbs, injected?: DeviceNotification
   const [enabling, setEnabling] = useState(false)
   const [failed, setFailed] = useState(false)
   const [dismissed, setDismissed] = useState(notificationsPromptDismissed)
-  const busy = useRef(false)
+  // Each mutation gets a new object so a pending read can tell if its result predates the mutation.
+  const busy = useRef({ active: false })
   const checked = useRef(false)
 
   const pushHere = supported && registered === true && !installable
@@ -75,24 +77,46 @@ export function useDeviceNotifications(acl: Verbs, injected?: DeviceNotification
     }
   }, [env])
 
-  // A subscription the browser holds (`existing`) or makes now, handed to the ACL. When the ACL fails, only a
-  // subscription made in this call is cancelled in the browser (F6); one that was already there stays (round 1b, R1:
-  // a passing failure must not kill a working subscription that Safari may not recreate without a gesture).
   const turnOn = useCallback(
-    async (h: PushHandle | undefined, existing: BrowserSubscription | null = null): Promise<boolean> => {
-      if (!h) return false
-      let sub = existing
+    async (h: PushHandle | undefined): Promise<EnableResult> => {
+      if (!h) return 'failed'
+      const existing = await h.current().catch(() => null)
+      let retained = existing
+      const savedKey = existing?.options?.applicationServerKey
+      if (existing && savedKey != null) {
+        const bytes = new Uint8Array(savedKey)
+        const buildKey = h.applicationServerKey
+        if (bytes.length !== buildKey.length || bytes.some((byte, index) => byte !== buildKey[index])) {
+          // Binding the old subscription gives this session the key that disable needs.
+          try {
+            await acl.enableDeviceNotifications(asDeviceSubscription(existing))
+            await acl.disableDeviceNotifications()
+          } catch {
+            // Server removal is best-effort.
+          }
+          const cancelled = await existing.unsubscribe().catch(() => false)
+          if (!cancelled && await h.current().catch(() => existing)) return 'retained'
+          retained = null
+        }
+      }
+      let sub
       try {
-        sub ??= await h.subscribe()
+        sub = retained ?? await h.subscribe()
       } catch {
-        return false
+        if (!existing) return 'failed'
+        // The browser dropped the old subscription and could not create the replacement.
+        clearNotificationsPref()
+        setPref(undefined)
+        setFailed(false)
+        return 'reset'
       }
       try {
         await acl.enableDeviceNotifications(asDeviceSubscription(sub))
-        return true
+        return 'enabled'
       } catch {
-        if (sub !== existing) await sub.unsubscribe().catch(() => false)
-        return false
+        if (retained) return 'retained'
+        await sub.unsubscribe().catch(() => false)
+        return 'failed'
       }
     },
     [acl],
@@ -103,19 +127,23 @@ export function useDeviceNotifications(acl: Verbs, injected?: DeviceNotification
   useEffect(() => {
     if (checked.current) return
     checked.current = true
+    const opening = busy.current
     void (async () => {
       const h = supported ? await handle() : undefined
       setRegistered(h !== undefined)
-      if (!h) return
-      const existing = await h.current().catch(() => null)
+      if (!h || busy.current !== opening || opening.active) return
       if (loadNotificationsPref() !== 'on' || env.permission() !== 'granted' || installable) {
-        setSubscribed(existing !== null)
+        const sub = await h.current().catch(() => null)
+        if (busy.current === opening) setSubscribed(sub !== null)
         return
       }
-      // A failure keeps a subscription that was there, and the row follows the browser; the next opening tries the
-      // ACL again.
-      const confirmed = await turnOn(h, existing)
-      setSubscribed(confirmed || existing !== null)
+      busy.current = { active: true }
+      try {
+        const result = await turnOn(h)
+        setSubscribed(result === 'enabled' || result === 'retained')
+      } finally {
+        busy.current.active = false
+      }
     })()
     // Mount only: this is the opening's check, not a reaction to state.
   }, [])
@@ -123,19 +151,20 @@ export function useDeviceNotifications(acl: Verbs, injected?: DeviceNotification
   const onOpen = useCallback(() => {
     setPermission(env.permission())
     setPref(loadNotificationsPref())
-    if (!supported) return
+    const opening = busy.current
+    if (!supported || opening.active) return
     void (async () => {
       const h = await handle()
       setRegistered(h !== undefined)
       const sub = h ? await h.current().catch(() => null) : null
-      setSubscribed(sub !== null)
+      if (busy.current === opening) setSubscribed(sub !== null)
     })()
   }, [env, supported, handle])
 
   // The row's "Turn on". The permission is asked first, still inside the click.
   const onEnable = useCallback(() => {
-    if (busy.current) return
-    busy.current = true
+    if (busy.current.active) return
+    busy.current = { active: true }
     setFailed(false)
     setEnabling(true)
     const current = env.permission()
@@ -145,13 +174,14 @@ export function useDeviceNotifications(acl: Verbs, injected?: DeviceNotification
         const granted = await asked.catch(() => env.permission())
         setPermission(granted)
         if (granted !== 'granted') return
-        if (await turnOn(await handle())) {
+        const result = await turnOn(await handle())
+        setSubscribed(result === 'enabled' || result === 'retained')
+        if (result === 'enabled') {
           saveNotificationsPref('on')
           setPref('on')
-          setSubscribed(true)
-        } else setFailed(true)
+        } else if (result !== 'reset') setFailed(true)
       } finally {
-        busy.current = false
+        busy.current.active = false
         setEnabling(false)
       }
     })()
@@ -159,8 +189,8 @@ export function useDeviceNotifications(acl: Verbs, injected?: DeviceNotification
 
   // F5, "Turn off": the browser's subscription goes first, then the server's, then the preference. No failure shows.
   const onDisable = useCallback(() => {
-    if (busy.current) return
-    busy.current = true
+    if (busy.current.active) return
+    busy.current = { active: true }
     void (async () => {
       try {
         await cancelLocalSubscription(env)
@@ -170,7 +200,7 @@ export function useDeviceNotifications(acl: Verbs, injected?: DeviceNotification
         setPref('off')
         setSubscribed(false)
         setFailed(false)
-        busy.current = false
+        busy.current.active = false
       }
     })()
   }, [env, acl])
@@ -180,8 +210,8 @@ export function useDeviceNotifications(acl: Verbs, injected?: DeviceNotification
   // F4, the list's prompt: "Ativar notificações" asks the permission from the click. Granted, the preference is on
   // and, with push here, the device subscribes; without push the live tab notifies as before.
   const promptEnable = useCallback(() => {
-    if (busy.current) return
-    busy.current = true
+    if (busy.current.active) return
+    busy.current = { active: true }
     const asked = env.requestPermission()
     void (async () => {
       try {
@@ -192,9 +222,9 @@ export function useDeviceNotifications(acl: Verbs, injected?: DeviceNotification
         setPref('on')
         if (!pushHere) return
         setEnabling(true)
-        setSubscribed(await turnOn(await handle()))
+        setSubscribed((await turnOn(await handle())) === 'enabled')
       } finally {
-        busy.current = false
+        busy.current.active = false
         setEnabling(false)
       }
     })()

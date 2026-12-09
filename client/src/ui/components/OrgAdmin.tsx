@@ -7,10 +7,15 @@ import type {
   AgentsOnRemoval,
   AgentTransferCounts,
   Channel,
+  MentionGroup,
+  MentionGroupDraft,
+  MentionGroupId,
   NewAgent,
   NewPerson,
   OrgAccess,
   OrgAgent,
+  OrgProfile,
+  OrgProfileDraft,
   Person,
   PersonInvite,
   UserId,
@@ -24,7 +29,11 @@ import { AgentAvatar, agentColorOf } from './AgentAvatar'
 import { OperatorPicker, type TransferCounts } from './OperatorPicker'
 import { AdminOverview } from './AdminOverview'
 import { AdminAgents } from './AdminAgents'
-import { t, GLYPH } from '../i18n'
+import { AdminGroups } from './AdminGroups'
+import { AdminOrganization } from './AdminOrganization'
+import { BrandTile } from './BrandTile'
+import type { Theme } from '../theme'
+import { t, APP_NAME, GLYPH } from '../i18n'
 
 // A Admin da organização (organization-admin.md §2.1; PLANO-ADMIN §0.2 A1, §0.3 D2–D3; fatia 1c): casca em
 // tela cheia no lugar do workspace, só na tela larga, só para admin. A navegação traz só o que existe: "Visão
@@ -34,8 +43,13 @@ import { t, GLYPH } from '../i18n'
 // orgAdmin do useChat cair. Os diálogos de convite, de agente e de remover pessoa são os do Account Access,
 // movidos de AccountSettings sem redesenho.
 
-// The page in the column, and the pill "Pessoas" opens on (V2). "Agentes" (G6, §8.3 item 5) comes after Pessoas.
-type Page = { page: 'overview' } | { page: 'people'; pill: PeoplePill } | { page: 'agents' }
+// The page in the column, and the pill "Pessoas" opens on (V2). "Agentes" (G6, §8.3 item 5) comes after Pessoas, and
+// "Informações básicas" last (N-ordem, PLANO-ADMIN §8.27).
+type Page = { page: 'overview' } | { page: 'people'; pill: PeoplePill } | { page: 'agents' } | { page: 'groups' } | { page: 'organization' }
+
+// N4 (PLANO-ADMIN §8.27, N4 revisto, N4 desenho, S1): the small "Tayet" at the foot of the navigation, one file per
+// appearance, only the one of the applied theme.
+const SIGNATURE: Record<Theme, string> = { light: '/brand/tayet-mark-light.svg', dark: '/brand/tayet-mark-dark.svg' }
 
 type Confirm = { kind: 'promote' | 'demote' | 'demoteSelf'; person: Person }
 
@@ -72,6 +86,13 @@ export function OrgAdmin({
   onRemoveAgent,
   agentPolicy = 'admins',
   onSetAgentPolicy,
+  orgProfile,
+  theme = 'light',
+  onSaveOrgProfile,
+  mentionGroups,
+  onCreateMentionGroup,
+  onUpdateMentionGroup,
+  onSetMentionGroupActive,
 }: {
   people: Person[]
   inviteChannels: Channel[]
@@ -94,7 +115,17 @@ export function OrgAdmin({
   // ADR-120 (Proposto) dec. 2 (B5): the policy as the ACL reports it, and its write.
   agentPolicy?: AgentPolicy
   onSetAgentPolicy?: (policy: AgentPolicy) => Promise<void>
+  // ADR-118 (Proposto) dec. 7 (N1, T1): the organization's mark on top of the navigation, and its edit (F2). Absent
+  // save → no "Informações básicas".
+  orgProfile?: OrgProfile
+  theme?: Theme
+  onSaveOrgProfile?: (profile: OrgProfileDraft) => Promise<void>
+  mentionGroups?: MentionGroup[]
+  onCreateMentionGroup?: (draft: MentionGroupDraft) => Promise<void>
+  onUpdateMentionGroup?: (id: MentionGroupId, draft: MentionGroupDraft) => Promise<void>
+  onSetMentionGroupActive?: (id: MentionGroupId, active: boolean) => Promise<void>
 }) {
+  const groupsOn = mentionGroups && onCreateMentionGroup && onUpdateMentionGroup && onSetMentionGroupActive
   const [access, setAccess] = useState<AccessState>({ status: 'loading' })
   // V3: it always opens on the Visão geral (the shell mounts again on every opening).
   const [page, setPage] = useState<Page>({ page: 'overview' })
@@ -131,7 +162,7 @@ export function OrgAdmin({
       setOrgAgents(undefined)
     }
   }, [onGetOrgAgents])
-  const onListPage = page.page !== 'overview'
+  const onListPage = page.page === 'people' || page.page === 'agents'
   useEffect(() => {
     if (onListPage) void readAgents()
   }, [onListPage, page.page, people, readAgents])
@@ -555,6 +586,11 @@ export function OrgAdmin({
       </header>
       <div className="org-admin__body">
         <nav className="org-admin__nav" aria-label={t('admin.nav')}>
+          {/* T1: the organization's mark, the sidebar's block (workspace.md §38 item 2), read only. */}
+          <div className="org-admin__brand">
+            <BrandTile profile={orgProfile} />
+            <span className="org-admin__brand-name">{orgProfile?.name ?? APP_NAME}</span>
+          </div>
           <h1 className="org-admin__nav-title">{t('admin.title')}</h1>
           <button
             type="button"
@@ -586,11 +622,50 @@ export function OrgAdmin({
           >
             {t('admin.agents')}
           </button>
+          {groupsOn && (
+            <button
+              type="button"
+              className="org-admin__nav-item"
+              aria-current={page.page === 'groups' ? 'page' : undefined}
+              onClick={() => {
+                if (page.page !== 'groups') setPage({ page: 'groups' })
+              }}
+            >
+              {t('admin.groups')}
+            </button>
+          )}
+          {onSaveOrgProfile && (
+            <button
+              type="button"
+              className="org-admin__nav-item"
+              aria-current={page.page === 'organization' ? 'page' : undefined}
+              onClick={() => {
+                if (page.page !== 'organization') setPage({ page: 'organization' })
+              }}
+            >
+              {t('admin.basicInfo')}
+            </button>
+          )}
+          <div className="org-admin__signature">
+            <img className="org-admin__signature-mark" src={SIGNATURE[theme]} alt={APP_NAME} />
+          </div>
         </nav>
         <main className="org-admin__main">
           <div className="org-admin__column">
-            {page.page === 'overview' ? (
+            {page.page === 'organization' ? (
+              onSaveOrgProfile && <AdminOrganization profile={orgProfile ?? { name: null, logoUrl: null }} onSave={onSaveOrgProfile} />
+            ) : page.page === 'overview' ? (
               <AdminOverview people={people} access={access} onOpenPeople={(pill) => setPage({ page: 'people', pill })} />
+            ) : page.page === 'groups' ? (
+              groupsOn && (
+                <AdminGroups
+                  groups={mentionGroups}
+                  people={people}
+                  onCreate={onCreateMentionGroup}
+                  onUpdate={onUpdateMentionGroup}
+                  onSetActive={onSetMentionGroupActive}
+                />
+              )
             ) : page.page === 'agents' ? (
               <AdminAgents
                 people={people}

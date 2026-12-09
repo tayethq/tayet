@@ -3,7 +3,8 @@ import { GINA } from './fixtures/users'
 import { FIRST_LOGIN_404, ForbiddenLines, recognizedSet404 } from './support/console'
 import { leaveAppForLogin, loginThroughDex, onApp, pinAppLocale } from './support/login'
 import { expectNoProtocolLeak } from './support/assertions'
-import { APP, LIST } from './support/labels'
+import { LIST } from './support/labels'
+import { title } from './support/workspace'
 
 // Fatia 2d-1 (ADR-060): the minimal browser scenario. Login through the Dex upstream (never the MAS
 // password form, which production does not have — ADR-048 dec. 4), UI ready, org channel visible,
@@ -49,8 +50,7 @@ test('login through Dex → org channel → reload keeps the session, with no pr
   await loginThroughDex(page, GINA)
 
   // 3. UI ready. The callback params are gone from the address bar (scrubCallback).
-  const title = page.getByRole('heading', { name: APP.title, level: 1 })
-  await expect(title).toBeVisible()
+  await expect(title(page)).toBeVisible()
   watchConsole = true
   expect(page.url()).not.toContain('code=')
   expect(page.url()).not.toContain('state=')
@@ -66,7 +66,7 @@ test('login through Dex → org channel → reload keeps the session, with no pr
 
   // 5. Reload: the persisted session reconnects; no SSO entry this time.
   await page.reload()
-  await expect(title).toBeVisible()
+  await expect(title(page)).toBeVisible()
   await expect(orgChannel).toBeVisible()
   await expect(page.getByRole('button', { name: /^Continuar com/ })).toHaveCount(0)
   await expectNoProtocolLeak(page)

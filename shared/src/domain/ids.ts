@@ -12,6 +12,7 @@ import type { Brand } from './brand'
 
 export type ChannelId = Brand<string, 'ChannelId'>
 export type UserId = Brand<string, 'UserId'> // stable user handle
+export type MentionGroupId = Brand<string, 'MentionGroupId'>
 export type MessageId = Brand<string, 'MessageId'>
 export type DeviceId = Brand<string, 'DeviceId'> // domain sense, not the SDK device id type
 

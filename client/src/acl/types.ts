@@ -5,6 +5,7 @@ import type { RosterEntry, AclMode, AclTelemetry, Brand } from '@tayet/shared'
 import type {
   ChannelId,
   UserId,
+  MentionGroupId,
   MessageId,
   AccessId,
   Channel,
@@ -40,6 +41,14 @@ export interface Page<T> {
   nextCursor?: PageCursor
 }
 
+// Personal sections in the person's order, with conversation placement and collapsed labels.
+export type SectionId = Brand<string, 'SectionId'>
+export interface Sections {
+  sections: ReadonlyArray<{ id: SectionId; name: string }>
+  placement: Readonly<Record<string, SectionId>>
+  collapsed: ReadonlyArray<SectionId | 'channels' | 'direct'>
+}
+
 // ── Outbound event stream (observer multicast) ──────────────────────────────────────────
 // The SDK is event-driven; the ACL exposes a *domain* stream, not pointwise lookups.
 // Multicast because it is UI-friendly; async-iterable was rejected (awkward multicast).
@@ -56,8 +65,12 @@ export interface ChannelAbilities {
   addPeople: boolean
   removePeople: boolean
   setRoles: boolean
+  // ADR-115 addendum: the setRoles check, with the default member level below admin.
+  setPosting: boolean
   archive: boolean
 }
+
+export type ChannelPosting = 'everyone' | 'admins'
 
 // Contract invariant: the stream NEVER emits a raw SDK object — the type only admits branded
 // domain. Protocol noise (typing, state events, content-less ephemerals) is NOT an event:
@@ -106,9 +119,16 @@ export type DomainEvent =
   // ADR-083: the organization's people list changed. No payload: the consumer re-reads listPeople.
   // Fires per state change, so a burst of them is normal (the first sync, a migration).
   | { t: 'people.changed' }
+  // The complete personal section snapshot, on the global stream.
+  | { t: 'sections.changed'; sections: Sections }
   // ADR-120 (Proposto) dec. 2: the organization's agent-creation policy changed — through the stream, or at
   // once on this session's own successful setAgentPolicy. Carries the new value. Global stream only.
   | { t: 'agentPolicy.changed'; policy: AgentPolicy }
+  // ADR-118 (Proposto) dec. 7 (E4): the organization's name or logo changed — a member through the stream, a
+  // guest by the public read when the app opens and when the connection comes back. Only on a change of value.
+  // Global stream only.
+  | { t: 'orgProfile.changed'; profile: OrgProfile }
+  | { t: 'mentionGroups.changed' }
   // ADR-074 dec. 4: how complete the local message search is, for the UI's "preparing" and "partial
   // coverage" notices (workspace.md §8 items 7–8). `preparing` = some conversation still has older
   // messages to load AND budget left in this session; `partial` = some conversation still has older
@@ -153,7 +173,8 @@ export type DomainEvent =
 // The `attachment` variant is untouched (rich caption on an attachment is out of scope — §8).
 export type OutgoingBody =
   | { kind: 'text'; text: string; rich?: RichDoc }
-  | { kind: 'attachment'; file: File | Blob; name?: string }
+  // Voice intent carries the duration. The ACL writes the wire representation.
+  | { kind: 'attachment'; file: File | Blob; name?: string; voice?: { durationMs: number } }
 
 // ── Relação no envio — ADR-011 ───────────────────────────────────────────────────────────
 // Modificador OPCIONAL e ORTOGONAL ao conteúdo: a relação ("como a mensagem se anexa") vive
@@ -173,6 +194,8 @@ export interface SendOpts {
   // emite `m.mentions: { user_ids }` no conteúdo — mxid/`m.mentions` NUNCA cruzam o barrel (P1).
   // Ortogonal ao conteúdo E à relação: combina com thread/replyTo (uma msg em thread pode mencionar).
   mentions?: UserId[]
+  // ADR-127: opaque groups selected in the composer. The ACL resolves and expands them.
+  groups?: MentionGroupId[]
   // ADR-093 (Proposto): the `/` command this message invokes — the agent (an opaque UserId) and the
   // command's name, without the slash. The text starts with "/name" (followed by the end or whitespace; the
   // arguments are the rest). The command implies the mention: the ACL adds the agent to the mentions.
@@ -267,6 +290,35 @@ export interface OrgAccess {
 
 // ADR-120 (Proposto) dec. 2: who creates agents — every member of the organization, or only its admins.
 export type AgentPolicy = 'members' | 'admins'
+
+// ADR-118 (Proposto) dec. 7: the organization's name and its logo. Both null when no profile was saved, or none
+// could be read (the UI then shows the product's own mark). `logoUrl` is a local object address of the logo's bytes,
+// downloaded once per file (a new address only when the file changes); null without a logo, while the file
+// downloads, or when it could not be downloaded.
+export interface OrgProfile {
+  name: string | null
+  logoUrl: string | null
+}
+
+// ADR-118 (Proposto) dec. 7 (E3, I1; PLANO-ADMIN §8.27 F2): what saveOrgProfile writes. `logo` keeps the current file,
+// removes it (the monogram), or replaces it by a new file (PNG, JPEG or WebP, up to 1 MB).
+export type OrgLogoChange = { kind: 'keep' } | { kind: 'remove' } | { kind: 'replace'; file: Blob }
+export interface OrgProfileDraft {
+  name: string
+  logo: OrgLogoChange
+}
+
+export interface MentionGroupDraft {
+  name: string
+  handle: string
+  description: string | null
+  members: UserId[]
+}
+
+export interface MentionGroup extends MentionGroupDraft {
+  id: MentionGroupId
+  active: boolean
+}
 
 // ADR-120 (Proposto) dec. 11, admin only: one live agent of the organization. `operator` is read from the
 // organization channel (absent when it records none or names no one there); `conversations` and `orphan`
@@ -450,6 +502,14 @@ export interface Acl {
   // reads 'admins'. After this session's own successful setAgentPolicy, the value written until the stream
   // brings a policy event. Synchronous: no network. Changes arrive as agentPolicy.changed.
   getAgentPolicy(): AgentPolicy
+  // ADR-118 (Proposto) dec. 7 (E4): the organization's name and logo as last known — a member reads the
+  // organization channel the sync already delivered; a guest, the public read done when the app opened or the
+  // connection came back (the last one that answered). Synchronous: no network. Changes arrive as
+  // orgProfile.changed.
+  getOrgProfile(): OrgProfile
+  // The current organization groups, including inactive ones, in no guaranteed order. Only current
+  // members are listed in each group. Guests read an empty list. Re-read on mentionGroups.changed.
+  listMentionGroups(): MentionGroup[]
   // ADR-056: point read from the ACL-side presence map (solves the late subscriber —
   // a dialog opened after the EDUs passed). Unknown resolves 'offline'. Synchronous by
   // design: it is a Map lookup, no network.
@@ -615,6 +675,24 @@ export interface Acl {
   // `archived` omitido. Arquivar é reversível por construção.
   archiveChannel(id: ChannelId): Promise<void>
   unarchiveChannel(id: ChannelId): Promise<void>
+  // Silencia e reativa os avisos de uma conversa (só para a pessoa, em todos os aparelhos). Rejeita em 15 s ou em
+  // qualquer falha, e nada muda; resolvido, a conversa volta por `channel.changed` com `muted` (ausente = avisos ligados).
+  muteConversation(id: ChannelId): Promise<void>
+  unmuteConversation(id: ChannelId): Promise<void>
+  // Current personal sections. An ended or absent session has an empty snapshot.
+  getSections(): Sections
+  // Append a section, optionally placing a conversation in the same write.
+  createSection(name: string, opts?: { move?: ChannelId }): Promise<SectionId>
+  // Place a conversation in a personal section, or return it to its default section.
+  moveConversation(id: ChannelId, to: SectionId | null): Promise<void>
+  // Save whether a section's label is collapsed.
+  setSectionCollapsed(section: SectionId | 'channels' | 'direct', collapsed: boolean): Promise<void>
+  /** Rename a personal sidebar section. */
+  renameSection(section: SectionId, name: string): Promise<void>
+  /** Delete a personal section and return its conversations to their default sections. */
+  deleteSection(section: SectionId): Promise<void>
+  /** Move a personal section by one position. */
+  moveSection(section: SectionId, direction: 'up' | 'down'): Promise<void>
   updateChannel(id: ChannelId, patch: ChannelPatch): Promise<void>
   leaveChannel(id: ChannelId): Promise<void> // EU saio (≠ removeMember)
   addMember(channelId: ChannelId, user: UserId): Promise<void>
@@ -636,6 +714,22 @@ export interface Acl {
   // on success. OrgAccessDeniedError when the session is not an admin; PeopleUnavailableError when the
   // service did not answer.
   setAgentPolicy(policy: AgentPolicy): Promise<void>
+  // ADR-118 (Proposto) dec. 7 (E3, I1; PLANO-ADMIN §8.27 F2), admin of the organization only: save the name and the
+  // logo. With a new file it is checked here (format by its type, then size), sent, and then the profile is written;
+  // otherwise only the profile. The change reaches everyone (this session too) as orgProfile.changed. OrgNameError
+  // for a name empty after trimming or past 40 code points; LogoFormatError and LogoTooLargeError for the file (here
+  // or from the service); OrgAccessDeniedError when the session is not an admin; anything else (the service down, the
+  // profile refused after the file went up) rejects, and nothing changed for anyone (repeating is safe).
+  saveOrgProfile(profile: OrgProfileDraft): Promise<void>
+  // Admin only. Resolves when saved. The list updates through mentionGroups.changed. An invalid
+  // field throws MentionGroupDraftError and a reserved handle throws MentionGroupHandleTakenError.
+  // OrgAccessDeniedError closes the admin surface. PeopleUnavailableError signals a service failure.
+  createMentionGroup(draft: MentionGroupDraft): Promise<void>
+  // Admin only. Same errors and update behavior as createMentionGroup. A missing group rejects.
+  updateMentionGroup(id: MentionGroupId, draft: MentionGroupDraft): Promise<void>
+  // Admin only. Activates or deactivates a saved group. Access, service and missing-group failures
+  // are the same as on update. Re-read the list on mentionGroups.changed.
+  setMentionGroupActive(id: MentionGroupId, active: boolean): Promise<void>
   updateAgent(user: UserId, patch: AgentPatch): Promise<void>
   // The current credential stops working now; the new one is returned once.
   reissueAgent(user: UserId): Promise<{ token: string }>
@@ -661,6 +755,10 @@ export interface Acl {
   // viram REJEIÇÃO LEGÍTIMA (um admin/50 não promove acima de 50 nem rebaixa o criador/100) — isso
   // é comportamento correto, não bug: a falha rejeita honesto (ADR-026 / §0.2 aresta).
   setRole(channelId: ChannelId, user: UserId, role: 'admin' | 'member'): Promise<void>
+  // Set who may post: everyone or only the channel's admins. Rejects in direct conversations, groups
+  // and channels the session has not joined, on server refusal, or after 15 s. The new state arrives
+  // as channel.changed.
+  setChannelPosting(id: ChannelId, posting: ChannelPosting): Promise<void>
   // IDEMPOTENTE (DM existente não duplica). Rejeita o operador como alvo (backstop; a UI filtra
   // o self da oferta — PLANO-PRESENCA §8.6 item 2).
   openDirectMessage(user: UserId): Promise<ChannelId>

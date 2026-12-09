@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect, afterEach, vi } from 'vitest'
-import { render, cleanup, fireEvent, act, waitFor, within } from '@testing-library/react'
+import { render, renderHook, cleanup, fireEvent, act, waitFor, within } from '@testing-library/react'
+import { useChat } from '../../src/ui/useChat'
 import { App } from '../../src/ui/App'
 import type {
   Acl,
@@ -52,7 +53,14 @@ function fakeAcl() {
     getMembers: async () => [{ user: me, role: 'admin', state: 'active' as const, self: false }],
     getPresence: () => 'offline' as const,
     getConnectionState: () => 'connecting' as const,
-    getChannelAbilities: () => ({ rename: false, editTopic: false, addPeople: false, removePeople: false, setRoles: false, archive: false }),
+    getSections: () => ({ sections: [], placement: {}, collapsed: [] }),
+    createSection: async () => { throw new Error('unused') },
+    moveConversation: async () => {},
+    setSectionCollapsed: async () => {},
+    renameSection: async () => {},
+    deleteSection: async () => {},
+    moveSection: async () => {},
+    getChannelAbilities: () => ({ rename: false, editTopic: false, addPeople: false, removePeople: false, setRoles: false, setPosting: false, archive: false }),
     getDevices: async () => [],
     currentUser: async () => me,
     getMyProfile: async () => ({ fullName: me.displayName }),
@@ -71,9 +79,8 @@ function fakeAcl() {
       channelHandlers.add(handler)
       return () => channelHandlers.delete(handler)
     },
-    // Mimic the gateway: an attachment send emits a 'pending' message.received with a LOCAL ref
-    // (image body) synchronously, then resolves with the stable id.
-    sendMessage: vi.fn(async (_id, body) => {
+    // Emit the pending echo with a LOCAL ref synchronously, then resolve with the stable id.
+    sendMessage: vi.fn<Acl['sendMessage']>(async (_id, body, options) => {
       if (body.kind === 'attachment') {
         sendCount += 1
         const id = mid(`txn-att-${sendCount}`)
@@ -85,7 +92,10 @@ function fakeAcl() {
             id,
             channelId: channel.id,
             author: me.id,
-            body: { kind: 'image', media: ref(`mrl_${sendCount}`), alt: 'pixel.png' },
+            body: body.voice
+              ? { kind: 'file', media: ref(`mrl_${sendCount}`), name: 'voice.webm', size: body.file.size, mimetype: body.file.type, voice: body.voice }
+              : { kind: 'image', media: ref(`mrl_${sendCount}`), alt: 'pixel.png' },
+            ...(options?.thread && { threadParent: options.thread }),
             sentAt: tms(sendCount + 1),
             reactions: [],
             mine: true,
@@ -118,11 +128,14 @@ function fakeAcl() {
 createChannel: async () => { throw new Error('membership verb not used in this test') },
     archiveChannel: async () => {},
     unarchiveChannel: async () => {},
+    muteConversation: async () => {},
+    unmuteConversation: async () => {},
     updateChannel: async () => {},
     leaveChannel: async () => {},
     addMember: async () => {},
     removeMember: async () => {},
     setRole: async () => {},
+    setChannelPosting: async () => {},
     openDirectMessage: async () => { throw new Error('membership verb not used in this test') },
     openGroupConversation: async () => {
       throw new Error('group verb not used in this test')
@@ -147,6 +160,12 @@ createChannel: async () => { throw new Error('membership verb not used in this t
     getAgentConversations: () => Promise.reject(new Error('unused')),
     removeAgentFromConversation: () => Promise.reject(new Error('unused')),
     getAgentPolicy: () => 'members',
+    getOrgProfile: () => ({ name: null, logoUrl: null }),
+    saveOrgProfile: async () => {},
+    listMentionGroups: () => [],
+    createMentionGroup: () => Promise.reject(new Error('unused')),
+    updateMentionGroup: () => Promise.reject(new Error('unused')),
+    setMentionGroupActive: () => Promise.reject(new Error('unused')),
     setAgentPolicy: () => Promise.reject(new Error('unused')),
     previewAgentTransfer: () => Promise.reject(new Error('unused')),
     transferAgent: () => Promise.reject(new Error('unused')),
@@ -216,4 +235,43 @@ describe('optimistic attachment bubble (ADR-010)', () => {
     // A fresh pending bubble is shown; the old failed one is gone.
     expect(within(container).queryByText(copy.timeline.failed)).toBeNull()
   })
+})
+
+it('sends voice metadata and retries a failed voice with the original file', async () => {
+  const file = new File(['voice'], 'voice.webm', { type: 'audio/webm' })
+  const voice = { durationMs: 1000 }
+  const f = fakeAcl()
+  const { result } = renderHook(() => useChat(f.acl))
+  await waitFor(() => expect(result.current.selectedId).toBe(channel.id))
+
+  act(() => result.current.sendAttachment(file, voice))
+  expect(f.sendMessage).toHaveBeenNthCalledWith(1, channel.id, { kind: 'attachment', file, voice })
+  const [pending] = result.current.messages
+  expect(pending).toMatchObject({ status: 'pending', body: { kind: 'file', voice } })
+
+  f.emitStatus(pending!.id, 'failed')
+  const [failed] = result.current.messages
+  expect(failed?.status).toBe('failed')
+  act(() => result.current.retry(failed!))
+  expect(f.sendMessage).toHaveBeenNthCalledWith(2, channel.id, { kind: 'attachment', file, voice })
+  const retryBody = f.sendMessage.mock.calls[1]?.[1]
+  expect(retryBody?.kind === 'attachment' && retryBody.file).toBe(file)
+})
+
+it('sends voice metadata to the open thread', async () => {
+  const file = new File(['voice'], 'voice.webm', { type: 'audio/webm' })
+  const voice = { durationMs: 2000 }
+  const f = fakeAcl()
+  const { result } = renderHook(() => useChat(f.acl))
+  await waitFor(() => expect(result.current.selectedId).toBe(channel.id))
+  act(() => {
+    result.current.openThread({
+      id: mid('root'), channelId: channel.id, author: me.id, body: { kind: 'text', text: 'root' },
+      sentAt: tms(1), reactions: [], mine: true, mentionsMe: false,
+    })
+  })
+
+  act(() => result.current.sendThreadAttachment(file, voice))
+  expect(f.sendMessage).toHaveBeenCalledExactlyOnceWith(channel.id, { kind: 'attachment', file, voice }, { thread: mid('root') })
+  expect(result.current.threadMessages[0]).toMatchObject({ status: 'pending', body: { kind: 'file', voice } })
 })

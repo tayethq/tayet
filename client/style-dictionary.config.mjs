@@ -115,6 +115,16 @@ const darkSd = cssTarget({
   filter: isThemed,
 })
 
+// Light, scoped: the themed tokens again under [data-theme="light"], so a subtree can show the light appearance inside
+// the dark one (the "Prévia" of Informações básicas, organization-admin.md §2.4 item 7; PLANO-ADMIN §8.27). The root
+// contract does not change: light is still the absence of the attribute on <html>.
+const lightScopedSd = cssTarget({
+  themeFile: 'theme.light.json',
+  destination: 'light-scoped.css',
+  selector: '[data-theme="light"]',
+  filter: isThemed,
+})
+
 const tsSd = new StyleDictionary({
   source: [join(SRC, 'primitives.json'), join(SRC, 'theme.light.json'), join(SRC, 'density.json'), join(SRC, 'typography.json')],
   platforms: {
@@ -128,11 +138,13 @@ const tsSd = new StyleDictionary({
 
 await lightSd.buildAllPlatforms()
 await darkSd.buildAllPlatforms()
+await lightScopedSd.buildAllPlatforms()
 await tsSd.buildAllPlatforms()
 
 const light = (await readFile(join(TMP, 'light.css'), 'utf8')).trim()
 const dark = (await readFile(join(TMP, 'dark.css'), 'utf8')).trim()
-await writeFile(join(OUT, 'tokens.css'), `${GEN_HEADER}\n\n${light}\n\n${dark}\n`)
+const lightScoped = (await readFile(join(TMP, 'light-scoped.css'), 'utf8')).trim()
+await writeFile(join(OUT, 'tokens.css'), `${GEN_HEADER}\n\n${light}\n\n${dark}\n\n${lightScoped}\n`)
 
 await rm(TMP, { recursive: true, force: true })
 

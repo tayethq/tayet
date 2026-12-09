@@ -6,4 +6,5 @@
 
 # Playwright (browser E2E tier, ADR-060): run output and HTML report — never committed.
 test-results/
+fidelity-results/
 playwright-report/

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect, afterEach, vi } from 'vitest'
 import { render, cleanup, fireEvent, waitFor, within, act, screen } from '@testing-library/react'
+import { ChannelManagementPanel } from '../../src/ui/components/ChannelManagementPanel'
 import { App } from '../../src/ui/App'
 import type {
   Acl,
@@ -78,6 +79,7 @@ interface Handles {
   addMember: ReturnType<typeof vi.fn>
   removeMember: ReturnType<typeof vi.fn>
   setRole: ReturnType<typeof vi.fn>
+  setChannelPosting: ReturnType<typeof vi.fn>
 }
 
 // Per-channel roster map + per-channel subscription capture, so a member.changed can be emitted on a
@@ -99,6 +101,7 @@ function makeAcl(
   const addMember = vi.fn(async () => {})
   const removeMember = vi.fn(async () => {})
   const setRole = vi.fn(async () => {})
+  const setChannelPosting = vi.fn(async () => {})
   // ADR-115: every verb for an admin reader (the default), none for anyone else, unless a test says otherwise;
   // 'unread' throws, which the screen takes as answers not read.
   let abilities = opts.abilities ?? ((opts.reader ?? 'admin') === 'admin' || opts.reader === 'absent' ? ALL_ABILITIES : NO_ABILITIES)
@@ -120,6 +123,13 @@ function makeAcl(
     },
     getPresence: () => 'offline' as const,
     getConnectionState: () => 'connecting' as const,
+    getSections: () => ({ sections: [], placement: {}, collapsed: [] }),
+    createSection: async () => { throw new Error('unused') },
+    moveConversation: async () => {},
+    setSectionCollapsed: async () => {},
+    renameSection: async () => {},
+    deleteSection: async () => {},
+    moveSection: async () => {},
     getChannelAbilities,
     getDevices: async () => [],
     currentUser: async () => me,
@@ -175,11 +185,14 @@ function makeAcl(
     },
     archiveChannel,
     unarchiveChannel: async () => {},
+    muteConversation: async () => {},
+    unmuteConversation: async () => {},
     updateChannel,
     leaveChannel,
     addMember,
     removeMember,
     setRole,
+    setChannelPosting,
     openDirectMessage: async () => {
       throw new Error('membership verb not used in this test')
     },
@@ -206,6 +219,12 @@ function makeAcl(
     getAgentConversations: () => Promise.reject(new Error('unused')),
     removeAgentFromConversation: () => Promise.reject(new Error('unused')),
     getAgentPolicy: () => 'members',
+    getOrgProfile: () => ({ name: null, logoUrl: null }),
+    saveOrgProfile: async () => {},
+    listMentionGroups: () => [],
+    createMentionGroup: () => Promise.reject(new Error('unused')),
+    updateMentionGroup: () => Promise.reject(new Error('unused')),
+    setMentionGroupActive: () => Promise.reject(new Error('unused')),
     setAgentPolicy: () => Promise.reject(new Error('unused')),
     previewAgentTransfer: () => Promise.reject(new Error('unused')),
     transferAgent: () => Promise.reject(new Error('unused')),
@@ -232,6 +251,7 @@ function makeAcl(
     addMember,
     removeMember,
     setRole,
+    setChannelPosting,
   }
 }
 
@@ -704,7 +724,6 @@ describe('channel management — §13.1 (wide)', () => {
     const handles = makeAcl([{ ...eng, topic: undefined }], {}, { reader: 'member' })
     const ui = await openPanel(handles)
     await ui.findByText(copy.channel.leaveTitle)
-    await waitFor(() => expect(ui.container.querySelectorAll('.channel-management-panel__value')).toHaveLength(1))
     expect(ui.queryByText(copy.channel.topic)).toBeNull()
   })
 
@@ -803,6 +822,7 @@ describe('channel management — the answers, control by control (ADR-115)', () 
     removePeople: within(dialog).queryByRole('button', { name: fill(copy.channel.removeNamed, { name: 'Bruno Sato' }) }) !== null,
     setRoles: within(dialog).queryByRole('combobox', { name: fill(copy.channel.roleFor, { name: 'Bruno Sato' }) }) !== null,
     archive: within(dialog).queryByRole('button', { name: copy.channel.archiveTitle }) !== null,
+    setPosting: within(dialog).queryByRole('group', { name: copy.channel.posting }) !== null,
   })
 
   for (const key of Object.keys(NO_ABILITIES) as Array<keyof ChannelAbilities>) {
@@ -841,4 +861,135 @@ describe('channel management — the answers, control by control (ADR-115)', () 
     act(() => handles.emitChannel(eng.id, { t: 'member.changed', channelId: eng.id, user: bruno.id, role: 'admin' } as DomainEvent))
     await waitFor(() => expect(shown(dialog)).toEqual(ALL_ABILITIES))
   })
+})
+
+describe('who can post in the open management panel', () => {
+  const label = copy.channel.posting
+  const everyoneLabel = copy.channel.postingEveryone
+  const adminsLabel = copy.channel.postingAdmins
+  const help = copy.channel.postingHelp
+  const failure = copy.channel.postingFailed
+
+  async function open(abilities: ChannelAbilities | 'unread' = ALL_ABILITIES) {
+    const handles = makeAcl([eng], {}, { abilities })
+    const ui = render(<App acl={handles.acl} onSignOut={() => {}} />)
+    fireEvent.click(await ui.findByRole('button', { name: fill(copy.channel.manageNamed, { name: '#engineering' }) }))
+    const dialog = await ui.findByRole('dialog', { name: fill(copy.channel.manageNamed, { name: '#engineering' }) })
+    const panel = within(dialog)
+    const everyone = () => within(panel.getByRole('group', { name: label })).getByRole<HTMLButtonElement>('button', { name: everyoneLabel })
+    const admins = () => within(panel.getByRole('group', { name: label })).getByRole<HTMLButtonElement>('button', { name: adminsLabel })
+    const change = (patch: Partial<Channel>) => act(() => handles.emitGlobal({ t: 'channel.changed', channel: { ...eng, ...patch } }))
+    const write = () => {
+      let resolve!: () => void
+      let reject!: (reason: Error) => void
+      handles.setChannelPosting.mockReturnValueOnce(new Promise<void>((ok, fail) => { resolve = ok; reject = fail }))
+      return { resolve, reject }
+    }
+    return { ...handles, panel, everyone, admins, change, write }
+  }
+
+  it.each([NO_ABILITIES, 'unread'] as const)('reads the value as text with abilities %j', async (abilities) => {
+    const { panel, change } = await open(abilities)
+    expect(panel.getByText(label)).toBeTruthy()
+    expect(panel.getByText(everyoneLabel)).toBeTruthy()
+    expect(panel.queryByRole('group', { name: label })).toBeNull()
+    change({ postingRestricted: true })
+    expect(panel.getByText(adminsLabel)).toBeTruthy()
+    expect(panel.queryByText(help)).toBeNull()
+  })
+
+  it('reads the value as text without a write handler', () => {
+    const noop = async () => {}
+    const ui = render(<ChannelManagementPanel channel={{ ...eng, postingRestricted: true }} members={[]}
+      abilities={ALL_ABILITIES} onUpdateChannel={noop} onArchiveChannel={noop} onLeaveChannel={noop}
+      onSetRole={noop} onRemoveMember={noop} onAddMember={noop} loadCandidates={async () => []} onClose={() => {}} />)
+    expect(ui.getByText(label)).toBeTruthy()
+    expect(ui.getByText(adminsLabel)).toBeTruthy()
+    expect(ui.queryByRole('group', { name: label })).toBeNull()
+    expect(ui.queryByText(help)).toBeNull()
+  })
+
+  it('holds the chosen value through success and a topic change, then reconciles the open panel in place', async () => {
+    const w = await open()
+    const name = w.panel.getByRole<HTMLInputElement>('textbox', { name: copy.channel.name })
+    fireEvent.change(name, { target: { value: 'Name draft' } })
+    const { resolve } = w.write()
+    expect(w.everyone().getAttribute('aria-pressed')).toBe('true')
+    fireEvent.click(w.everyone())
+    expect(w.setChannelPosting).not.toHaveBeenCalled()
+    fireEvent.click(w.admins())
+    expect(w.admins().getAttribute('aria-pressed')).toBe('true')
+    expect(w.panel.getByText(help)).toBeTruthy()
+    expect(w.everyone().disabled && w.admins().disabled).toBe(true)
+    fireEvent.click(w.everyone())
+    await act(async () => resolve())
+    w.change({ topic: 'Live topic' })
+    expect(w.admins().getAttribute('aria-pressed')).toBe('true')
+    expect(w.everyone().disabled && w.admins().disabled).toBe(true)
+    fireEvent.click(w.everyone())
+    expect(w.setChannelPosting).toHaveBeenCalledExactlyOnceWith(eng.id, 'admins')
+    w.change({ topic: 'Live topic', postingRestricted: true })
+    expect(w.admins().getAttribute('aria-pressed')).toBe('true')
+    expect(w.everyone().disabled || w.admins().disabled).toBe(false)
+    expect(w.panel.getByRole('textbox', { name: copy.channel.name })).toBe(name)
+    expect(name.value).toBe('Name draft')
+    expect(w.getChannelAbilities).toHaveBeenCalledExactlyOnceWith(eng.id)
+    w.change({})
+    expect(w.everyone().getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('releases on success if the echo arrived first', async () => {
+    const w = await open()
+    const { resolve } = w.write()
+    fireEvent.click(w.admins())
+    w.change({ postingRestricted: true })
+    expect(w.admins().disabled).toBe(true)
+    await act(async () => resolve())
+    expect(w.admins().disabled).toBe(false)
+    expect(w.admins().getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('restores the live value 15 seconds after success without an echo', async () => {
+    const w = await open()
+    vi.useFakeTimers()
+    try {
+      await act(async () => { fireEvent.click(w.admins()) })
+      act(() => vi.advanceTimersByTime(14_999))
+      expect(w.admins().disabled).toBe(true)
+      act(() => vi.advanceTimersByTime(1))
+      expect(w.admins().disabled).toBe(false)
+      expect(w.everyone().getAttribute('aria-pressed')).toBe('true')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('restores the live value on failure and clears the alert on retry', async () => {
+    const w = await open()
+    const { reject } = w.write()
+    fireEvent.click(w.admins())
+    await act(async () => reject(new Error('refused')))
+    expect(w.panel.getByRole('alert').textContent).toBe(failure)
+    expect(w.everyone().getAttribute('aria-pressed')).toBe('true')
+    expect(w.admins().disabled).toBe(false)
+    expect(w.panel.queryByText(help)).toBeNull()
+    await act(async () => { fireEvent.click(w.admins()) })
+    expect(w.panel.queryByRole('alert')).toBeNull()
+  })
+})
+
+it('keeps the group conversion confirmation mounted until its verb settles if the channel arrives first', async () => {
+  const group: Channel = { ...eng, kind: 'group', name: 'Engineering', participants: [ana.id, bruno.id] }
+  const handles = makeAcl([group])
+  let resolve!: () => void
+  handles.acl.convertToChannel = () => new Promise<void>((ok) => { resolve = ok })
+  const ui = render(<App acl={handles.acl} onSignOut={() => {}} />)
+  fireEvent.click(await ui.findByRole('button', { name: copy.group.details }))
+  fireEvent.click(await ui.findByRole('button', { name: copy.group.convert }))
+  fireEvent.change(ui.getByLabelText(copy.group.convertName), { target: { value: 'engineering' } })
+  fireEvent.click(ui.getByRole('button', { name: copy.group.convert }))
+  act(() => handles.emitGlobal({ t: 'channel.changed', channel: { ...eng, kind: 'private', name: 'engineering' } }))
+  expect(ui.getByRole('dialog', { name: copy.group.convert })).toBeTruthy()
+  await act(async () => resolve())
+  expect(ui.queryByRole('dialog')).toBeNull()
 })

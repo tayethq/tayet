@@ -1,4 +1,4 @@
-import { registerUser } from './escrow-harness'
+import { registerFresh } from './provisioning-sync'
 import { mintToken } from './synapse'
 
 export interface FreshUser {
@@ -25,9 +25,12 @@ export interface FreshUser {
 // returning, so every fresh user comes back with a token Synapse already accepts. MXIDs are
 // resolved lazily by the caller via whoami(user.token) — most single-user suites never need them,
 // and the invite/membership suites already resolve dynamically, so this helper does not pay for
-// whoami. Tuple-mapped return so positional destructuring stays type-safe under
-// noUncheckedIndexedAccess: `const [snd] = await freshUsers(['snd'])` types `snd` as FreshUser,
-// not FreshUser | undefined. A non-literal string[] degrades to FreshUser[] (mapped over an array).
+// whoami. Between the register and the mint each person waits for MAS's provisioning sync of the
+// account (registerFresh, PLANO-CI-INTEGRACAO §8.R25): a mint before sync-devices could lose its
+// device after the probe's 200, and the token died at the connect (SessionExpiredError, issue #421).
+// Tuple-mapped return so positional destructuring stays type-safe under noUncheckedIndexedAccess:
+// `const [snd] = await freshUsers(['snd'])` types `snd` as FreshUser, not FreshUser | undefined.
+// A non-literal string[] degrades to FreshUser[] (mapped over an array).
 export async function freshUsers<const P extends readonly string[]>(
   prefixes: P,
 ): Promise<{ [K in keyof P]: FreshUser }> {
@@ -35,7 +38,7 @@ export async function freshUsers<const P extends readonly string[]>(
   const users: FreshUser[] = []
   for (const prefix of prefixes) {
     const name = `${prefix}${suffix}`
-    registerUser(name)
+    await registerFresh(name)
     users.push({ name, token: await mintToken(name) })
   }
   return users as { [K in keyof P]: FreshUser }

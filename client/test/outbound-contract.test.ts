@@ -41,3 +41,14 @@ describe('OutgoingBody contract', () => {
     expect((_rich as { rich?: RichDoc }).rich).toBe(_doc)
   })
 })
+
+const voice: OutgoingBody = { kind: 'attachment', file: new Blob(), voice: { durationMs: 1234 } }
+// @ts-expect-error — voice carries duration only.
+const extraVoice: OutgoingBody = { kind: 'attachment', file: new Blob(), voice: { durationMs: 1234, waveform: [] } }
+// @ts-expect-error — voice cannot carry protocol fields.
+const protocolVoice: OutgoingBody = { kind: 'attachment', file: new Blob(), voice: { durationMs: 1234, msgtype: 'm.audio' } }
+// @ts-expect-error — duration is a number.
+const stringVoice: OutgoingBody = { kind: 'attachment', file: new Blob(), voice: { durationMs: '1234' } }
+// @ts-expect-error — text has no voice intent.
+const textVoice: OutgoingBody = { kind: 'text', text: 'hi', voice: { durationMs: 1234 } }
+void [voice, extraVoice, protocolVoice, stringVoice, textVoice]

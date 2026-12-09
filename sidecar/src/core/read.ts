@@ -24,6 +24,7 @@ import {
   editToMessage,
   eventToMessage,
   foldedKind,
+  flattenGroupMentions,
   roomToChannel,
   type Ctx,
 } from '@tayet/shared/internal'
@@ -59,6 +60,7 @@ import type {
 } from '../api/contract'
 import { AGENT_LOCALPART } from '../whoami'
 import { CursorStore } from './cursors'
+import { hasGroupRich, markGroupRich } from './group-rich'
 
 // ── Errors the API layer maps to its codes ───────────────────────────────────────────────────────
 export class ReadError extends Error {
@@ -225,8 +227,12 @@ export function personNameOf(present: boolean, rosterName: string | undefined, d
 export function projectBody(m: Message, content: Record<string, unknown>): Pick<ApiMessage, 'text' | 'rich' | 'files' | 'unavailable' | 'unsupported'> {
   const body = m.body
   switch (body.kind) {
-    case 'text':
-      return body.rich !== undefined ? { text: body.text, rich: body.rich as unknown as Record<string, unknown> } : { text: body.text }
+    case 'text': {
+      if (body.rich === undefined) return { text: body.text }
+      const rich = Array.isArray(body.rich) ? flattenGroupMentions(body.rich) : body.rich
+      if (rich !== body.rich) markGroupRich(rich)
+      return { text: body.text, rich: rich as unknown as ApiRich }
+    }
     case 'image': {
       const info = (content.info ?? {}) as Record<string, unknown>
       const file: ApiFile = {
@@ -274,12 +280,18 @@ class Lru<V> {
   }
 }
 
+interface PendingMessage {
+  message: ApiMessage
+  // CursorStore clones the buffer, so the WeakSet marker must be restored on the cloned rich.
+  groupRich: boolean
+}
+
 interface MessageCursor {
   kind: 'messages'
   roomId: string
   thread?: string
   from: string | null
-  pending: ApiMessage[]
+  pending: PendingMessage[]
   exhausted: boolean
   oldest: bigint | null
   latest: bigint | null
@@ -642,7 +654,7 @@ export function createReadSide(client: ReadClient, log: Log, opts: { now?: () =>
       const msg = await messageOf(room, ev, ctx)
       if (msg === null) continue
       if (cur.thread === undefined && msg.thread !== undefined) continue
-      cur.pending.push(msg)
+      cur.pending.push({ message: msg, groupRich: Array.isArray(msg.rich) && hasGroupRich(msg.rich) })
     }
     if (next === null || next === cur.from || reachedStart) cur.exhausted = true
     cur.from = next
@@ -889,7 +901,7 @@ export function createReadSide(client: ReadClient, log: Log, opts: { now?: () =>
           await fetchPage(room, cur)
           continue
         }
-        const msg = cur.pending.shift() as ApiMessage
+        const { message: msg, groupRich } = cur.pending.shift() as PendingMessage
         const key = tsKey(msg.id)
         if (cur.latest !== null && (cur.inclusive ? key > cur.latest : key >= cur.latest)) continue
         if (cur.oldest !== null && (cur.inclusive ? key < cur.oldest : key <= cur.oldest)) {
@@ -898,6 +910,7 @@ export function createReadSide(client: ReadClient, log: Log, opts: { now?: () =>
           cur.exhausted = true
           break
         }
+        if (groupRich && Array.isArray(msg.rich)) markGroupRich(msg.rich)
         out.push(msg)
       }
       const more = cur.pending.length > 0 || !cur.exhausted

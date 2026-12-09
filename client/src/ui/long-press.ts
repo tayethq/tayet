@@ -124,11 +124,16 @@ export interface LongPressHandlers {
 // The row's handlers. Disabled, it hands back nothing (the row's DOM is unchanged). What the press claims:
 // the touch's end takes preventDefault, which stops the compatibility mouse events and the click (React
 // listens to touchend as non-passive); the first click after a fire is dropped as well; a context menu from a
-// touch is suppressed. A scroll anywhere or the page going hidden cancels an armed press.
-export function useLongPress(enabled: boolean, onFire: () => void): LongPressHandlers | undefined {
-  const latest = useRef({ enabled, onFire })
+// touch is suppressed. A scroll anywhere or the page going hidden cancels an armed press. By default a press arms
+// only below the width breakpoint; `anyWidth` lets it arm on a wide window too (a touch screen held wide).
+export function useLongPress(
+  enabled: boolean,
+  onFire: () => void,
+  { anyWidth = false }: { anyWidth?: boolean } = {},
+): LongPressHandlers | undefined {
+  const latest = useRef({ enabled, onFire, anyWidth })
   useLayoutEffect(() => {
-    latest.current = { enabled, onFire }
+    latest.current = { enabled, onFire, anyWidth }
   })
   const touched = useRef(false)
   const press = useRef<LongPress | null>(null)
@@ -136,7 +141,7 @@ export function useLongPress(enabled: boolean, onFire: () => void): LongPressHan
     const cancel = (): void => press.current?.cancel()
     press.current = createLongPress({
       clock: browserClock,
-      allow: () => latest.current.enabled && isNarrowWindow(),
+      allow: () => latest.current.enabled && (latest.current.anyWidth || isNarrowWindow()),
       onFire: () => latest.current.onFire(),
       onArmed: (armed) => {
         const listen = (armed ? document.addEventListener : document.removeEventListener).bind(document)

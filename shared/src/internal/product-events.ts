@@ -47,14 +47,80 @@ export const CONVERSATION_EVENT = 'io.tayet.conversation'
 
 // ADR-120 (Proposto) dec. 2: the organization's agent-creation policy — a state event in the organization
 // channel, empty state key, content `{ agents: 'members' | 'admins' }`, written only by `system`. The `org`
-// service keeps its own constant (org/src/policy.ts). `agentPolicyOf` is the same reading rule as the
-// service's: no event (`undefined`), `members`; content with any key besides `agents`, empty, or with an
-// unknown value, `admins` (fail closed).
+// service keeps its own constant (org/src/policy.ts). `agentPolicyOf` is the same reading rule for the
+// content as the service's: no event (`undefined`), `members`; content with any key besides `agents`, empty,
+// or with an unknown value, `admins` (fail closed).
+// The client accepts the event only from `system` (ADR-120 dec. 2, addendum of 08/Dez/2026), while the service reads
+// the content by state key without seeing the sender.
 export const AGENT_POLICY_EVENT = 'io.tayet.policy'
 
 export function agentPolicyOf(content: Record<string, unknown> | undefined): 'members' | 'admins' {
   if (content === undefined) return 'members'
   return Object.keys(content).join(',') === 'agents' && content.agents === 'members' ? 'members' : 'admins'
+}
+
+// ADR-118 (Proposto) dec. 7 (E1, I6): the organization's name and logo — a state event in the organization
+// channel, empty state key, content `{ name, logo }` (`logo` = sha256 hex of the file, or null), written only by
+// `system`. The `org` service keeps its own constant (org/src/profile.ts). `orgProfileOf` is the same reading rule
+// for the content as the service's `profileOf`, and the client applies it both to the state and to the public read's body:
+// exactly the keys `name` and `logo`; the name already trimmed, 1 to 40 code points; the logo 64 lowercase hex or
+// null. Anything else (and no event) reads as no profile, never half of one.
+// The client accepts the event only from `system` (ADR-118 dec. 7, addendum of 08/Dez/2026), while the service reads
+// the content by state key without seeing the sender.
+export const ORG_PROFILE_EVENT = 'io.tayet.organization'
+
+// A mention group in the organization channel uses an opaque id as the state key and content
+// { name, handle, description, members, active }. Only system writes it through the org service,
+// which keeps its own constant. The client accepts it only from system.
+export const MENTION_GROUP_EVENT = 'io.tayet.group'
+export const MENTION_GROUPS_MARKER = 'io.tayet.mention_groups'
+export const MENTION_GROUPS_MAX = 20
+export const MENTION_GROUP_HANDLE = /^[a-z0-9-]{2,30}$/
+export const MENTION_GROUP_NAME_MAX = 40
+export const MENTION_GROUP_DESCRIPTION_MAX = 120
+
+export function mentionGroupOf(content: unknown): {
+  name: string
+  handle: string
+  description: string | null
+  members: string[]
+  active: boolean
+} | null {
+  if (content === null || typeof content !== 'object') return null
+  const proto: unknown = Object.getPrototypeOf(content)
+  if (proto !== Object.prototype && proto !== null) return null
+  const keys = ['active', 'description', 'handle', 'members', 'name']
+  if (Reflect.ownKeys(content).length !== keys.length || !keys.every((key) => Object.hasOwn(content, key))) return null
+  const { name, handle, description, members, active } = content as Record<string, unknown>
+  if (typeof name !== 'string' || !name || name !== name.trim() || [...name].length > MENTION_GROUP_NAME_MAX) return null
+  if (typeof handle !== 'string' || !MENTION_GROUP_HANDLE.test(handle)) return null
+  if (description !== null && (
+    typeof description !== 'string' || !description || description !== description.trim() || [...description].length > MENTION_GROUP_DESCRIPTION_MAX
+  )) return null
+  if (!Array.isArray(members) || members.length === 0) return null
+  const groupMembers = Array.from(members as unknown[])
+  if (!groupMembers.every((member) => typeof member === 'string')) return null
+  if (typeof active !== 'boolean') return null
+  return { name, handle, description, members: groupMembers, active }
+}
+
+const ORG_PROFILE_HASH = /^[0-9a-f]{64}$/
+
+// ADR-118 (Proposto) dec. 7 (I1; PLANO-ADMIN §8.27 F2): the logo's limit and formats, checked by the client before the
+// upload. The same limit as the service's MAX_LOGO_BYTES (org/src/profile.ts), which stays the authority (413, 400).
+export const ORG_LOGO_MAX_BYTES = 1024 * 1024
+export const ORG_LOGO_TYPES: readonly string[] = ['image/png', 'image/jpeg', 'image/webp']
+
+export function orgProfileOf(content: unknown): { name: string | null; logo: string | null } {
+  const empty = { name: null, logo: null }
+  if (content === null || typeof content !== 'object' || Array.isArray(content)) return empty
+  const c = content as Record<string, unknown>
+  if (Object.keys(c).sort().join(',') !== 'logo,name') return empty
+  if (typeof c.name !== 'string' || c.name !== c.name.trim()) return empty
+  const length = [...c.name].length
+  if (length < 1 || length > 40) return empty
+  if (c.logo !== null && (typeof c.logo !== 'string' || !ORG_PROFILE_HASH.test(c.logo))) return empty
+  return { name: c.name, logo: c.logo }
 }
 
 // ADR-075 addendum: carried (`true`) by the redaction of one's own edit, never by that of the message itself.

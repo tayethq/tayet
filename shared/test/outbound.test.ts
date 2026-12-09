@@ -220,3 +220,33 @@ describe('buildApprovalContent / buildApprovalEditContent with `needed` (ADR-104
     expect(readApprovalNeeded(buildApprovalContent('x', undefined, OPTIONS, undefined, undefined, 10) as Record<string, unknown>)).toBe(10)
   })
 })
+
+describe('voice attachments', () => {
+  it.each([
+    [{ url: MXC }, '"url":"mxc://tayet.local/upload"'],
+    [{ encrypted: ENVELOPE, url: MXC }, '"file":' + JSON.stringify({ ...ENVELOPE, url: MXC })],
+  ] as const)('writes duration and voice marker before the thread relation', (media, location) => {
+    expect(wire(buildAttachmentContent('m.audio', 'voice.webm', 'audio/webm', 3, media, ROOT_ID, 1234))).toBe(
+      '{"msgtype":"m.audio","body":"voice.webm",' + location +
+        ',"info":{"mimetype":"audio/webm","size":3,"duration":1234},' +
+        '"org.matrix.msc1767.audio":{"duration":1234},"org.matrix.msc3245.voice":{},' +
+        '"m.relates_to":{"rel_type":"m.thread","event_id":"$root:tayet.local"}}',
+    )
+  })
+})
+
+describe('group marker key order', () => {
+  const command = { name: 'deploy', agent: BOB }
+  const groups = [{ id: '01234567-abcd-4321-8abc-000000000001', handle: 'backend' }]
+  it.each([undefined, { thread: ROOT_ID }, { replyTo: TARGET_ID }])('writes the mark before mentions with relation %j', (relation) => {
+    const content = buildTextContent('/deploy @backend', undefined, [BOB], relation, command, groups)
+    expect(Object.keys(content)).toEqual([
+      'msgtype', 'body', 'io.tayet.command', 'io.tayet.mention_groups', 'm.mentions',
+      ...(relation ? ['m.relates_to'] : []),
+    ])
+    expect(content).toHaveProperty(['io.tayet.mention_groups'], groups)
+    expect(wire(buildTextContent('hello', undefined, undefined, relation, undefined, []))).toBe(
+      wire(buildTextContent('hello', undefined, undefined, relation)),
+    )
+  })
+})

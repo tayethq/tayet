@@ -8,7 +8,10 @@ import {
   GROUP,
   NOTIFICATIONS,
   MANAGE,
+  POSTING,
   TIMELINE,
+  MENTION_GROUPS,
+  VOICE,
   PLACEHOLDER_TEXTS,
   COMPOSER,
   LINK_DIALOG,
@@ -25,6 +28,7 @@ import {
   ADMIN,
   ADMIN_AGENTS,
   ADMIN_AGENTS_PAGE,
+  ADMIN_GROUPS,
   OWN_AGENTS,
   AGENT_EXIT,
   OWN_AGENT_EDIT,
@@ -55,8 +59,15 @@ describe('e2e labels mirror the catalog (ADR-080 D5)', () => {
     expect(LIST.mentions(3)).toBe(fill(copy.list.mentions.other, { n: 3 }))
     expect(LIST.mentions(1)).toBe(fill(copy.list.mentions.one, { n: 1 }))
     for (const n of [1, 3]) expect(`cid ${LIST.mentions(n)}`).toMatch(LIST.mentionsSuffix)
-    expect({ ...LIST, unread: undefined, unreadSuffix: undefined, mentions: undefined, mentionsSuffix: undefined, orgChannel: undefined }).toEqual({
+    expect(LIST.options('x')).toBe(fill(copy.list.options, { name: 'x' }))
+    expect(LIST.sectionOptions('x')).toBe(fill(copy.list.sectionOptions, { name: 'x' }))
+    expect(LIST.deleteSectionTitle('x')).toBe(fill(copy.list.deleteSectionTitle, { name: 'x' }))
+    expect(LIST.deleteSectionBody(1)).toBe(fill(copy.list.deleteSectionBody.one, { n: 1 }))
+    expect(LIST.deleteSectionBody(2)).toBe(fill(copy.list.deleteSectionBody.other, { n: 2 }))
+    const { sectionOptions: _options, deleteSectionTitle: _title, deleteSectionBody: _body, ...list } = LIST
+    expect({ ...list, unread: undefined, unreadSuffix: undefined, mentions: undefined, mentionsSuffix: undefined, orgChannel: undefined, options: undefined }).toEqual({
       unread: undefined,
+      options: undefined,
       unreadSuffix: undefined,
       mentions: undefined,
       mentionsSuffix: undefined,
@@ -71,10 +82,31 @@ describe('e2e labels mirror the catalog (ADR-080 D5)', () => {
       restoreFailed: copy.list.restoreFailed,
       enableNotifications: copy.list.enableNotifications,
       privateMark: copy.channel.privateMark,
+      mute: copy.list.mute,
+      unmute: copy.list.unmute,
+      muted: copy.list.muted,
+      muteFailed: copy.list.muteFailed,
+      unmuteFailed: copy.list.unmuteFailed,
+      empty: copy.list.empty,
+      unreadSome: copy.list.unreadSome,
+      sectionSaveFailed: copy.list.sectionSaveFailed,
+      moveTo: copy.list.moveTo,
+      moveToMenu: copy.list.moveToMenu,
+      defaultSection: copy.list.defaultSection,
+      newSection: copy.list.newSection,
+      sectionName: copy.list.sectionName,
+      sectionNameTaken: copy.list.sectionNameTaken,
+      sectionNameTooLong: copy.list.sectionNameTooLong,
+      back: copy.list.back,
+      renameSection: copy.list.renameSection,
+      moveSectionUp: copy.list.moveSectionUp,
+      moveSectionDown: copy.list.moveSectionDown,
+      deleteSection: copy.list.deleteSection,
+      deleteSectionEmpty: copy.list.deleteSectionEmpty,
     })
     expect(SEARCH.nothingFound('x')).toBe(fill(copy.search.nothingFound, { query: 'x' }))
     const { nothingFound: _n, ...search } = SEARCH
-    expect(search).toEqual({ field: copy.search.field, results: copy.search.region, partial: copy.search.partial })
+    expect(search).toEqual({ field: copy.search.field, hint: copy.search.hint, results: copy.search.region, partial: copy.search.partial })
   })
 
   it('notifications', () => {
@@ -318,6 +350,54 @@ describe('e2e labels mirror the catalog (ADR-080 D5)', () => {
     })
   })
 
+  it('the groups page of the Admin', () => {
+    const { members, chosen, actionsFor, editTitle, removeMember, deactivateTitle, ...labels } = ADMIN_GROUPS
+    expect(labels).toEqual({
+      nav: copy.admin.groups,
+      subtitle: copy.admin.groupsSubtitle,
+      create: copy.admin.groupCreate,
+      inactive: copy.admin.groupInactive,
+      empty: copy.admin.groupsEmpty,
+      edit: copy.admin.groupEdit,
+      deactivate: copy.admin.groupDeactivate,
+      reactivate: copy.admin.groupReactivate,
+      name: copy.admin.groupName,
+      handle: copy.admin.groupHandle,
+      description: copy.admin.groupDescription,
+      membersLabel: copy.admin.groupMembersLabel,
+      peoplePlaceholder: copy.admin.groupPeoplePlaceholder,
+      people: copy.admin.transferPeople,
+      handleTaken: copy.admin.groupHandleTaken,
+      nameTooLong: copy.admin.groupNameTooLong,
+      saveFailed: copy.admin.groupSaveFailed,
+      save: copy.admin.save,
+      saving: copy.admin.saving,
+      cancel: copy.account.cancel,
+      actionFailed: copy.admin.groupActionFailed,
+    })
+    for (const [n, plural] of [[1, 'one'], [3, 'other']] as const) {
+      expect(members(n)).toBe(fill(copy.admin.groupMembers[plural], { n }))
+      expect(chosen(n)).toBe(fill(copy.admin.groupChosen[plural], { n }))
+    }
+    const handle = 'plantao'
+    expect(actionsFor(handle)).toBe(fill(copy.admin.groupActionsFor, { handle }))
+    expect(editTitle(handle)).toBe(fill(copy.admin.groupEditTitle, { handle }))
+    expect(deactivateTitle(handle)).toBe(fill(copy.admin.groupDeactivateTitle, { handle }))
+    expect(removeMember('Ana')).toBe(fill(copy.admin.groupRemoveMemberLabel, { name: 'Ana' }))
+  })
+
+  it('who can post and the closed composer', () => {
+    expect(POSTING).toEqual({
+      label: copy.channel.posting,
+      everyone: copy.channel.postingEveryone,
+      admins: copy.channel.postingAdmins,
+      help: copy.channel.postingHelp,
+      failed: copy.channel.postingFailed,
+      closed: copy.composer.postingClosed,
+      closedLabel: copy.composer.postingClosedLabel,
+    })
+  })
+
   it('timeline, thread and composer', () => {
     expect(TIMELINE.replies(1)).toBe(fill(copy.timeline.replies.one, { n: 1 }))
     expect(TIMELINE.replies(4)).toBe(fill(copy.timeline.replies.other, { n: 4 }))
@@ -402,6 +482,7 @@ describe('e2e labels mirror the catalog (ADR-080 D5)', () => {
       editor: copy.composer.field,
       send: copy.composer.send,
       attach: copy.composer.attach,
+      recordVoice: copy.composer.voiceRecord,
       formatting: copy.composer.formatting,
       bold: copy.composer.bold,
       italic: copy.composer.italic,
@@ -523,4 +604,50 @@ describe('e2e labels mirror the catalog (ADR-080 D5)', () => {
     })
     expect(en.account.title).toBe(en.shell.account)
   })
+})
+
+it('pins the voice player E2E names and failure copy to the catalog', () => {
+  expect(VOICE.play).toBe(copy.timeline.voicePlay)
+  expect(VOICE.pause).toBe(copy.timeline.voicePause)
+  expect(VOICE.group('0:03')).toBe(fill(copy.timeline.voiceGroup, { duration: '0:03' }))
+  expect(VOICE.position).toBe(copy.timeline.voicePosition)
+  for (const speed of ['1×', '1,5×', '2×']) {
+    expect(VOICE.speed(speed)).toBe(fill(copy.timeline.voiceSpeed, { v: speed }))
+  }
+  expect(VOICE.failed).toBe(copy.timeline.voiceFailed)
+  expect(TIMELINE.retry).toBe(copy.timeline.retry)
+})
+
+it('pins the recording E2E names and the English recording catalog', () => {
+  expect(VOICE.stop).toBe(copy.composer.voiceStop)
+  expect(VOICE.discard).toBe(copy.composer.voiceDiscard)
+  expect(VOICE.timer('0:03')).toBe(fill(copy.composer.voiceTimer, { time: '0:03' }))
+  expect(VOICE.short).toBe(copy.composer.voiceShort)
+  expect(VOICE.denied).toBe(copy.composer.voiceMicError)
+  expect(VOICE.filename('webm')).toBe(`${copy.composer.voiceFile}.webm`)
+  expect(Object.fromEntries(Object.entries(en.composer).filter(([key]) => key.startsWith('voice')))).toEqual({
+    voiceRecord: 'Record voice message',
+    voiceStop: 'Stop recording',
+    voiceDiscard: 'Discard',
+    voiceTimer: 'Recording, {time}',
+    voiceMaximum: 'max 5:00',
+    voiceLimit: '5-minute limit reached.',
+    voiceMicError: "Couldn't use the microphone. Allow access in your browser settings.",
+    voiceInterrupted: 'The recording stopped. Try again.',
+    voiceShort: 'Recording too short.',
+    voiceFile: 'Voice message',
+  })
+})
+
+
+it('matches the mention groups browser labels to the catalogue', () => {
+  const handle = 'backend'
+  for (const n of [1, 3]) {
+    const form = n === 1 ? 'one' : 'other'
+    expect(MENTION_GROUPS.members(n)).toBe(fill(copy.composer.groupMembers[form], { n }))
+    expect(MENTION_GROUPS.members(n)).toBe(fill(copy.timeline.groupMembers[form], { n }))
+    expect(MENTION_GROUPS.outside(n, handle)).toBe(fill(copy.composer.groupOutside[form], { n, handle }))
+  }
+  expect(MENTION_GROUPS.detail(handle)).toBe(fill(copy.timeline.groupLabel, { handle }))
+  expect(MENTION_GROUPS.more(2)).toBe(fill(copy.timeline.groupMore, { n: 2 }))
 })

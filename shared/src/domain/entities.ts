@@ -160,6 +160,15 @@ export interface Channel {
   // e todo consumidor que ignore o campo. getChannels() é só-ativos (filtra arquivados);
   // getChannel()/channel.added carregam o campo quando presente.
   archived?: boolean
+  // The person silenced this conversation's notifications: present only then, never `false`. Set by the client's ACL
+  // alone; the shared translation never sets it.
+  muted?: true
+  // Only channel admins may post: present only then, never `false`. Set by the client's ACL
+  // alone; the shared translation never sets it.
+  postingRestricted?: true
+  // This session may not post: present only then, never `false`. Set by the client's ACL
+  // alone; the shared translation never sets it.
+  cannotPost?: true
   // ADR-083: o canal da organização. Entra-se nele só pelo convite de `system`, nunca por addMember.
   org?: boolean
   // PLANO-PRESENCA §8.4 item 9: o interlocutor da DM, traduzido na ACL do inverso do mapa de DMs.
@@ -238,7 +247,15 @@ export type MessageBody =
   // `answerers`: the only people whose answer counts, present only on a card that names them.
   | { kind: 'approval'; text: string; request?: RichDoc; options: ApprovalOption[]; answerers?: UserId[]; state: ApprovalState }
   | { kind: 'image'; media: MediaRef; alt?: string; width?: number; height?: number; blurhash?: string }
-  | { kind: 'file'; media: MediaRef; name: string; size: number; mimetype: string }
+  | {
+      kind: 'file'
+      media: MediaRef
+      name: string
+      size: number
+      mimetype: string
+      // Present only for a voice message, with its duration from the message content.
+      voice?: { durationMs: number }
+    }
   | { kind: 'unsupported'; shape: UnsupportedShape }
   | { kind: 'unavailable'; arrival: 'awaited' | 'stalled' | 'lost' }
 

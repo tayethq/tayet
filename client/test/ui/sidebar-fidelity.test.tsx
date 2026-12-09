@@ -67,6 +67,52 @@ const rule = (selector: string): string => {
   return css.slice(i, css.indexOf('}', i))
 }
 
+describe('organization mark (workspace.md §38 items 2–3; K2)', () => {
+  const tile = (c: HTMLElement) => c.querySelector('.sidebar__brand-tile') as HTMLElement
+
+  it('no profile: the product\'s "T" and "Tayet", as before (K2)', () => {
+    const { container, getByRole } = shell('connected', { orgProfile: { name: null, logoUrl: null } })
+    expect(getByRole('heading', { level: 1 }).textContent).toBe('Tayet')
+    expect(tile(container).textContent).toBe('T')
+    expect(tile(container).querySelector('img')).toBeNull()
+  })
+
+  it('a name and no logo: the one-letter monogram, the initial in the current language, on the accent tile', () => {
+    const { container, getByRole } = shell('connected', { orgProfile: { name: 'íris Estúdio', logoUrl: null } })
+    expect(getByRole('heading', { level: 1 }).textContent).toBe('íris Estúdio')
+    expect(tile(container).textContent).toBe('Í')
+    expect(tile(container).className).toBe('sidebar__brand-tile')
+    expect(tile(container).getAttribute('aria-hidden')).toBe('true')
+  })
+
+  it('a name and a logo: the image on the neutral tile, decorative, the name still the h1 with no action', () => {
+    const { container, getByRole } = shell('connected', { orgProfile: { name: 'Estúdio Vega', logoUrl: 'blob:logo-1' } })
+    const brand = container.querySelector('.sidebar__brand') as HTMLElement
+    expect(getByRole('heading', { level: 1 }).textContent).toBe('Estúdio Vega')
+    expect(tile(container).classList.contains('sidebar__brand-tile--logo')).toBe(true)
+    const img = tile(container).querySelector('img') as HTMLImageElement
+    expect(img.getAttribute('src')).toBe('blob:logo-1')
+    expect(img.getAttribute('alt')).toBe('')
+    expect(within(brand).queryByRole('button')).toBeNull()
+  })
+
+  it('a logo that does not load falls back to the monogram', () => {
+    const { container } = shell('connected', { orgProfile: { name: 'Estúdio Vega', logoUrl: 'blob:logo-1' } })
+    fireEvent.error(tile(container).querySelector('img')!)
+    expect(tile(container).querySelector('img')).toBeNull()
+    expect(tile(container).textContent).toBe('E')
+  })
+
+  it('the logo crops to the central square by CSS, on raised surface with a border; the name cuts with an ellipsis', () => {
+    expect(rule('.sidebar__brand-logo')).toContain('object-fit: cover')
+    expect(rule('.sidebar__brand-logo')).toContain('object-position: center')
+    expect(rule('.sidebar__brand-tile--logo')).toContain('background: var(--color-surface-raised)')
+    expect(rule('.sidebar__brand-tile--logo')).toContain('border: 1px solid var(--color-border)')
+    expect(rule('.sidebar__brand-name')).toContain('text-overflow: ellipsis')
+    expect(rule('.sidebar__brand-name')).toContain('white-space: nowrap')
+  })
+})
+
 describe('brand block (workspace.md §13 items 1–2)', () => {
   it('is the tile and the h1, with no action and no chevron', () => {
     const { container, getByRole } = shell('connected')

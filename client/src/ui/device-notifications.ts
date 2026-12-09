@@ -11,12 +11,14 @@ export type PermissionState = 'default' | 'granted' | 'denied'
 
 // The browser's subscription, as much of it as the app uses.
 export interface BrowserSubscription {
+  options?: { applicationServerKey: ArrayBuffer | null }
   toJSON(): unknown
   unsubscribe(): Promise<boolean>
 }
 
 // The worker's registration, once it is there.
 export interface PushHandle {
+  applicationServerKey: Uint8Array
   current(): Promise<BrowserSubscription | null>
   subscribe(): Promise<BrowserSubscription>
 }
@@ -72,6 +74,7 @@ export function browserDeviceNotificationsEnv(): DeviceNotificationsEnv {
       if (!reg.pushManager) return undefined
       const serverId = decodeBase64url(encoded)
       return {
+        applicationServerKey: serverId,
         current: () => reg.pushManager.getSubscription(),
         subscribe: () => reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: serverId }),
       }

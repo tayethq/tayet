@@ -17,8 +17,11 @@ let received: Array<{ url: string; headers: IncomingHttpHeaders; body: Buffer }>
 const kp = createECDH('prime256v1')
 kp.generateKeys()
 const PUB = kp.getPublicKey('base64url')
+// getPrivateKey drops leading zero bytes (about 1 in 256 keys has 31); vapidKeys wants exactly 32.
+const rawKey = kp.getPrivateKey()
+const PRIV = Buffer.concat([Buffer.alloc(32 - rawKey.length), rawKey]).toString('base64url')
 const config = {
-  vapid: { privateKey: vapidKeys(kp.getPrivateKey('base64url'), PUB), publicKey: PUB, subject: 'https://chat.example.org' },
+  vapid: { privateKey: vapidKeys(PRIV, PUB), publicKey: PUB, subject: 'https://chat.example.org' },
   allowed: parseAllowed(['fcm.googleapis.com', 'http://localhost']),
 }
 
@@ -196,7 +199,7 @@ describe('the push service answer', () => {
 
 describe('config', () => {
   const env = {
-    PUSH_VAPID_PRIVATE_KEY: kp.getPrivateKey('base64url'),
+    PUSH_VAPID_PRIVATE_KEY: PRIV,
     PUSH_VAPID_PUBLIC_KEY: PUB,
     PUSH_VAPID_SUBJECT: 'https://chat.example.org',
   }

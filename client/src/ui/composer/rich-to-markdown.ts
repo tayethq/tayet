@@ -5,8 +5,7 @@ import { isSafeHref } from './safe-href'
 // The node table of R5, bounded to the RichDoc model (ADR-012), built structurally like rich-to-html.ts.
 // No escaping of Markdown characters in the text (N2 b, owner 20/Nov/2026): a literal `*` stays a `*`.
 // A link survives as `[text](href)` only for a safe scheme (isSafeHref, as the renderer and
-// rich-to-html.ts); otherwise only its text. The rich carries no mention node: the composer flattens
-// a chip to plain "@label" text (doc-to-rich.ts), so a mention leaves as the "@nome" already in a text run.
+// rich-to-html.ts); otherwise only its text. A group mention copies as plain "@handle".
 
 // The longest run of backticks in a string — a code fence must be longer than it.
 function longestBacktickRun(s: string): number {
@@ -31,6 +30,8 @@ function inlineToMarkdown(node: RichInline): string {
       const pad = node.text.startsWith('`') || node.text.endsWith('`') ? ' ' : ''
       return `${fence}${pad}${node.text}${pad}${fence}`
     }
+    case 'mention':
+      return '@' + node.handle
     case 'link': {
       const inner = node.children.map(inlineToMarkdown).join('')
       return isSafeHref(node.href) ? `[${inner}](${node.href})` : inner

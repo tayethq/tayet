@@ -4,7 +4,7 @@ import type { Acl, AclTelemetry, ChannelId, DomainEvent, UserId } from '../../sr
 import { findProtocolLeaks } from '@tayet/shared/leak-scan'
 import { HOMESERVER, synapseReachable, mintToken, whoami, join } from '../support/synapse'
 import { admitToOrg } from '../support/org-membership'
-import { registerUser } from '../support/escrow-harness'
+import { registerFresh } from '../support/provisioning-sync'
 import { until } from '../support/until'
 
 // Gate de integração da fatia de membership/canais (PLANO-MEMBERSHIP-CANAIS §V4 / ADR-026 — issue
@@ -72,7 +72,7 @@ describe.skipIf(!SYNAPSE)('gate membership/canais — verbos contra Synapse real
   const bobEvents: DomainEvent[] = []
 
   beforeAll(async () => {
-    for (const u of [aliceName, bobName, charlieName]) registerUser(u)
+    for (const u of [aliceName, bobName, charlieName]) await registerFresh(u)
     aliceToken = await mintToken(aliceName)
     bobToken = await mintToken(bobName)
     charlieToken = await mintToken(charlieName)

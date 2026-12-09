@@ -53,11 +53,14 @@ afterEach(() => {
 })
 
 describe('one line (§23.7 items 1 and 5)', () => {
-  it.each(['full', 'compact'] as const)('%s: attach · field · "Aa" · send (icon only), in that order; no mention button', (variant) => {
-    const { container } = mount({ variant })
+  it.each(['full', 'compact'] as const)('%s: attach · field · "Aa" · microphone or send, with no mention button', async (variant) => {
+    const { container, editor } = mount({ variant })
     const line = container.querySelector('.composer__line') as HTMLElement
-    const parts = [...line.children].map((el) => el.getAttribute('aria-label') ?? (el.classList.contains('composer__field') ? 'field' : '?'))
-    expect(parts).toEqual([copy.composer.attach, 'field', copy.composer.formatting, copy.composer.send])
+    const parts = () => [...line.children].map((el) => el.getAttribute('aria-label') ?? (el.classList.contains('composer__field') ? 'field' : '?'))
+    expect(parts()).toEqual([copy.composer.attach, 'field', copy.composer.formatting, copy.composer.voiceRecord])
+    expect(within(line).queryByRole('button', { name: copy.composer.send })).toBeNull()
+    await type(editor(), 'rascunho')
+    expect(parts()).toEqual([copy.composer.attach, 'field', copy.composer.formatting, copy.composer.send])
     expect(within(line).getByRole('button', { name: copy.composer.send }).textContent).toBe('')
     expect(within(container).queryByRole('button', { name: copy.composer.mention })).toBeNull()
     expect(container.querySelector('.composer__toolbar')).toBeNull()

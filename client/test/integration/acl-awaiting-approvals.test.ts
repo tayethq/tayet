@@ -4,7 +4,7 @@ import { MatrixGateway } from '../../src/acl/internal/matrix-client'
 import type { SearchIndex } from '../../src/acl/internal/search-index'
 import type { AclTelemetry, AwaitingApproval, DomainEvent, MessageId, OpaqueSession } from '../../src/acl'
 import { createRoom, getEvent, getRelations, HOMESERVER, invite, join, mintToken, redact, sendText, synapseReachable, whoami } from '../support/synapse'
-import { registerUser } from '../support/escrow-harness'
+import { registerFresh } from '../support/provisioning-sync'
 import { freshUsers, type FreshUser } from '../support/fresh-users'
 import { until } from '../support/until'
 import { findProtocolLeaks, OPAQUE_ID_KEYS } from '@tayet/shared/leak-scan'
@@ -111,7 +111,7 @@ describe.skipIf(!SYNAPSE)('approvals awaiting the person (ADR-099)', () => {
     person = users[1]
     const fillers = [users[2], users[3], users[4]]
     const localpart = agentLocalpart()
-    registerUser(localpart)
+    await registerFresh(localpart)
     agentToken = await mintToken(localpart)
 
     const first = new MatrixGateway(OPTS, { searchBackfill: false })

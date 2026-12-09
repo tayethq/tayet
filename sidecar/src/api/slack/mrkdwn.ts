@@ -14,6 +14,7 @@
 // Outbound (reads): rich (or the plain text) → mrkdwn, escaped; then each person of `mentions` becomes
 // `<@U…>` in place of the first `@<their current name>`, or is prefixed when the name is not found.
 import type { RichBlock, RichDoc, RichInline } from '@tayet/shared'
+import { hasGroupRich } from '../../core/group-rich'
 
 export interface MrkdwnResolve {
   // A person's current name ('' or undefined when unknown).
@@ -205,7 +206,11 @@ export function mrkdwnToRich(source: string, resolve: MrkdwnResolve): Parsed {
 
 // The plain body of a parsed text (the fallback every send carries).
 function inlinePlain(nodes: RichInline[]): string {
-  return nodes.map((n) => (n.t === 'text' || n.t === 'code' ? n.text : inlinePlain(n.children))).join('')
+  return nodes.map((n) => {
+    if (n.t === 'text' || n.t === 'code') return n.text
+    if (n.t === 'mention') return '@' + n.handle
+    return inlinePlain(n.children)
+  }).join('')
 }
 
 export function richToPlain(blocks: RichBlock[]): string {
@@ -245,6 +250,8 @@ function inlineMrkdwn(nodes: RichInline[]): string {
           return `_${inlineMrkdwn(n.children)}_`
         case 'strike':
           return `~${inlineMrkdwn(n.children)}~`
+        case 'mention':
+          return escapeMrkdwn('@' + n.handle)
         case 'link': {
           const label = inlinePlain(n.children)
           const href = escapeMrkdwn(n.href)
@@ -277,14 +284,23 @@ function blocksMrkdwn(blocks: RichBlock[]): string {
     .join('\n\n')
 }
 
+function personMentionIndex(text: string, needle: string): number {
+  for (let at = text.indexOf(needle); at >= 0; at = text.indexOf(needle, at + needle.length)) {
+    const end = at + needle.length
+    if (!/^[\p{L}\p{N}-]/u.test(text.slice(end, end + 2))) return at
+  }
+  return -1
+}
+
 // A read: the rich doc (or the plain text) as mrkdwn, the mentions as `<@U…>`.
 export function richToMrkdwn(text: string, rich: unknown, mentions: readonly string[], resolve: Pick<MrkdwnResolve, 'person'>): string {
   let out = Array.isArray(rich) && rich.length > 0 ? blocksMrkdwn(rich as RichDoc) : escapeMrkdwn(text)
+  if (Array.isArray(rich) && hasGroupRich(rich)) return out
   const prefixed: string[] = []
   for (const id of mentions) {
     const name = resolve.person(id)
     const needle = name !== undefined && name !== '' ? `@${escapeMrkdwn(name)}` : null
-    const at = needle !== null ? out.indexOf(needle) : -1
+    const at = needle !== null ? personMentionIndex(out, needle) : -1
     if (at === -1) prefixed.push(`<@${id}>`)
     else out = `${out.slice(0, at)}<@${id}>${out.slice(at + (needle as string).length)}`
   }

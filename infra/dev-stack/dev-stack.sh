@@ -682,7 +682,7 @@ ORG_MEMBER_EVENT="io.tayet.member"
 
 # Mapa `events` inteiro no createRoom: power_level_content_override SUBSTITUI o default do Synapse,
 # então citar só a chave nova baixaria m.room.power_levels & cia. de 100 para o state_default (50).
-ORG_POWER_EVENTS='{"m.room.name":50,"m.call.invite":50,"m.room.power_levels":100,"m.room.history_visibility":100,"m.room.canonical_alias":50,"m.room.avatar":50,"m.room.tombstone":100,"m.room.server_acl":100,"m.room.encryption":100,"io.tayet.member":100}'
+ORG_POWER_EVENTS='{"m.room.name":50,"m.call.invite":50,"m.room.power_levels":100,"m.room.history_visibility":100,"m.room.canonical_alias":50,"m.room.avatar":50,"m.room.tombstone":100,"m.room.server_acl":100,"m.room.encryption":100,"io.tayet.member":100,"io.tayet.policy":100,"io.tayet.organization":100,"io.tayet.group":100}'
 
 # Uma chamada de escrita de #all, com 429 honrado; ecoa o HTTP final. /invite e PUT de state caem
 # no rc_message do EMISSOR (burst 10, depois 1 a cada 5 s no default, medido): espera o retry_after
@@ -713,7 +713,12 @@ org_state_summary() {
     for my $e (@$state) {
       my ($t, $k, $c) = ($e->{type}, $e->{state_key}, $e->{content} // {});
       if    ($t eq "m.room.join_rules")  { print "joinrule $c->{join_rule}\n" }
-      elsif ($t eq "m.room.power_levels") { print "gated\n" if exists $c->{events}{"io.tayet.member"} }
+      elsif ($t eq "m.room.power_levels") {
+        my $events = $c->{events};
+        print "gated\n" if ref $events eq "HASH" && !(grep {
+          !exists $events->{$_} || encode_json($events->{$_}) ne "100"
+        } qw(io.tayet.member io.tayet.policy io.tayet.organization io.tayet.group));
+      }
       elsif ($t eq "m.room.member")      { print "member $k $c->{membership}\n" }
       elsif ($t eq "io.tayet.member" && %$c) {
         print "kind $k\n";
@@ -724,11 +729,11 @@ org_state_summary() {
     }'
 }
 
-# O mesmo power-levels com io.tayet.member fixado em 100; o resto do evento fica como está.
+# Pin the four organization state types at 100 and preserve the other power levels.
 org_power_levels_gated() {
   perl -MJSON::PP -e '
     local $/; my $c = decode_json(<STDIN>);
-    $c->{events}{"io.tayet.member"} = 100;
+    $c->{events}{$_} = 100 for qw(io.tayet.member io.tayet.policy io.tayet.organization io.tayet.group);
     print JSON::PP->new->canonical->encode($c)'
 }
 
@@ -796,7 +801,7 @@ seed_org_channel() {
 # de conta sem 1º login é aceito (200) e não a cria (o pré-check do sync_org_directory segue em 404).
 # ORG_GUESTS: fixture só do dev-stack. Contas da allowlist que ficam de fora de #all, para o tier E2E
 # ter guest nascido pelo Dex; em produção guest é quem o admin não convidou (P2).
-ORG_GUESTS="lua nic gho fal enzo joao"
+ORG_GUESTS="lua nic gho fal enzo joao lena"
 sync_org_membership() {
   local resolved room_id room token state status allowlist line mxid membership u key code body kind backfilled=0
   allowlist=$(awk '/^[[:space:]]+username:/ { gsub(/.*username:[[:space:]]*"?|"[[:space:]]*$/, ""); print }' "$SCRIPT_DIR/dex/config.yaml")
@@ -837,7 +842,7 @@ sync_org_membership() {
       "$HS_URL/_matrix/client/v3/rooms/$room/state/m.room.power_levels" | org_power_levels_gated)
     code=$(org_room_call PUT "$HS_URL/_matrix/client/v3/rooms/$room/state/m.room.power_levels" "$body" "$token")
     case "$code" in
-      2*) echo "Canal #${ORG_CHANNEL_LOCALPART}: $ORG_MEMBER_EVENT restrito ao system ✅";;
+      2*) echo "Canal #${ORG_CHANNEL_LOCALPART}: state da organização restrito ao system ✅";;
       *)  echo "ERRO: migração do power-levels devolveu HTTP $code." >&2; exit 1;;
     esac
   fi
@@ -1248,6 +1253,8 @@ cmd_up() {
   provision_user mila milapass123
   # lara: admin only for org-admin-agents.spec.ts (PLANO-ADMIN 2a-2), for the same reason as mel.
   provision_user lara larapass123
+  # cora: admin only for the page tests of org-brand.spec.ts (PLANO-ADMIN 4a-2b, F3), for the same reason as mel.
+  provision_user cora corapass123
   # caue and elza: admins only for agent-answerers.spec.ts and agent-answerers.narrow.spec.ts (ADR-121 dec. 9), for
   # the same reason as mel — each creates the agent of its spec.
   provision_user caue cauepass123
@@ -1264,6 +1271,12 @@ cmd_up() {
   # ravi: a member only for own-agent-edit.spec.ts (PLANO-ADMIN 2c-2), pre-created so the spec can mint his token
   # (the operator's routes answer him 403) before his first login; not an admin.
   provision_user ravi ravipass123
+  # dalva, ester and fabio: the trio of org-groups.spec.ts. dalva is the admin, for the same reason as mel; ester and
+  # fabio are pre-created so the spec can mint their tokens and join #all before any sign-in.
+  provision_user dalva dalvapass123
+  provision_user ester esterpass123
+  provision_user fabio fabiopass123
+  provision_user gilda gildapass123
   promote_org_admin alice
   promote_org_admin mel
   promote_org_admin rae
@@ -1273,6 +1286,7 @@ cmd_up() {
   promote_org_admin cris
   promote_org_admin iara
   promote_org_admin lara
+  promote_org_admin cora
   promote_org_admin caue
   promote_org_admin elza
   promote_org_admin jair
@@ -1281,6 +1295,8 @@ cmd_up() {
   promote_org_admin paco
   promote_org_admin raul
   promote_org_admin tina
+  promote_org_admin dalva
+  promote_org_admin gilda
   # FASE 2 — agente de custódia. Sem node_modules no host (caso CI: o runner não roda
   # `npm ci` em agent/) o serviço fica FORA do up, com aviso — nunca um container em
   # crash-loop mudo nem um up vermelho por dep de dev local.

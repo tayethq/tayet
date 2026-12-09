@@ -7,8 +7,8 @@ import type { Node as PMNode } from '@tiptap/pm/model'
 import { Placeholder } from '@tiptap/extensions'
 import Mention from '@tiptap/extension-mention'
 import type { SuggestionKeyDownProps, SuggestionOptions, SuggestionProps } from '@tiptap/suggestion'
-import type { AgentColor, AgentCommand, User, UserId } from '@tayet/client'
-import { PaperPlane, List, Plus, At, Link, Check, Close, Edit, Reply } from '../icons'
+import type { AgentColor, AgentCommand, MentionGroup, MentionGroupId, User, UserId } from '@tayet/client'
+import { PaperPlane, List, Plus, At, Link, Check, Close, Edit, Reply, Users } from '../icons'
 import { Avatar, Dialog, Field, Button } from '../primitives'
 import { initialsOf } from '../author'
 import { richExtensions } from './rich-schema'
@@ -20,6 +20,8 @@ import { AgentAvatar, agentColorOf } from '../components/AgentAvatar'
 import { isCoarsePointer } from '../narrow'
 import type { LinkRequest } from './LinkSheet'
 import type { HistoryEntry } from './history'
+import { VoiceBar, VoiceMic, VoiceStatus, type SendAttachment } from './VoiceComposer'
+import { useVoiceRecorder } from './useVoiceRecorder'
 
 // Cap on the rendered candidate rows — the picker is a quick-pick, not a roster browser (mirrors the
 // textarea Composer's MENTION_LIMIT).
@@ -42,12 +44,13 @@ type CommandItem = {
   agentName: string
   agentColor: AgentColor
 }
-type SuggestItem = MentionItem | CommandItem
+type GroupItem = { kind: 'group'; id: MentionGroupId; handle: string; name: string; count: number }
+type SuggestItem = MentionItem | CommandItem | GroupItem
 // The command the composer hands to onSend with the body (ADR-093 dec. 7): data, never parsed from text.
 export type ComposerCommand = { agent: UserId; name: string }
 // The attrs of the mention node (all model-only, never in the DOM). `command`/`hint` set = the command chip
 // (§21.1 item 7): `id` is then the agent and `label` the agent's name.
-type MentionAttrs = { id: UserId; label: string; command?: string; hint?: string }
+type MentionAttrs = { id?: UserId; group?: MentionGroupId; label: string; command?: string; hint?: string }
 // The popup state mirrored from the imperative suggestion plugins into React (workspace.md §21.1 item 1: one
 // popup, two contents). null = closed.
 type SuggestState = {
@@ -76,6 +79,7 @@ const TayetMention = Mention.extend({
       label: { default: null, parseHTML: () => null, renderHTML: () => ({}) },
       command: { default: null, parseHTML: () => null, renderHTML: () => ({}) },
       hint: { default: null, parseHTML: () => null, renderHTML: () => ({}) },
+      group: { default: null, parseHTML: () => null, renderHTML: () => ({}) },
     }
   },
 }).configure({
@@ -93,7 +97,15 @@ const TayetMention = Mention.extend({
 function collectMentions(editor: Editor): UserId[] {
   const ids = new Set<UserId>()
   editor.state.doc.descendants((node) => {
-    if (node.type.name === 'mention' && node.attrs.id && !node.attrs.command) ids.add(node.attrs.id as UserId)
+    if (node.type.name === 'mention' && node.attrs.id && !node.attrs.command && !node.attrs.group) ids.add(node.attrs.id as UserId)
+  })
+  return [...ids]
+}
+
+function collectGroups(editor: Editor): MentionGroupId[] {
+  const ids = new Set<MentionGroupId>()
+  editor.state.doc.descendants((node) => {
+    if (node.type.name === 'mention' && node.attrs.group) ids.add(node.attrs.group as MentionGroupId)
   })
   return [...ids]
 }
@@ -186,7 +198,10 @@ export function shiftEnterSplit(editor: Editor): boolean {
 export function RichComposer({
   onSend,
   onSendAttachment,
+  voiceScope,
   users,
+  groups,
+  activeMemberIds,
   commands,
   replyingTo,
   onCancelReply,
@@ -206,13 +221,16 @@ export function RichComposer({
   history,
 }: ComposerModeProps & {
   // `command`: the picked `/` command (ADR-093 dec. 7), handed as data with the body — absent otherwise.
-  onSend: (body: ComposeResult, mentions: UserId[], command?: ComposerCommand) => void
+  onSend: (body: ComposeResult, mentions: UserId[], command?: ComposerCommand, groups?: MentionGroupId[]) => void
   // Attachment: mesma assinatura do Composer. Ausente = sem botão de anexo (espelha o textarea, que
   // só mostra o + quando o call-site passa o handler). A UI nunca nomeia o msgtype (P1 — a ACL infere).
-  onSendAttachment?: (file: File) => void
+  onSendAttachment?: SendAttachment
+  voiceScope?: string
   // Membros do canal, pro picker de menção (mesma prop do Composer textarea). Ausente = o @ não abre
   // picker (paridade com o textarea). A UI carrega só User/UserId opaco — nunca um mxid (P1).
   users?: User[]
+  groups?: MentionGroup[]
+  activeMemberIds?: ReadonlySet<UserId>
   // ADR-093 (Proposto), PLANO-AGENTES §0.3.24 item 1: the open conversation's commands, as the ACL orders
   // them (listCommands, then commands.changed). The popup filters by prefix and never reorders. Absent or
   // empty → `/` never opens the popup (§21.1 item 10).
@@ -246,6 +264,14 @@ export function RichComposer({
   const inline = onSave !== undefined
   const bottomEdit = editTarget !== undefined
   const editing = inline || bottomEdit
+  const canRecord = !!onSendAttachment && !editing
+  const voice = useVoiceRecorder(voiceScope, canRecord && !disabled)
+  const focusAfterVoice = useRef(false)
+  const voiceVisible = 'elapsed' in voice.state || voice.state.kind === 'preview'
+  const dismissVoice = () => {
+    focusAfterVoice.current = true
+    voice.discard()
+  }
   const editingRef = useRef(editing)
   editingRef.current = editing
   const narrowRef = useRef(narrow)
@@ -288,6 +314,8 @@ export function RichComposer({
   // the live value through a ref (same stale-closure guard as sendRef).
   const usersRef = useRef<User[] | undefined>(users)
   usersRef.current = users
+  const groupsRef = useRef(groups)
+  groupsRef.current = groups
   const commandsRef = useRef<AgentCommand[] | undefined>(commands)
   commandsRef.current = commands
   // §0.3.24 item 2: `/` opens the popup only as the first character of an empty composer in send mode, and
@@ -360,6 +388,7 @@ export function RichComposer({
   const pick = (state: SuggestState, item: SuggestItem): void => {
     reopenRef.current = false
     if (item.kind === 'mention') state.command({ id: item.id, label: item.label })
+    else if (item.kind === 'group') state.command({ group: item.id, label: item.handle })
     else
       state.command({
         id: item.agent,
@@ -413,16 +442,24 @@ export function RichComposer({
             if (editingRef.current || walking(state.doc)) return false
             return !!state.doc.resolve(range.from).parent.type.contentMatch.matchType(state.schema.nodes.mention!)
           },
-          items: ({ query }): MentionItem[] =>
-            (usersRef.current ?? [])
-              .filter((u) => u.displayName.toLowerCase().includes(query.toLowerCase()))
+          items: ({ query }): SuggestItem[] => {
+            const match = query.toLowerCase()
+            const people = (usersRef.current ?? [])
+              .filter((u) => u.displayName.toLowerCase().includes(match))
               .slice(0, MENTION_LIMIT)
-              .map((u) => {
+              .map((u): MentionItem => {
                 const agent = agentColorOf(u)
                 return agent !== undefined
                   ? { kind: 'mention', id: u.id, label: u.displayName, agent }
                   : { kind: 'mention', id: u.id, label: u.displayName }
-              }),
+              })
+            const matchingGroups = (groupsRef.current ?? [])
+              .filter((g) => g.active && (g.handle.includes(match) || g.name.toLowerCase().includes(match)))
+              .sort((a, b) => a.handle < b.handle ? -1 : a.handle > b.handle ? 1 : 0)
+              .slice(0, MENTION_LIMIT)
+              .map(({ id, handle, name, members }): GroupItem => ({ kind: 'group', id, handle, name, count: members.length }))
+            return [...people, ...matchingGroups]
+          },
           render: () => popupRenderer('mention'),
         },
         {
@@ -511,6 +548,7 @@ export function RichComposer({
       },
     },
     onUpdate: ({ editor: e }) => {
+      voice.clearNote()
       if (!e.isEmpty) return
       pastedRef.current = false
       walk.current = { index: -1, shown: null, brought: false }
@@ -520,12 +558,20 @@ export function RichComposer({
     shouldRerenderOnTransaction: true,
   })
 
+  useLayoutEffect(() => {
+    if (!voiceVisible && focusAfterVoice.current && editor) {
+      focusAfterVoice.current = false
+      editor.view.dom.focus()
+    }
+  }, [editor, voiceVisible])
+
   // Submit the RICH body (ADR-051 PR-5): editorToComposeResult carries the plain fallback (getText,
   // one '\n' per block — the textarea's Shift+Enter contract) plus a RichDoc when formatted. Empty →
   // no-op (both modes). In EDIT mode it hands the body to onSave (editMessage carries no mentions, so
   // collectMentions is skipped); otherwise it sends and clears — the opaque mention UserIds ride
   // collectMentions, never the body (P1).
   const submit = (): void => {
+    voice.clearNote()
     if (!editor) return
     const body = editorToComposeResult(editor)
     if (!body.text) return
@@ -541,9 +587,13 @@ export function RichComposer({
     }
     // ADR-093 dec. 7: the chip leaves as data — `{ agent, name }` beside the body, whose text starts with
     // "/nome"; mentions typed in the arguments stay mentions.
-    const command = commandOf(editor)
-    if (command && commandTextSeparated(body.text, command.name)) onSend(body, collectMentions(editor), command)
-    else onSend(body, collectMentions(editor))
+    const chip = commandOf(editor)
+    const command = chip && commandTextSeparated(body.text, chip.name) ? chip : undefined
+    const mentions = collectMentions(editor)
+    const selectedGroups = collectGroups(editor)
+    if (selectedGroups.length) onSend(body, mentions, command, selectedGroups)
+    else if (command) onSend(body, mentions, command)
+    else onSend(body, mentions)
     editor.commands.clearContent()
     pastedRef.current = false
   }
@@ -737,6 +787,7 @@ export function RichComposer({
   // Attachment picker: mesmo handler do textarea — passa o File cru pro call-site, que deixa a ACL
   // inferir o msgtype (P1). Reseta o value pra permitir re-escolher o mesmo arquivo.
   const pickFile = (e: ChangeEvent<HTMLInputElement>): void => {
+    voice.clearNote()
     const file = e.target.files?.[0]
     if (file) onSendAttachment?.(file)
     e.target.value = ''
@@ -759,7 +810,7 @@ export function RichComposer({
         >
           {suggest.items.map((item, i) => (
             <li
-              key={item.kind === 'command' ? `${item.agent} ${item.name}` : item.id}
+              key={item.kind === 'command' ? `${item.agent} ${item.name}` : `${item.kind} ${item.id}`}
               id={optionId(i)}
               role="option"
               aria-selected={i === suggest.index}
@@ -788,6 +839,15 @@ export function RichComposer({
                   <AgentAvatar color={item.agentColor} size="gestao" />
                   <span className="composer__suggest-agent">{item.agentName}</span>
                 </>
+              ) : item.kind === 'group' ? (
+                <>
+                  <span className="composer__group-tile" aria-hidden="true"><Users size={12} /></span>
+                  <span className="composer__group-label">
+                    <span className="composer__group-handle">@{item.handle}</span>
+                    <span className="composer__group-name">{item.name}</span>
+                  </span>
+                  <span className="composer__group-count">{t('composer.groupMembers', { n: item.count })}</span>
+                </>
               ) : (
                 <>
                   {item.agent !== undefined ? (
@@ -806,7 +866,7 @@ export function RichComposer({
   )
 
   const input = (
-    <div className="composer__field">
+    <div className="composer__field" hidden={voiceVisible}>
       <EditorContent editor={editor} className="composer__input composer__input--rich" />
     </div>
   )
@@ -898,6 +958,13 @@ export function RichComposer({
       <input type="file" className="composer__file" onChange={pickFile} disabled={disabled} />
     </label>
   )
+  const microphone = canRecord && <VoiceMic narrow={narrow} disabled={!!disabled || voice.state.kind === 'requesting'} start={voice.start} />
+  const voiceBar = voiceVisible && (
+    <VoiceBar recorder={voice} narrow={narrow} compact={compact} onDiscard={dismissVoice} onSend={(file, metadata) => {
+      dismissVoice()
+      onSendAttachment?.(file, metadata)
+    }} />
+  )
   const actions = (
     <div className="composer__actions">
       <div className="composer__actions-left">
@@ -913,18 +980,21 @@ export function RichComposer({
           <At />
         </button>
       </div>
-      <Button
-        variant="fill"
-        size="cotidiano"
-        className="composer__send"
-        onClick={submit}
-        disabled={disabled || !editor?.getText().trim()}
-        aria-label={compact ? t('composer.send') : undefined}
-        title={t('composer.send')}
-      >
-        {!compact && t('composer.send')}
-        <PaperPlane />
-      </Button>
+      <div className="composer__actions-right">
+        {microphone}
+        <Button
+          variant="fill"
+          size="cotidiano"
+          className="composer__send"
+          onClick={submit}
+          disabled={disabled || !editor?.getText().trim()}
+          aria-label={compact ? t('composer.send') : undefined}
+          title={t('composer.send')}
+        >
+          {!compact && t('composer.send')}
+          <PaperPlane />
+        </Button>
+      </div>
     </div>
   )
 
@@ -1027,6 +1097,16 @@ export function RichComposer({
     </div>
   )
 
+  const outsideLines = !editing && editor && groups?.length ? collectGroups(editor).flatMap((id) => {
+    const group = groups.find((g) => g.id === id && g.active)
+    if (!group) return []
+    const n = group.members.filter((member) => !activeMemberIds?.has(member)).length
+    return n > 0 ? [<div key={id}>{t('composer.groupOutside', { n, handle: group.handle })}</div>] : []
+  }) : []
+  const groupWarning = outsideLines.length > 0 ? (
+    <div className="composer__group-warning" role="status">{outsideLines}</div>
+  ) : null
+
   // ── The narrow window (workspace.md §23.7 items 1, 2 and 5; PLANO-MOBILE §0.15). One line inside the card:
   // attach (+) · field · "Aa" · send (primary, icon only); no mention button. Above the line, inside the card,
   // the bands: reply, edit, formatting. Editing: attach goes, send becomes "Salvar". The same for the
@@ -1044,10 +1124,10 @@ export function RichComposer({
       </button>
     )
     const empty = !editor?.getText().trim()
-    return (
+    const card = (
       <div className={['composer composer--narrow', compact && 'composer--compact', bottomEdit && 'composer--editing'].filter(Boolean).join(' ')}>
-        {popup}
-        {!compact && !bottomEdit && replyingTo && (
+        {!voiceVisible && popup}
+        {!voiceVisible && !compact && !bottomEdit && replyingTo && (
           <div className="composer__band composer__reply" role="status">
             <Reply />
             <span className="composer__band-text">
@@ -1068,8 +1148,9 @@ export function RichComposer({
             {close(t('composer.cancelEdit'), onCancelEdit)}
           </div>
         )}
-        {formatOpen && toolbar}
-        <div className="composer__line">
+        {!voiceVisible && formatOpen && toolbar}
+        {voiceBar}
+        <div className="composer__line" hidden={voiceVisible}>
           {!bottomEdit && attach}
           {input}
           <button
@@ -1084,21 +1165,24 @@ export function RichComposer({
           >
             {GLYPH.formatToggle}
           </button>
-          <Button
-            variant="fill"
-            size="cotidiano"
-            className="composer__send"
-            onClick={submit}
-            disabled={disabled || empty}
-            aria-label={bottomEdit ? t('composer.editSave') : t('composer.send')}
-            title={bottomEdit ? t('composer.editSave') : t('composer.send')}
-          >
-            {bottomEdit ? <Check size={20} /> : <PaperPlane />}
-          </Button>
+          {empty && microphone ? microphone : (
+            <Button
+              variant="fill"
+              size="cotidiano"
+              className="composer__send"
+              onClick={submit}
+              disabled={disabled || empty}
+              aria-label={bottomEdit ? t('composer.editSave') : t('composer.send')}
+              title={bottomEdit ? t('composer.editSave') : t('composer.send')}
+            >
+              {bottomEdit ? <Check size={20} /> : <PaperPlane />}
+            </Button>
+          )}
         </div>
-        {!onOpenLink && linkDialogEl}
+        {!voiceVisible && !onOpenLink && linkDialogEl}
       </div>
     )
+    return <div className="composer-region">{card}{groupWarning}<VoiceStatus note={voice.note} /></div>
   }
 
   // Edit mode (ADR-051 PR-5b): toolbar + editor + Save/Cancel, no action-row, no reply banner, no
@@ -1116,14 +1200,16 @@ export function RichComposer({
 
   // Ambos os variants: MESMA estrutura (reply banner / toolbar / input / action-row). O compact
   // (thread, workspace.md §12 item 6) difere no placeholder e no send icon-only.
-  return (
+  const card = (
     <div className={compact ? 'composer composer--compact' : 'composer'}>
-      {popup}
-      {replyBanner}
-      {toolbar}
+      {!voiceVisible && popup}
+      {!voiceVisible && replyBanner}
+      {!voiceVisible && toolbar}
+      {voiceBar}
       {input}
-      {actions}
-      {linkDialogEl}
+      {!voiceVisible && actions}
+      {!voiceVisible && linkDialogEl}
     </div>
   )
+  return <div className="composer-region">{card}{groupWarning}<VoiceStatus note={voice.note} /></div>
 }

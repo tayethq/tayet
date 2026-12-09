@@ -4,11 +4,11 @@ import { QUIM, RITA } from './fixtures/users'
 import { ConsoleLedger, FIRST_LOGIN_404, recognizedSet404 } from './support/console'
 import { signIn } from './support/login'
 import { liftSendLimit } from './support/server-facts'
-import { conversations, dmWith, highlighted, messages, search, searchResults, send, startDm, threadPanel } from './support/workspace'
+import { conversations, dmWith, highlighted, messages, orgChannel, search, searchResults, send, startDm, threadPanel, title } from './support/workspace'
 import { expectNoProtocolLeak } from './support/assertions'
 import { deleteSharedRooms } from './support/rooms'
 import { searchStoreFacts } from './support/search-store'
-import { APP, COMPOSER, LIST, NEW_CONVERSATION, SEARCH, THREAD, TIMELINE } from './support/labels'
+import { COMPOSER, LIST, NEW_CONVERSATION, SEARCH, THREAD, TIMELINE } from './support/labels'
 // ADR-074 + manifest workspace.md §8: local message search, end to end. rita (A) writes; quim (B)
 // searches and jumps — the spec's own Dex pair (fixtures/users.ts, one pair per spec). The DM has 35
 // messages: rita's 34 (the target FIRST, meant to fall outside the initial sync's 30 after quim reloads —
@@ -85,7 +85,7 @@ test('search: find a message, jump to it from another conversation; a thread rep
       await expect(panel.getByRole('log', { name: THREAD.replies })).toContainText(replyText)
       await expect(messages(pageB).getByRole('button', { name: TIMELINE.replies(1) })).toBeVisible({ timeout: 60_000 })
       await pageB.reload()
-      await expect(pageB.getByRole('heading', { name: APP.title, level: 1 })).toBeVisible()
+      await expect(title(pageB)).toBeVisible()
       await dmWith(pageB, RITA_NAME).click()
       await expect(messages(pageB)).toContainText(rootText)
       // Measured, not asserted (PLANO-RELEASE-PUBLICA §8.45): the initial /sync brings 30 events (limited),
@@ -221,7 +221,7 @@ test('search index survives a reload with history blocked (ADR-074 D3)', async (
         return route.abort()
       })
       await pageB.reload()
-      await expect(pageB.getByRole('heading', { name: APP.title, level: 1 })).toBeVisible()
+      await expect(title(pageB)).toBeVisible()
       await search(pageB, `alvo${ts}`)
       const results = searchResults(pageB)
       await expect(results.getByRole('heading', { name: '1 resultado' })).toBeVisible({ timeout: 30_000 })
@@ -240,6 +240,71 @@ test('search index survives a reload with history blocked (ADR-074 D3)', async (
       // The client does not retry a failed history request, and only quim's conversations ask for history.
       expect(Math.max(0, ...counts), `aborted requests per conversation: ${JSON.stringify(counts)}`).toBeLessThanOrEqual(1)
       expect(counts.length, `conversations with an aborted request: ${counts.length}`).toBeLessThanOrEqual(CONVERSATIONS)
+    })
+
+    console.log(`[e2e] console A: ${JSON.stringify(consoleA.observed())}`)
+    console.log(`[e2e] console B: ${JSON.stringify(consoleB.observed())}`)
+    consoleA.expectClean()
+    consoleB.expectClean()
+  } finally {
+    await ctxA.close()
+    await ctxB.close()
+  }
+})
+
+// The focused, empty field shows its hint line above the list; a press that takes the focus away must not
+// move the list before it ends, or the release lands on another element and the row's click is lost
+// (fix/search-hint-click, forks SH1/SH2). quim has two conversations: the org channel and the DM with rita.
+test('a click on a conversation opens it while the empty search is focused (the hint holds the list still)', async ({ browser }) => {
+  test.setTimeout(150_000)
+  const ctxA = await browser.newContext()
+  const ctxB = await browser.newContext()
+  // Boots: rita 1 (login); quim 1 (login).
+  const consoleA = new ConsoleLedger('rita', [...FIRST_LOGIN_404, ...recognizedSet404(1)])
+  const consoleB = new ConsoleLedger('quim', [...FIRST_LOGIN_404, ...recognizedSet404(1)])
+  try {
+    const pageA = await ctxA.newPage()
+    const pageB = await ctxB.newPage()
+    consoleA.watch(pageA, 'A')
+    consoleB.watch(pageB, 'B')
+    const field = pageB.getByRole('textbox', { name: SEARCH.field })
+    const hint = pageB.getByText(SEARCH.hint, { exact: true })
+    const header = pageB.getByRole('main').getByRole('heading', { level: 2 })
+
+    await test.step('1. rita opens a DM with quim; quim opens the org channel', async () => {
+      await signIn(pageA, RITA)
+      await signIn(pageB, QUIM)
+      await startDm(pageA, QUIM_NAME)
+      await expect(dmWith(pageB, RITA_NAME)).toBeVisible({ timeout: 60_000 })
+      await orgChannel(pageB).click()
+      await expect(header).toHaveText(LIST.orgChannel)
+    })
+
+    await test.step('2. the empty search focused, its hint shown: a mouse click on the DM opens it', async () => {
+      await pageB.keyboard.press('ControlOrMeta+k')
+      await expect(field).toBeFocused()
+      await expect(field).toHaveValue('')
+      await expect(hint).toBeVisible()
+      await dmWith(pageB, RITA_NAME).click()
+      await expect(header).toHaveText(RITA_NAME)
+      await expect(hint).toHaveCount(0)
+    })
+
+    await test.step('3. the org channel\'s options opened and closed by keyboard (focus lands on the search): a mouse click on it opens it', async () => {
+      const more = conversations(pageB).getByRole('button', { name: LIST.options(LIST.orgChannel.slice(1)), exact: true })
+      await orgChannel(pageB).focus()
+      await pageB.keyboard.press('Tab')
+      await expect(more).toBeFocused()
+      await pageB.keyboard.press('Enter')
+      const menu = pageB.getByRole('menu', { name: LIST.options(LIST.orgChannel.slice(1)), exact: true })
+      await expect(menu).toBeVisible()
+      await pageB.keyboard.press('Tab')
+      await expect(menu).toHaveCount(0)
+      await expect(field).toBeFocused()
+      await expect(hint).toBeVisible()
+      await orgChannel(pageB).click()
+      await expect(header).toHaveText(LIST.orgChannel)
+      await expect(hint).toHaveCount(0)
     })
 
     console.log(`[e2e] console A: ${JSON.stringify(consoleA.observed())}`)

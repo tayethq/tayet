@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { createAcl } from '../../src/acl'
 import type { Acl, AclTelemetry, Channel, DomainEvent, RosterEntry } from '../../src/acl'
 import { createRoom, HOMESERVER, invite, join, mintToken, synapseReachable, whoami } from '../support/synapse'
-import { registerUser } from '../support/escrow-harness'
+import { registerFresh } from '../support/provisioning-sync'
 import { freshUsers, type FreshUser } from '../support/fresh-users'
 import { admitToOrg } from '../support/org-membership'
 
@@ -75,7 +75,7 @@ describe.skipIf(!SYNAPSE)('gate do kind de agente — prefixo reservado, member 
     ;[member, guest] = await freshUsers(['agkm', 'agkg'])
     await admitToOrg(member.token)
     const localpart = agentLocalpart()
-    registerUser(localpart)
+    await registerFresh(localpart)
     const agentToken = await mintToken(localpart)
     agentMxid = await whoami(agentToken)
     const res = await fetch(`${HOMESERVER}/_matrix/client/v3/profile/${encodeURIComponent(agentMxid)}/displayname`, {

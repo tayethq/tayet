@@ -31,8 +31,8 @@ export function BottomSheet({
   padding?: 'actions' | 'form'
   // The panel, for a caller that measures it (the held row's scroll).
   panelRef?: { current: HTMLDivElement | null }
-  // What takes the first focus and what Tab walks: the buttons (actions) or the fields and buttons (a form).
-  focus?: 'button' | 'field'
+  // First focus lands on a button, a field, or the panel itself (a detail without controls).
+  focus?: 'button' | 'field' | 'panel'
   // A confirmation that interrupts a destructive action is announced as an alert, as in the Dialog.
   role?: 'dialog' | 'alertdialog'
   // Another sheet is over this one: it stays mounted (its stack entry, the focus it returns) but neither it nor
@@ -44,11 +44,12 @@ export function BottomSheet({
   const back = useRef(returnFocus)
   back.current = returnFocus
   const selector = focus === 'field' ? TRAP_FIELDS : TRAP_BUTTONS
-  const form = useRef(focus === 'field')
+  const initialFocus = useRef(focus)
   useLayoutEffect(() => {
     const panel = ownRef.current
-    if (!(form.current && panel?.contains(document.activeElement)))
-      panel?.querySelector<HTMLElement>(form.current ? 'input:not([disabled])' : TRAP_BUTTONS)?.focus()
+    if (initialFocus.current === 'panel') panel?.focus()
+    else if (!(initialFocus.current === 'field' && panel?.contains(document.activeElement)))
+      panel?.querySelector<HTMLElement>(initialFocus.current === 'field' ? 'input:not([disabled])' : TRAP_BUTTONS)?.focus()
     return () => {
       if (back.current?.isConnected) back.current.focus()
     }
@@ -68,7 +69,11 @@ export function BottomSheet({
         role={role}
         aria-modal="true"
         aria-label={ariaLabel}
-        onKeyDown={(e) => trapFocusKeyDown(e, ownRef.current, onClose, selector)}
+        tabIndex={focus === 'panel' ? -1 : undefined}
+        onKeyDown={(e) => {
+          if (focus === 'panel' && e.key === 'Tab' && e.target === e.currentTarget) e.preventDefault()
+          trapFocusKeyDown(e, ownRef.current, onClose, selector)
+        }}
       >
         {children}
       </div>

@@ -44,7 +44,9 @@ describe('RFC 8291 encryption', () => {
 function keyPair(): { d: string; pub: string } {
   const ecdh = createECDH('prime256v1')
   ecdh.generateKeys()
-  return { d: ecdh.getPrivateKey('base64url'), pub: ecdh.getPublicKey('base64url') }
+  // getPrivateKey drops leading zero bytes (about 1 in 256 keys has 31); vapidKeys wants exactly 32.
+  const d = ecdh.getPrivateKey()
+  return { d: Buffer.concat([Buffer.alloc(32 - d.length), d]).toString('base64url'), pub: ecdh.getPublicKey('base64url') }
 }
 
 describe('VAPID', () => {

@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import type { AddressInfo } from 'node:net'
 import type { Server } from 'node:http'
 import { createOrgServer } from '../../src/server.ts'
+import { createGroups } from '../../src/groups.ts'
 import { createProfile } from '../../src/profile.ts'
 import { jsonlAudit } from '../../src/audit.ts'
 import { masAdmin } from '../../src/mas-admin.ts'
@@ -72,6 +73,7 @@ async function start(opts: { resume?: boolean } = {}): Promise<void> {
     sleep,
   })
   server = createOrgServer({
+    groups: createGroups({ masAdmin: admin, synapse, audit, serverName: SERVER, asSystem }),
     profile: createProfile({ masAdmin: admin, synapse, audit, serverName: SERVER, storeDir: dir }),
     introspector: fakeIntrospector(fake),
     audit,

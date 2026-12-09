@@ -85,10 +85,17 @@ describe('createPeopleClient — create with an operator and the policy (ADR-120
 
 // The fake-client idiom of org-channel-people-changed.test.ts: wireEvents on a recording fake, then drive the
 // captured handlers. `policy` is the content of the policy state in #all (undefined: no event).
-function harness(opts: { policy?: Record<string, unknown>; joined?: boolean; people?: Partial<PeopleClient> } = {}) {
+function harness(opts: { policy?: Record<string, unknown>; sender?: string; joined?: boolean; people?: Partial<PeopleClient> } = {}) {
   let policy = opts.policy
+  let sender = opts.sender ?? '@system:tayet.local'
   let joined = opts.joined ?? true
-  const policyEvent = () => ({ getType: () => POLICY, getStateKey: () => '', getContent: () => policy ?? {}, getRoomId: () => ORG })
+  const policyEvent = () => ({
+    getType: () => POLICY,
+    getStateKey: () => '',
+    getContent: () => policy ?? {},
+    getSender: () => sender,
+    getRoomId: () => ORG,
+  })
   const room = {
     roomId: ORG,
     getMyMembership: () => (joined ? 'join' : 'leave'),
@@ -122,6 +129,9 @@ function harness(opts: { policy?: Record<string, unknown>; joined?: boolean; peo
   return {
     gateway,
     changed,
+    setSender: (value: string) => {
+      sender = value
+    },
     // The stream brings a policy event: the store moves first, as the SDK does, then RoomState.events fires.
     syncPolicy: (content: Record<string, unknown>) => {
       policy = content
@@ -144,6 +154,20 @@ describe('the ACL over the policy (ADR-120 dec. 2; N1, N2)', () => {
     [{ agents: 'members', note: 'x' }, 'admins'],
   ])('getAgentPolicy: #all holds %j → %s', (policy, expected) => {
     expect(harness({ policy }).gateway.getAgentPolicy()).toBe(expected)
+  })
+
+  it.each([ME, '@system:other.test'])('getAgentPolicy: a policy from %s reads admins', (sender) => {
+    expect(harness({ policy: { agents: 'members' }, sender }).gateway.getAgentPolicy()).toBe('admins')
+  })
+
+  it('agentPolicy.changed reports admins when the policy sender changes from system to a member', () => {
+    const policy = { agents: 'members' }
+    const h = harness({ policy })
+    expect(h.gateway.getAgentPolicy()).toBe('members')
+    h.syncPolicy(policy)
+    h.setSender(ME)
+    h.syncPolicy(policy)
+    expect(h.changed).toEqual(['members', 'admins'])
   })
 
   it('a guest (no #all joined) always reads admins, with no event in the store or with members', () => {
@@ -186,6 +210,15 @@ describe('the ACL over the policy (ADR-120 dec. 2; N1, N2)', () => {
     h.syncPolicy({ agents: 'members' })
     expect(h.gateway.getAgentPolicy()).toBe('members')
     expect(h.changed).toEqual(['members', 'admins', 'members'])
+  })
+
+  it('a policy event from another sender clears the locally written policy', async () => {
+    const h = harness({ policy: { agents: 'admins' }, people: answering(200, { agents: 'members' }).client })
+    await h.gateway.setAgentPolicy('members')
+    expect(h.gateway.getAgentPolicy()).toBe('members')
+    h.setSender(ME)
+    h.syncPolicy({ agents: 'members' })
+    expect(h.gateway.getAgentPolicy()).toBe('admins')
   })
 
   it('setAgentPolicy: 403 closes the surface; 502 and the network are PeopleUnavailableError; 400 rejects; none reports', async () => {

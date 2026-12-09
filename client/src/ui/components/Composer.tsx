@@ -1,4 +1,5 @@
-import type { AgentColor, AgentCommand, User, UserId } from '@tayet/client'
+import type { SendAttachment } from '../composer/VoiceComposer'
+import type { AgentColor, AgentCommand, MentionGroup, MentionGroupId, User, UserId } from '@tayet/client'
 import type { ComposeResult } from '../compose'
 import { RichComposer, type ComposerCommand, type ComposerModeProps } from '../composer/RichComposer'
 
@@ -11,6 +12,7 @@ import { RichComposer, type ComposerCommand, type ComposerModeProps } from '../c
 export function Composer({
   onSend,
   onSendAttachment,
+  voiceScope,
   users,
   commands,
   replyingTo,
@@ -20,11 +22,14 @@ export function Composer({
   placeholder,
   ...mode
 }: ComposerModeProps & {
-  onSend: (body: ComposeResult, mentions: UserId[], command?: ComposerCommand) => void
-  onSendAttachment?: (file: File) => void
+  onSend: (body: ComposeResult, mentions: UserId[], command?: ComposerCommand, groups?: MentionGroupId[]) => void
+  onSendAttachment?: SendAttachment
+  voiceScope?: string
   // The channel's members, for the @-mention picker (ADR-037 M2b). Optional — a mount without it
   // never opens the picker. The UI carries only opaque User/UserId — never an mxid (P1).
   users?: User[]
+  groups?: MentionGroup[]
+  activeMemberIds?: ReadonlySet<UserId>
   // ADR-093 (Proposto): the conversation's `/` commands for the suggestion popup (PLANO-AGENTES §0.3.24 item 1).
   commands?: AgentCommand[]
   // Reply mode (PLANO-FASE-1-REPLY §4 commit 6): a clean-domain indicator of the reply target (display
@@ -42,6 +47,7 @@ export function Composer({
     <RichComposer
       onSend={onSend}
       onSendAttachment={onSendAttachment}
+      voiceScope={voiceScope}
       users={users}
       commands={commands}
       replyingTo={replyingTo}
