@@ -16,6 +16,7 @@ import type {
   MentionGroup,
   MentionGroupDraft,
   MentionGroupId,
+  SendOpts,
   Message,
   MessageId,
   MyProfile,
@@ -411,7 +412,7 @@ export function Workspace({
   // ADR-082: while the account surface is open, the state lives there; closed, in the banner.
   resetStatus?: ResetStatus
   onSelectChannel: (id: ChannelId) => void
-  onSend: (body: ComposeResult, mentions: UserId[], command?: ComposerCommand, groups?: MentionGroupId[]) => void
+  onSend: (body: ComposeResult, mentions: UserId[], command?: ComposerCommand, chips?: SendOpts['chips']) => void
   onSendAttachment?: SendAttachment
   onRetry?: (message: Message) => void
   // ADR-091 dec. 14: answer an approval card with one of its options (useChat → acl.answerApproval).
@@ -425,7 +426,7 @@ export function Workspace({
   onLoadOlder?: () => void
   onOpenThread?: (message: Message) => void
   onCloseThread?: () => void
-  onSendThread?: (body: ComposeResult, mentions: UserId[], command?: ComposerCommand, groups?: MentionGroupId[]) => void
+  onSendThread?: (body: ComposeResult, mentions: UserId[], command?: ComposerCommand, chips?: SendOpts['chips']) => void
   onSendThreadAttachment?: SendAttachment
   // The window is below the width breakpoint and the shell is a stack:
   // one screen at a time — the list, the conversation, the thread. App reads the width; the

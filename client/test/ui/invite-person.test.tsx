@@ -7,6 +7,7 @@ import { PeopleUnavailableError, PersonExistsError } from '../../src/acl'
 import type { Channel, ChannelId, NewPerson, Person, PersonInvite, UserId } from '../../src/acl'
 import { findProtocolLeaksInText } from '@tayet/shared/leak-scan'
 import { copy, fill } from '../support/copy'
+import { expectForwardTab, expectFieldWrap } from '../support/modal-tab'
 
 // Dialog "Convidar pessoa" e os confirms (manifesto account-access.md §9.1, §9.2 g), um it por estado
 // do artboard. Fixtures com shape de protocolo de propósito: nunca chegam ao DOM.
@@ -55,6 +56,24 @@ afterEach(() => {
 })
 
 describe('InvitePersonDialog', () => {
+  it('wraps between Fechar and Convidar and lets Tab reach Nome', () => {
+    const { ui, fillForm } = open()
+    fillForm()
+    const dialog = within(ui.getByRole('dialog'))
+    const first = dialog.getByRole('button', { name: 'Fechar' })
+    const last = dialog.getByRole('button', { name: 'Convidar' })
+    const name = dialog.getByRole('textbox', { name: 'Nome' })
+
+    expect([first, last].some((control) => control.matches('input[type="radio"]'))).toBe(false)
+    last.focus()
+    expect(fireEvent.keyDown(last, { key: 'Tab' })).toBe(false)
+    expect(document.activeElement).toBe(first)
+    expect(fireEvent.keyDown(first, { key: 'Tab', shiftKey: true })).toBe(false)
+    expect(document.activeElement).toBe(last)
+    expectForwardTab(first, name)
+    expectFieldWrap(name, last)
+  })
+
   it('editando: a ordem do artboard; canais sem DM e sem #all; a ajuda muda com o tipo', () => {
     const { ui } = open()
     const text = ui.container.textContent ?? ''

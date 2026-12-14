@@ -2,7 +2,7 @@ import type { MentionGroupId, RichDoc, RichInline } from '../domain'
 import { MENTION_GROUP_HANDLE, MENTION_GROUPS_MARKER, MENTION_GROUPS_MAX } from './product-events'
 
 type GroupMark = { id: string; handle: string }
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+export const MENTION_GROUP_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 export function readMentionGroupsMarker(content: Record<string, unknown>): GroupMark[] {
   const value = content[MENTION_GROUPS_MARKER]
@@ -13,7 +13,7 @@ export function readMentionGroupsMarker(content: Record<string, unknown>): Group
     const proto: unknown = Object.getPrototypeOf(entry)
     if (proto !== Object.prototype && proto !== null) continue
     const { id, handle } = entry as Record<string, unknown>
-    if (typeof id !== 'string' || !UUID.test(id) || typeof handle !== 'string' || !MENTION_GROUP_HANDLE.test(handle)) continue
+    if (typeof id !== 'string' || !MENTION_GROUP_UUID.test(id) || typeof handle !== 'string' || !MENTION_GROUP_HANDLE.test(handle)) continue
     if (groups.some((g) => g.id === id || g.handle === handle)) continue
     groups.push({ id, handle })
     if (groups.length === MENTION_GROUPS_MAX) break
@@ -21,13 +21,14 @@ export function readMentionGroupsMarker(content: Record<string, unknown>): Group
   return groups
 }
 
-function mapBlocks(doc: RichDoc, paragraph: (nodes: RichInline[]) => RichInline[]): RichDoc {
-  return doc.map((b) => {
+function mapBlocks(doc: RichDoc, paragraph: (nodes: RichInline[], path: number[]) => RichInline[], parent: number[] = []): RichDoc {
+  return doc.map((b, i) => {
+    const path = [...parent, i]
     switch (b.t) {
-      case 'p': return { ...b, children: paragraph(b.children) }
-      case 'quote': return { ...b, children: mapBlocks(b.children, paragraph) }
+      case 'p': return { ...b, children: paragraph(b.children, path) }
+      case 'quote': return { ...b, children: mapBlocks(b.children, paragraph, path) }
       case 'ul':
-      case 'ol': return { ...b, items: b.items.map((item) => mapBlocks(item, paragraph)) }
+      case 'ol': return { ...b, items: b.items.map((item, j) => mapBlocks(item, paragraph, [...path, j])) }
       case 'codeblock': return b
     }
   })
@@ -36,7 +37,7 @@ function mapBlocks(doc: RichDoc, paragraph: (nodes: RichInline[]) => RichInline[
 function visibleText(nodes: RichInline[]): string {
   return nodes.map((n) => {
     if (n.t === 'text' || n.t === 'code') return n.text
-    if (n.t === 'mention') return '@' + n.handle
+    if (n.t === 'mention') return '@' + ('ref' in n ? n.label : n.handle)
     return visibleText(n.children)
   }).join('')
 }
@@ -98,15 +99,24 @@ export function splitGroupMentions(doc: RichDoc, groups: GroupMark[]): RichDoc |
   return changed ? split : undefined
 }
 
-export function flattenGroupMentions(doc: RichDoc): RichDoc {
+type Mention = Extract<RichInline, { t: 'mention' }>
+
+// Paths follow block, item and inline array indices. Replacing leaves keeps those paths stable.
+export function mapRichMentions(doc: RichDoc, replace: (node: Mention, path: number[]) => RichInline): RichDoc {
   let changed = false
-  const walk = (nodes: RichInline[]): RichInline[] => nodes.map((n) => {
+  const walk = (nodes: RichInline[], parent: number[]): RichInline[] => nodes.map((n, i) => {
+    const path = [...parent, i]
     if (n.t === 'mention') {
-      changed = true
-      return { t: 'text', text: '@' + n.handle }
+      const next = replace(n, path)
+      changed ||= next !== n
+      return next
     }
-    return 'children' in n ? { ...n, children: walk(n.children) } : n
+    return 'children' in n ? { ...n, children: walk(n.children, path) } : n
   })
-  const flat = mapBlocks(doc, walk)
-  return changed ? flat : doc
+  const mapped = mapBlocks(doc, walk)
+  return changed ? mapped : doc
+}
+
+export function flattenGroupMentions(doc: RichDoc): RichDoc {
+  return mapRichMentions(doc, (n) => ({ t: 'text', text: '@' + ('ref' in n ? n.label : n.handle) }))
 }

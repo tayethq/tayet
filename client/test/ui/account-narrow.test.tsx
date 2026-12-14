@@ -16,6 +16,7 @@ import { copy, fill } from '../support/copy'
 import { noExport } from '../support/data-export-fake'
 import { idleLanguage } from '../support/language-fake'
 import { IPHONE_SAFARI_UA, fakeDevice } from '../support/device-fake'
+import { expectForwardTab, expectFieldWrap } from '../support/modal-tab'
 
 // "Sua conta" on the narrow window (account-access.md §13.2, §14.2; PLANO-MOBILE M7 H1, H2, A1, I1): the real
 // Workspace wired to the stack as the App does, over a history whose landings the test decides.
@@ -295,6 +296,43 @@ describe('H1: each screen and each sheet is one entry of the stack', () => {
 })
 
 describe('crossing the breakpoint', () => {
+  it('wraps the wide account and profile dialogs and lets Tab reach their fields', async () => {
+    fakeDevice({ narrow: false })
+    const v = mount()
+    v.open()
+    const account = within(v.getByRole('dialog', { name: 'Sua conta' }))
+    const first = account.getByRole('button', { name: 'Fechar' })
+    const last = account.getByRole('button', { name: 'Sair deste navegador' })
+    const dark = account.getByRole('button', { name: 'Escuro' })
+    const language = account.getByRole('combobox', { name: 'Idioma' })
+
+    expect([first, last].some((control) => control.matches('input[type="radio"]'))).toBe(false)
+    last.focus()
+    expect(fireEvent.keyDown(last, { key: 'Tab' })).toBe(false)
+    expect(document.activeElement).toBe(first)
+    expect(fireEvent.keyDown(first, { key: 'Tab', shiftKey: true })).toBe(false)
+    expect(document.activeElement).toBe(last)
+    expectForwardTab(dark, language)
+    expectFieldWrap(language, last)
+
+    v.press(account.getByRole('button', { name: copy.account.edit }))
+    const profile = within(await v.findByRole('dialog', { name: 'Editar perfil' }))
+    const back = profile.getByRole('button', { name: 'Voltar' })
+    const save = profile.getByRole('button', { name: 'Salvar' })
+    const nickname = await profile.findByRole('textbox', { name: 'Apelido' })
+    const pronouns = profile.getByRole('textbox', { name: 'Pronomes' })
+    fireEvent.change(nickname, { target: { value: 'Mari' } })
+
+    expect([back, save].some((control) => control.matches('input[type="radio"]'))).toBe(false)
+    save.focus()
+    expect(fireEvent.keyDown(save, { key: 'Tab' })).toBe(false)
+    expect(document.activeElement).toBe(back)
+    expect(fireEvent.keyDown(back, { key: 'Tab', shiftKey: true })).toBe(false)
+    expect(document.activeElement).toBe(save)
+    expectForwardTab(nickname, pronouns)
+    expectFieldWrap(pronouns, save)
+  })
+
   it('account → accesses → sheet over a conversation: four entries in that order, and none when wide', () => {
     const device = fakeDevice({ narrow: false })
     const v = mount({ selected: true })

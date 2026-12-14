@@ -124,7 +124,8 @@ it.each(['permission', 'no device API', 'no recorder', 'no format', 'start failu
 })
 
 it('uses the clock fallback, rejects short audio and stops automatically at five minutes', async () => {
-  mount()
+  const { container } = mount()
+  const note = () => container.querySelector('.composer-region > .composer-voice__note[role="status"]')
   decodeAudioData.mockRejectedValueOnce(new Error('decode')).mockResolvedValueOnce({ duration: 0.5 })
   await start()
   await advance(3000)
@@ -133,13 +134,13 @@ it('uses the clock fallback, rejects short audio and stops automatically at five
   await click('Descartar')
   await start()
   await click(stop)
-  expect(screen.getByRole('status').textContent).toBe('Gravação muito curta.')
+  expect(note()?.textContent).toBe('Gravação muito curta.')
   await start()
   await advance(300_000)
   expect(screen.getByText('0:00 / 0:02')).toBeTruthy()
-  expect(screen.getByRole('status').textContent).toBe('Limite de 5 minutos atingido.')
+  expect(note()?.textContent).toBe('Limite de 5 minutos atingido.')
   await click('Descartar')
-  expect(screen.queryByRole('status')).toBeNull()
+  expect(note()).toBeNull()
 })
 
 it.each(['error', 'ended'])('stops and discards on %s', async (event) => {

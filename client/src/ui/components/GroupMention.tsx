@@ -42,7 +42,7 @@ export function GroupDetail({ group, people = [] }: { group: MentionGroup; peopl
 }
 
 export function GroupMention({ node, context }: {
-  node: Extract<RichInline, { t: 'mention' }>
+  node: Extract<RichInline, { group: MentionGroupId }>
   context?: GroupMentionContext
 }) {
   const group = context?.groups?.find((g) => g.id === node.group && g.active)

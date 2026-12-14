@@ -9,6 +9,8 @@ export default defineConfig({
   test: {
     include: ['test/**/*.test.ts'],
     pool: 'forks',
+    // Runner load can overrun Vitest's 1 s poll window (third failure at slack-http-actions.test.ts:663 in issue #7). A longer window only delays reporting persistent failures.
+    expect: { poll: { timeout: 10_000 } },
     testTimeout: 60_000,
     hookTimeout: 60_000,
   },

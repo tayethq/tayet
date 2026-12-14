@@ -1,7 +1,7 @@
 import { useRef } from 'react'
 import type { ReactNode } from 'react'
 import type { Size } from './types'
-import { trapFocusKeyDown, TRAP_BUTTONS, TRAP_FIELDS } from '../focus-trap'
+import { trapFocusKeyDown } from '../focus-trap'
 import { t, GLYPH } from '../i18n'
 
 // Dialog (composes, ADR-036). The shared modal shell: scrim + raised surface + bordered card with
@@ -34,7 +34,6 @@ export function Dialog({
   size = 'cotidiano',
   className,
   role = 'dialog',
-  focus = 'button',
   busy,
   children,
 }: {
@@ -57,7 +56,6 @@ export function Dialog({
   className?: string
   // A confirmation that interrupts a destructive action is announced as an alert.
   role?: 'dialog' | 'alertdialog'
-  focus?: 'button' | 'field'
   busy?: boolean
   children: ReactNode
 }) {
@@ -72,7 +70,7 @@ export function Dialog({
         aria-modal="true"
         aria-label={ariaLabel ?? (typeof title === 'string' ? title : undefined)}
         aria-busy={busy || undefined}
-        onKeyDown={(e) => trapFocusKeyDown(e, surfaceRef.current, onClose, focus === 'field' ? TRAP_FIELDS : TRAP_BUTTONS)}
+        onKeyDown={(e) => trapFocusKeyDown(e, surfaceRef.current, onClose)}
       >
         <header className="ui-dialog__header">
           {onBack && (

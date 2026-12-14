@@ -58,6 +58,8 @@ function fakeRoom(opts: RoomOpts): unknown {
     roomId: opts.roomId,
     myUserId: ME,
     getMyMembership: () => opts.myMembership ?? 'join',
+    // The power levels writer's echo (PLANO-CAPACIDADE §8.5): the written event is in the room's timeline.
+    findEventById: (id: string) => (id === WRITTEN ? {} : undefined),
     getCanonicalAlias: () => opts.alias ?? null,
     getMember: (id: string) => members.find((m) => m.userId === id) ?? null,
     getMembers: () => members,
@@ -77,6 +79,8 @@ function fakeRoom(opts: RoomOpts): unknown {
     },
   }
 }
+
+const WRITTEN = '$written'
 
 const agentEvent = (operator: string) => ({ kind: 'agent', name: 'Agente', operator, color: 'ardosia' })
 const ORG_STATE: Record<string, Record<string, unknown>> = {
@@ -121,10 +125,6 @@ function harness(rooms: unknown[] = []) {
       writes.push('kick')
       return {}
     }),
-    setPowerLevel: vi.fn(async () => {
-      writes.push('setPowerLevel')
-      return {}
-    }),
     setRoomName: vi.fn(async () => {
       writes.push('setRoomName')
       return {}
@@ -135,8 +135,10 @@ function harness(rooms: unknown[] = []) {
     }),
     sendStateEvent: vi.fn(async (_room: string, type: string, content: unknown) => {
       writes.push(`state:${type}:${JSON.stringify(content)}`)
-      return {}
+      return { event_id: WRITTEN }
     }),
+    on: () => {},
+    off: () => {},
   }
   const gateway = new MatrixGateway({ mode: 'strict', telemetry: noopTelemetry, serverUrl: 'http://x' })
   ;(gateway as unknown as { client: unknown }).client = client

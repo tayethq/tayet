@@ -80,7 +80,9 @@ describe('DOM render-scan (P1 on screen)', () => {
       id: mid('$e2:tayet.local'),
       channelId: channels[0]!.id,
       author: bob.id,
-      body: { kind: 'text', text: 'Hi Alice' },
+      body: { kind: 'text', text: 'Hi @Alice', rich: [{ t: 'p', children: [
+        { t: 'text', text: 'Hi ' }, { t: 'mention', ref: 0, label: 'Alice' },
+      ] }] },
       sentAt: tms(2),
       editedAt: tms(3),
       reactions: [],
@@ -133,6 +135,7 @@ describe('DOM render-scan (P1 on screen)', () => {
     expect(text).toContain('#engineering')
     expect(text).toContain('Alice Anderson')
     expect(text).toContain('Hello team')
+    expect(container.querySelector('.person-mention')?.outerHTML).toBe('<span class="person-mention">@Alice</span>')
     // The unread badge, found by its element on the #engineering row: the pill shows the mentions
     // (1 in the fixture), not the count (3). A bare digit in the page text matched the timestamps.
     const engineering = Array.from(container.querySelectorAll('button.channel')).find((b) =>

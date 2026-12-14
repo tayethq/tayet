@@ -1,3 +1,4 @@
+import type { SlackPersonMark } from '../internal'
 // mrkdwn ↔ the product's rich text (PLANO-AGENTES §0.3.12 item 4). Pure; the caller resolves the
 // tokens (a person's current name, a conversation's name).
 //
@@ -14,7 +15,6 @@
 // Outbound (reads): rich (or the plain text) → mrkdwn, escaped; then each person of `mentions` becomes
 // `<@U…>` in place of the first `@<their current name>`, or is prefixed when the name is not found.
 import type { RichBlock, RichDoc, RichInline } from '@tayet/shared'
-import { hasGroupRich } from '../../core/group-rich'
 
 export interface MrkdwnResolve {
   // A person's current name ('' or undefined when unknown).
@@ -208,7 +208,7 @@ export function mrkdwnToRich(source: string, resolve: MrkdwnResolve): Parsed {
 function inlinePlain(nodes: RichInline[]): string {
   return nodes.map((n) => {
     if (n.t === 'text' || n.t === 'code') return n.text
-    if (n.t === 'mention') return '@' + n.handle
+    if (n.t === 'mention') return '@' + ('ref' in n ? n.label : n.handle)
     return inlinePlain(n.children)
   }).join('')
 }
@@ -236,22 +236,25 @@ export function richToPlain(blocks: RichBlock[]): string {
 
 // ── Outbound ─────────────────────────────────────────────────────────────────────────────────────
 
-function inlineMrkdwn(nodes: RichInline[]): string {
+type PersonTokens = ReadonlyMap<string, string>
+
+function inlineMrkdwn(nodes: RichInline[], tokens?: PersonTokens, parent: number[] = []): string {
   return nodes
-    .map((n) => {
+    .map((n, i) => {
+      const path = [...parent, i]
       switch (n.t) {
         case 'text':
-          return escapeMrkdwn(n.text)
+          return tokens?.get(path.join('.')) ?? escapeMrkdwn(n.text)
         case 'code':
           return `\`${escapeMrkdwn(n.text)}\``
         case 'strong':
-          return `*${inlineMrkdwn(n.children)}*`
+          return `*${inlineMrkdwn(n.children, tokens, path)}*`
         case 'em':
-          return `_${inlineMrkdwn(n.children)}_`
+          return `_${inlineMrkdwn(n.children, tokens, path)}_`
         case 'strike':
-          return `~${inlineMrkdwn(n.children)}~`
+          return `~${inlineMrkdwn(n.children, tokens, path)}~`
         case 'mention':
-          return escapeMrkdwn('@' + n.handle)
+          return escapeMrkdwn('@' + ('ref' in n ? n.label : n.handle))
         case 'link': {
           const label = inlinePlain(n.children)
           const href = escapeMrkdwn(n.href)
@@ -262,23 +265,24 @@ function inlineMrkdwn(nodes: RichInline[]): string {
     .join('')
 }
 
-function blocksMrkdwn(blocks: RichBlock[]): string {
+function blocksMrkdwn(blocks: RichBlock[], tokens?: PersonTokens, parent: number[] = []): string {
   return blocks
-    .map((b) => {
+    .map((b, i) => {
+      const path = [...parent, i]
       switch (b.t) {
         case 'p':
-          return inlineMrkdwn(b.children)
+          return inlineMrkdwn(b.children, tokens, path)
         case 'codeblock':
           return `\`\`\`\n${escapeMrkdwn(b.text)}\n\`\`\``
         case 'quote':
-          return blocksMrkdwn(b.children)
+          return blocksMrkdwn(b.children, tokens, path)
             .split('\n')
             .map((l) => `> ${l}`)
             .join('\n')
         case 'ul':
-          return b.items.map((it) => `• ${blocksMrkdwn(it)}`).join('\n')
+          return b.items.map((it, j) => `• ${blocksMrkdwn(it, tokens, [...path, j])}`).join('\n')
         case 'ol':
-          return b.items.map((it, i) => `${i + 1}. ${blocksMrkdwn(it)}`).join('\n')
+          return b.items.map((it, j) => `${j + 1}. ${blocksMrkdwn(it, tokens, [...path, j])}`).join('\n')
       }
     })
     .join('\n\n')
@@ -293,9 +297,13 @@ function personMentionIndex(text: string, needle: string): number {
 }
 
 // A read: the rich doc (or the plain text) as mrkdwn, the mentions as `<@U…>`.
-export function richToMrkdwn(text: string, rich: unknown, mentions: readonly string[], resolve: Pick<MrkdwnResolve, 'person'>): string {
-  let out = Array.isArray(rich) && rich.length > 0 ? blocksMrkdwn(rich as RichDoc) : escapeMrkdwn(text)
-  if (Array.isArray(rich) && hasGroupRich(rich)) return out
+export function richToMrkdwn(text: string, rich: unknown, mentions: readonly string[], resolve: Pick<MrkdwnResolve, 'person'>, mode: boolean | readonly SlackPersonMark[] = false): string {
+  const tokens = typeof mode === 'boolean' ? undefined : new Map(mode.flatMap(({ path, mention }) => {
+    const id = mentions[mention]
+    return id === undefined ? [] : [[path.join('.'), `<@${id}>`]]
+  }))
+  let out = Array.isArray(rich) && rich.length > 0 ? blocksMrkdwn(rich as RichDoc, tokens) : escapeMrkdwn(text)
+  if (mode !== false) return out
   const prefixed: string[] = []
   for (const id of mentions) {
     const name = resolve.person(id)

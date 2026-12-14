@@ -10,6 +10,10 @@ export const MAX_GROUP_BODY_BYTES = 65_536
 const MAX_GROUP_CONTENT_BYTES = 60_000
 const HANDLE = /^[a-z0-9-]{2,30}$/
 
+export function isGroupId(id: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)
+}
+
 export interface GroupDraft {
   name: string
   handle: string
@@ -69,14 +73,15 @@ export function createGroups({
     return { status, body }
   }
 
-  function save(id: string | undefined, draft: GroupDraft, actor: Actor): Promise<PeopleResult> {
+  async function save(id: string | undefined, draft: GroupDraft, actor: Actor): Promise<PeopleResult> {
+    const entry = {
+      sub: actor.sub,
+      actor: actor.username,
+      verb: id === undefined ? 'org.groups.create' as const : 'org.groups.update' as const,
+      ...(id !== undefined && isGroupId(id) ? { group: id } : {}),
+    }
+    if (!(await masAdmin.isAdmin(actor.username))) return result(entry, 403, { error: 'forbidden' }, 'forbidden')
     return exclusive('org-groups', async () => {
-      const entry = {
-        sub: actor.sub,
-        actor: actor.username,
-        verb: id === undefined ? 'org.groups.create' as const : 'org.groups.update' as const,
-        ...(id === undefined ? {} : { group: id }),
-      }
       if (!(await masAdmin.isAdmin(actor.username))) return result(entry, 403, { error: 'forbidden' }, 'forbidden')
 
       const name = draft.name.trim()
@@ -121,7 +126,7 @@ export function createGroups({
         content.active = current?.active ?? true
         const group = id ?? randomId()
         await synapse.putState(token, roomId, GROUP_EVENT, group, content)
-        return result({ ...entry, group }, 200, { id: group }, id === undefined ? 'created' : 'updated')
+        return result(isGroupId(group) ? { ...entry, group } : entry, 200, { id: group }, id === undefined ? 'created' : 'updated')
       })
     })
   }
@@ -129,9 +134,15 @@ export function createGroups({
   return {
     create: (draft, actor) => save(undefined, draft, actor),
     update: save,
-    setActive(id, active, actor) {
+    async setActive(id, active, actor) {
+      const entry = {
+        sub: actor.sub,
+        actor: actor.username,
+        verb: 'org.groups.active' as const,
+        ...(isGroupId(id) ? { group: id } : {}),
+      }
+      if (!(await masAdmin.isAdmin(actor.username))) return result(entry, 403, { error: 'forbidden' }, 'forbidden')
       return exclusive('org-groups', async () => {
-        const entry = { sub: actor.sub, actor: actor.username, verb: 'org.groups.active' as const, group: id }
         if (!(await masAdmin.isAdmin(actor.username))) return result(entry, 403, { error: 'forbidden' }, 'forbidden')
         return asSystem(async (token, roomId) => {
           const groups = await synapse.stateOfType(token, roomId, GROUP_EVENT)

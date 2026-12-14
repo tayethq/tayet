@@ -421,6 +421,8 @@ export const en: Catalog = {
     topicPlaceholder: "What's this channel for?",
     addPeople: 'Add people',
     addPeopleHint: 'from your team',
+    // PLANO-CAPACIDADE §8.5 (BG2): the channel creation cap; the rest are added later, in Manage channel.
+    channelLimit: 'Up to {n} people when creating the channel. Add the rest later, in Manage channel.',
     filterPeople: 'Filter by name',
     removePerson: 'Remove {name}',
     suggestPerson: 'Add {name}',

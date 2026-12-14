@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, afterEach, vi } from 'vitest'
 import { render, cleanup, fireEvent, waitFor, within, act } from '@testing-library/react'
 import { App } from '../../src/ui/App'
 import { typeAndSend, editableIn } from '../support/editor'
@@ -203,4 +203,24 @@ describe('optimistic thread echo (ADR-010×threads)', () => {
     const mainTimeline = container.querySelector('.timeline') as HTMLElement
     expect(within(mainTimeline).queryByText('my reply')).toBeNull()
   })
+
+  it('sends ordered chip selections through the thread composer', async () => {
+    const acl = fakeAcl()
+    const sendMessage = vi.spyOn(acl, 'sendMessage')
+    const { findByText, getByLabelText } = render(<App acl={acl} onSignOut={() => {}} />)
+    await findByText('thread root')
+    fireEvent.click(getByLabelText(copy.timeline.replyInThread))
+    const panel = (await findByText('Thread')).closest('.thread-panel') as HTMLElement
+    const editor = editableIn(panel)
+    await act(async () => { typeAndSend(editor, '@Me', { send: false }) })
+    const option = await within(panel).findByRole('option', { name: 'Me' })
+    fireEvent.mouseDown(option)
+    fireEvent.keyDown(editor, { key: 'Enter' })
+    expect(sendMessage).toHaveBeenCalledWith(channel.id, {
+      kind: 'text', text: '@Me', rich: [{ t: 'p', children: [
+        { t: 'mention', ref: 0, label: 'Me' }, { t: 'text', text: ' ' },
+      ] }],
+    }, { thread: root.id, mentions: [me.id], chips: [{ user: me.id }], onFailed: expect.any(Function) })
+  })
+
 })

@@ -12,7 +12,7 @@ import { HOMESERVER, createRoom, findOwnEvent, invite, join, leave, synapseReach
 
 const handle = `send-group-${randomBytes(4).toString('hex')}`
 const options = { mode: 'strict' as const, telemetry: { untranslated: () => {} }, serverUrl: HOMESERVER }
-const mark = 'io.tayet.mention_groups'
+const mark = 'io.tayet.mentions'
 
 async function until<T>(get: () => T | undefined | Promise<T | undefined>, timeout = 90_000): Promise<T> {
   const deadline = Date.now() + timeout
@@ -93,7 +93,10 @@ describe.skipIf(!synapseReachable())('group marks on the stack', () => {
     const channel = await until(async () => (await sender.getChannels()).find((c) => c.id === roomId))
     await until(async () => (await sender.getMembers(channel.id)).find((m) => m.user.id === personB && m.state === 'active'))
     const text = `Check @${handle} in ${encrypted ? 'encrypted' : 'clear'}`
-    const sent = await sender.sendMessage(channel.id, { kind: 'text', text }, { groups: [id] })
+    const sent = await sender.sendMessage(channel.id, { kind: 'text', text, rich: [{ t: 'p', children: [
+      { t: 'text', text: 'Check ' }, { t: 'mention', ref: 0, label: handle },
+      { t: 'text', text: ` in ${encrypted ? 'encrypted' : 'clear'}` },
+    ] }] }, { chips: [{ group: id }] })
     const wire = await findOwnEvent(tokenA, roomId, sent)
     expect(wire.type).toBe(encrypted ? 'm.room.encrypted' : 'm.room.message')
     if (encrypted) expect(wire.content).not.toHaveProperty([mark])
@@ -109,8 +112,46 @@ describe.skipIf(!synapseReachable())('group marks on the stack', () => {
     const sdk = (recipient as unknown as { client: MatrixClient }).client
     const event = await until(() => sdk.getRoom(roomId)?.findEventById(wire.event_id))
     expect(event.getOriginalContent()).toMatchObject({
-      [mark]: [{ id, handle }],
+      [mark]: [{ group: id, handle }],
+      formatted_body: expect.stringContaining(`<span data-tayet-mention="0">@${handle}</span>`),
       'm.mentions': { user_ids: [personB] },
     })
-  }, 180_000)
+
+    if (!encrypted) return
+    const measurements = []
+    for (const { size, formatted, anchored } of [
+      { size: 14_850, formatted: false, anchored: true },
+      { size: 25_082, formatted: false, anchored: false },
+      { size: 15_100, formatted: true, anchored: false },
+    ]) {
+      const filler = 'x'.repeat(size - ' @Ana'.length)
+      const text = filler + ' @Ana'
+      expect(Buffer.byteLength(text)).toBe(size)
+      const ref = { t: 'mention' as const, ref: 0, label: 'Ana' }
+      const plain = { t: 'text' as const, text: filler }
+      const id = await sender.sendMessage(channel.id, { kind: 'text', text, rich: [{ t: 'p', children: [
+        formatted ? { t: 'strong', children: [plain] } : plain, { t: 'text', text: ' ' }, ref,
+      ] }] }, { mentions: [personB], chips: [{ user: personB }] })
+      const wire = await findOwnEvent(tokenA, roomId, id)
+      expect(wire.type).toBe('m.room.encrypted')
+      const event = await until(() => {
+        const candidate = sdk.getRoom(roomId)?.findEventById(wire.event_id)
+        return candidate?.getType() === 'm.room.message' && !candidate.isDecryptionFailure() ? candidate : undefined
+      })
+      const clear = event.getOriginalContent()
+      expect(clear).toHaveProperty([mark], anchored ? [{ user: personB, label: 'Ana' }] : [])
+      expect(clear).toHaveProperty(['m.mentions', 'user_ids'], [personB])
+      expect(clear.formatted_body !== undefined).toBe(anchored || formatted)
+      expect(String(clear.formatted_body).includes('data-tayet-mention')).toBe(anchored)
+      const clearBytes = Buffer.byteLength(JSON.stringify(clear))
+      const wireBytes = Buffer.byteLength(JSON.stringify(wire.content))
+      measurements.push({ size, formatted, anchored, clearBytes, wireBytes, sent: true })
+      if (anchored) {
+        expect(clearBytes).toBeGreaterThan(29_800)
+        expect(clearBytes).toBeLessThanOrEqual(30_000)
+      }
+      expect(wireBytes).toBeGreaterThan(clearBytes)
+    }
+    console.info('ADR-130 encrypted mention measurements', measurements)
+  }, 240_000)
 })

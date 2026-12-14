@@ -41,6 +41,29 @@ function openSheet(onClose?: () => void) {
 }
 
 describe('BottomSheet', () => {
+  it('wraps between child controls when the panel itself takes initial focus', () => {
+    const view = render(
+      <BottomSheet ariaLabel="Grupo" onClose={() => {}} returnFocus={null} focus="panel">
+        <input aria-label="campo" />
+        <button type="button">last</button>
+      </BottomSheet>,
+    )
+    const field = view.getByRole('textbox', { name: 'campo' })
+    const last = view.getByRole('button', { name: 'last' })
+    const panel = view.getByRole('dialog', { name: 'Grupo' })
+    expect(panel.tabIndex).toBe(-1)
+    expect(document.activeElement).toBe(panel)
+    expect(fireEvent.keyDown(panel, { key: 'Tab' })).toBe(false)
+    expect(document.activeElement).toBe(panel)
+    expect(fireEvent.keyDown(panel, { key: 'Tab', shiftKey: true })).toBe(false)
+    expect(document.activeElement).toBe(panel)
+    field.focus()
+    expect(fireEvent.keyDown(field, { key: 'Tab', shiftKey: true })).toBe(false)
+    expect(document.activeElement).toBe(last)
+    expect(fireEvent.keyDown(last, { key: 'Tab' })).toBe(false)
+    expect(document.activeElement).toBe(field)
+  })
+
   it('scrim and panel are siblings, direct children of the mounting root; the panel is a modal dialog', () => {
     const { container, getByRole } = openSheet()
     const root = container.querySelector('.workspace')!
@@ -78,7 +101,7 @@ describe('BottomSheet', () => {
     expect(document.activeElement).toBe(last)
   })
 
-  it('the actions sheet, with an input inside, still focuses its first button and Tab walks only the buttons', () => {
+  it('the actions sheet, with an input inside, focuses its first button and includes its input in the cycle', () => {
     const view = render(
       <div className="workspace">
         <BottomSheet ariaLabel="Ações" onClose={() => {}} returnFocus={null}>
@@ -88,10 +111,17 @@ describe('BottomSheet', () => {
         </BottomSheet>
       </div>,
     )
+    const field = view.getByRole('textbox', { name: 'campo' })
     const first = view.getByRole('button', { name: 'first' })
+    const last = view.getByRole('button', { name: 'last' })
     expect(document.activeElement).toBe(first)
-    fireEvent.keyDown(first, { key: 'Tab', shiftKey: true })
-    expect(document.activeElement).toBe(view.getByRole('button', { name: 'last' }))
+    // jsdom leaves native Tab navigation to the test.
+    expect(fireEvent.keyDown(first, { key: 'Tab', shiftKey: true })).toBe(true)
+    field.focus()
+    expect(fireEvent.keyDown(field, { key: 'Tab', shiftKey: true })).toBe(false)
+    expect(document.activeElement).toBe(last)
+    expect(fireEvent.keyDown(last, { key: 'Tab' })).toBe(false)
+    expect(document.activeElement).toBe(field)
   })
 
   it('a form (focus="field"): the field takes the first focus, its own autoFocus wins, and Tab walks fields and buttons', () => {

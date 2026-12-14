@@ -29,6 +29,7 @@ import { UntranslatableConceptError } from '../errors'
 import { roleOf } from './role-mapping'
 import { brandChannelId, brandUserId, brandMessageId } from './protocol-ids'
 import { readMentionGroupsMarker, splitGroupMentions } from './mention-groups'
+import { mentionAnchorOf } from './mentions'
 import { richFromContent, stripReplyFallback } from './rich-text'
 import { editAppliesTo } from './edit-author'
 import { approvalClosed, isAgentSender, readApprovalAnswerers, readApprovalNeeded, readApprovalOptions } from './approval'
@@ -43,6 +44,7 @@ import {
   FORM_RESULT_MSGTYPE,
   FORM_SUBMISSION_MSGTYPE,
   CONVERSATION_EVENT,
+  MENTIONS_MARKER,
   PANEL_MSGTYPE,
   PANEL_REL_TYPE,
   RESPONSE_REL_TYPE,
@@ -486,8 +488,7 @@ export function encryptedUnreadMentions(room: Room, me: string | null | undefine
     seen.add(id)
     if (event.getSender() === me || event.isRedacted() || event.isDecryptionFailure()) return
     if (event.getType() !== EventType.RoomMessage || event.isRelation(RelationType.Replace)) return
-    // The displayed content (displayedEdit): a mention added by someone else's edit never counts.
-    if (!mentionsUserInContent(displayedEdit(event).content, me)) return
+    if (!mentionsUser(event, me)) return
     if (room.hasUserReadEvent(me, id)) return
     n++
   }
@@ -735,7 +736,7 @@ function voiceDuration(content: Record<string, unknown>, info: Record<string, un
 // that conditions the strip of the legacy plain-text reply fallback. NEVER strip without it: a
 // `> ` quote typed by the user in a non-reply is genuine content. The <mx-reply> counterpart in
 // formatted_body needs no signal — that wrapper exists only as fallback (HARD_DROP in rich-text).
-function translateBody(content: Record<string, unknown>, ctx: Ctx, isReply = false, card?: CardSource, markSource = card?.original): MessageBody {
+function translateBody(content: Record<string, unknown>, ctx: Ctx, isReply = false, card?: CardSource, markSource = card?.original, edited = false): MessageBody {
   const msgtype = typeof content.msgtype === 'string' ? content.msgtype : undefined
   const shape: UnsupportedShape = { msgtype, eventType: 'm.room.message' }
   if (msgtype === APPROVAL_MSGTYPE) return approvalBody(content, ctx, isReply, shape, card)
@@ -747,8 +748,9 @@ function translateBody(content: Record<string, unknown>, ctx: Ctx, isReply = fal
     // rich-text.ts); inbound is fail-closed — only known nodes survive. Edit content goes through
     // THIS same path: editToMessage passes the m.new_content dict, so no duplicate logic in the
     // m.replace branch. Absent/unparseable formatted_body → undefined → plain text unchanged.
-    const formatted = richFromContent(content)
-    const groups = markSource ? readMentionGroupsMarker(markSource) : []
+    const anchored = markSource !== undefined && Object.hasOwn(markSource, MENTIONS_MARKER)
+    const formatted = richFromContent(content, anchored && !edited ? mentionAnchorOf(markSource) : undefined)
+    const groups = markSource && !anchored ? readMentionGroupsMarker(markSource) : []
     const rich = (groups.length > 0
       ? splitGroupMentions(formatted ?? [{ t: 'p', children: [{ t: 'text', text }] }], groups)
       : undefined) ?? formatted
@@ -881,14 +883,19 @@ function mentionsUserInContent(content: Record<string, unknown>, myUserId: strin
   return Array.isArray(mentions.user_ids) && mentions.user_ids.includes(myUserId)
 }
 
-// ADR-089 dec. 3: as pessoas mencionadas, da MESMA fonte de mentionsMe (m.mentions.user_ids do
-// conteúdo dado — o top-level no evento vivo, m.new_content na edição). Vazio → ausente (spread de
-// `{}`), para nenhum site ganhar uma chave `mentions: undefined`.
+// ADR-089 dec. 3, CD7: a lista de pessoas mencionadas vem do conteúdo exibido.
+// Vazio → ausente, para nenhum site ganhar uma chave `mentions: undefined`.
 function mentionsOf(content: Record<string, unknown>): { mentions?: UserId[] } {
   const ids = ((content['m.mentions'] ?? {}) as { user_ids?: unknown }).user_ids
   if (!Array.isArray(ids)) return {}
   const users = [...new Set(ids.filter((id): id is string => typeof id === 'string' && id !== ''))]
   return users.length > 0 ? { mentions: users.map(brandUserId) } : {}
+}
+
+// ADR-037 (CD7): o realce de uma edição sem m.mentions vem do original. Uma chave própria
+// no conteúdo mostrado prevalece, inclusive quando traz um conjunto vazio.
+function mentionSource(shown: Record<string, unknown>, original?: Record<string, unknown>): Record<string, unknown> {
+  return Object.hasOwn(shown, 'm.mentions') ? shown : (original ?? shown)
 }
 
 // ADR-093 (Proposto), PLANO-AGENTES §0.3.21 item 8: the command a message carries, derived from the ORIGINAL
@@ -908,10 +915,10 @@ function commandOf(original: Record<string, unknown>, body: MessageBody, senders
   return { command: { agent: brandUserId(marker.to), name: marker.name } }
 }
 
-// Live-path menção: o m.mentions do evento cru (top-level). No edit path use mentionsUserInContent
-// sobre m.new_content — o conjunto de display, mesma fonte do body (ver editToMessage).
+// O contador de menções em salas cifradas e o listener de decrypt usam a regra da timeline.
 export function mentionsUser(event: MatrixEvent, myUserId: string | null | undefined): boolean {
-  return mentionsUserInContent(event.getContent() as Record<string, unknown>, myUserId)
+  const { content } = displayedEdit(event)
+  return mentionsUserInContent(mentionSource(content, event.getOriginalContent()), myUserId)
 }
 
 // What a message shows after its edits: the replacement's content and date only when the replacement
@@ -949,6 +956,8 @@ export function editToMessage(
 ): Message {
   const content = editEvent.getContent() as Record<string, unknown>
   const newContent = (content['m.new_content'] ?? {}) as Record<string, unknown>
+  // O top-level da edição é o conjunto de notificação. O realce usa mentionSource.
+  const mentionContent = mentionSource(newContent, original ? original.getOriginalContent() : markSource)
   const sender = editEvent.getSender() ?? ''
   const relations = original
     ? relationsOf(original.getOriginalContent() as Record<string, unknown>, ctx)
@@ -969,6 +978,7 @@ export function editToMessage(
           }
         : undefined,
       original ? undefined : markSource,
+      true,
     )
   return {
     id: brandMessageId(stableTargetId),
@@ -983,10 +993,7 @@ export function editToMessage(
     // ADR-066: editing a root keeps its thread summary (derived from the TARGET, like relations).
     threadSummary: original ? threadSummaryOf(original, ctx) : undefined,
     mine: ctx.myUserId != null && sender === ctx.myUserId,
-    // Numa edição, mentionsMe espelha o m.new_content (conjunto de display — mesma fonte do body),
-    // NÃO o m.mentions do top-level do evento (conjunto de notificação = só as menções recém-adicionadas
-    // pra não re-notificar; ao manter um @bob já mencionado, o top-level fica vazio e destacaria false).
-    mentionsMe: mentionsUserInContent(newContent, ctx.myUserId),
+    mentionsMe: mentionsUserInContent(mentionContent, ctx.myUserId),
     ...mentionsOf(newContent),
     // ADR-093: the marker and the mentions from the TARGET's original content, the text from the edit's.
     ...(original
@@ -1107,13 +1114,14 @@ export function eventToMessage(event: MatrixEvent, ctx: Ctx): Message | null {
 
   const sender = event.getSender() ?? ''
   const original = event.getOriginalContent() as Record<string, unknown>
+  const mentionContent = mentionSource(content, original)
   const body = translateBody(content, ctx, relations.replyTo !== undefined, {
     original,
     sender: event.getSender() ?? '',
     realEventId: event.getId() ?? undefined,
     editedAt,
     sentAt: event.getTs(),
-  })
+  }, original, editedAt !== undefined || content !== original)
 
   return {
     id: brandMessageId(stableMessageId(event)),
@@ -1127,7 +1135,7 @@ export function eventToMessage(event: MatrixEvent, ctx: Ctx): Message | null {
     replyTo: relations.replyTo,
     threadSummary: threadSummaryOf(event, ctx),
     mine: ctx.myUserId != null && sender === ctx.myUserId,
-    mentionsMe: mentionsUserInContent(content, ctx.myUserId),
+    mentionsMe: mentionsUserInContent(mentionContent, ctx.myUserId),
     ...mentionsOf(content),
     ...commandOf(original, body, [sender]),
     ...formReplyOf(event, body, commandOf(original, body, [sender]).command, ctx),

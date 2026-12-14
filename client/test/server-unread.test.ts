@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { MemoryStore, type ISyncResponse } from 'matrix-js-sdk'
+import { MatrixEvent, MemoryStore, type ISyncResponse } from 'matrix-js-sdk'
 import { ServerUnreadStore } from '../src/acl/internal/server-unread'
 import { roomToChannel, encryptedUnreadMentions, type Ctx } from '@tayet/shared/internal'
 
@@ -98,8 +98,10 @@ type FakeEvent = {
   getType: () => string
   isRelation: (t?: string) => boolean
   getContent: () => Record<string, unknown>
+  getOriginalContent: () => Record<string, unknown>
 }
 function ev(id: string, o: { sender?: string; mention?: boolean; type?: string; edit?: boolean; utd?: boolean } = {}): FakeEvent {
+  const content = { msgtype: 'm.text', body: 'x', ...(o.mention ? { 'm.mentions': { user_ids: [ME] } } : {}) }
   return {
     getId: () => id,
     getSender: () => o.sender ?? OTHER,
@@ -107,11 +109,12 @@ function ev(id: string, o: { sender?: string; mention?: boolean; type?: string; 
     isDecryptionFailure: () => !!o.utd,
     getType: () => o.type ?? 'm.room.message',
     isRelation: (t) => !!o.edit && t === 'm.replace',
-    getContent: () => ({ msgtype: 'm.text', body: 'x', ...(o.mention ? { 'm.mentions': { user_ids: [ME] } } : {}) }),
+    getContent: () => content,
+    getOriginalContent: () => content,
   }
 }
 
-function fakeRoom(opts: { encrypted: boolean; main?: FakeEvent[]; thread?: FakeEvent[]; read?: string[] }) {
+function fakeRoom(opts: { encrypted: boolean; main?: (FakeEvent | MatrixEvent)[]; thread?: FakeEvent[]; read?: string[] }) {
   return {
     roomId: ROOM,
     name: 'room',
@@ -186,6 +189,25 @@ describe('channel count from the server, same rule in both kinds of room (ADR-06
 })
 
 describe('encryptedUnreadMentions (ADR-068 D4)', () => {
+  it.each([
+    { replacement: {}, count: 1 },
+    { replacement: { 'm.mentions': {} }, count: 0 },
+  ])('counts $count with replacement content $replacement', ({ replacement, count }) => {
+    const original = new MatrixEvent({
+      event_id: '$original', room_id: ROOM, sender: OTHER, type: 'm.room.message', origin_server_ts: 1000,
+      content: { msgtype: 'm.text', body: 'hi @me', 'm.mentions': { user_ids: [ME] } },
+    })
+    original.makeReplaced(new MatrixEvent({
+      event_id: '$edit', room_id: ROOM, sender: OTHER, type: 'm.room.message', origin_server_ts: 2000,
+      content: {
+        'm.relates_to': { rel_type: 'm.replace', event_id: '$original' },
+        'm.new_content': { msgtype: 'm.text', body: 'revised', ...replacement },
+      },
+    }))
+    const room = fakeRoom({ encrypted: true, main: [original] })
+    expect(encryptedUnreadMentions(room as never, ME)).toBe(count)
+  })
+
   it('skips own, read, edits, non-messages, still-encrypted and failed events; dedupes by id', () => {
     const same = ev('$dup', { mention: true })
     const room = fakeRoom({

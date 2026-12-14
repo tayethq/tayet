@@ -23,12 +23,18 @@ it('preserves plain bodies with an absent mark or absent occurrence', () => {
   expect(eventToMessage(event({ ...mark, body: '@backendX' }), ctx)?.body).toEqual({ kind: 'text', text: '@backendX' })
 })
 
-it('crosses the target mark with the new text without carrying the old highlight', () => {
+it('crosses the target mark with the new text and keeps the original highlight', () => {
   const original = event({ ...mark, body: '@backend', 'm.mentions': { user_ids: ['@me:local'] } })
-  expect(editToMessage(edit('@backend'), '$target', ctx, original)).toMatchObject({
-    body: { rich: [{ t: 'p', children: [node] }] }, mentionsMe: false,
+  const kept = editToMessage(edit('@backend'), '$target', ctx, original)
+  expect(kept).toMatchObject({
+    body: { rich: [{ t: 'p', children: [node] }] }, mentionsMe: true,
   })
-  expect(editToMessage(edit('removed'), '$target', ctx, original).body).toEqual({ kind: 'text', text: 'removed' })
+  expect(kept).not.toHaveProperty('mentions')
+  const removed = editToMessage(edit('removed'), '$target', ctx, original)
+  expect(removed).toMatchObject({
+    body: { kind: 'text', text: 'removed' }, mentionsMe: true,
+  })
+  expect(removed).not.toHaveProperty('mentions')
   expect(editToMessage(edit('@backend'), '$target', ctx).body).toEqual({ kind: 'text', text: '@backend' })
   expect(editToMessage(edit('@backend'), '$target', ctx, undefined, mark).body).toMatchObject({
     rich: [{ t: 'p', children: [node] }],

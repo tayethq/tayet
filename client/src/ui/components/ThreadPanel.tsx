@@ -1,7 +1,7 @@
 import type { SendAttachment } from '../composer/VoiceComposer'
 import { useEffect, useRef } from 'react'
 import type { ReactNode } from 'react'
-import type { AgentCommand, Channel, MentionGroupId, Message, MessageId, ThreadUnread, User, UserId } from '@tayet/client'
+import type { AgentCommand, Channel, SendOpts, Message, MessageId, ThreadUnread, User, UserId } from '@tayet/client'
 import type { ComposeResult } from '../compose'
 import type { ComposerCommand, ComposerModeProps } from '../composer/RichComposer'
 import { MessageRow, initialsOf, type ActionsOrigin } from './Timeline'
@@ -58,7 +58,7 @@ export function ThreadPanel({
   // ADR-067: the open thread still has a reply the viewer has not read (cleared by the markRead on open).
   unread?: ThreadUnread
   onClose: () => void
-  onSend: (body: ComposeResult, mentions: UserId[], command?: ComposerCommand, groups?: MentionGroupId[]) => void
+  onSend: (body: ComposeResult, mentions: UserId[], command?: ComposerCommand, chips?: SendOpts['chips']) => void
   onSendAttachment?: SendAttachment
   // ADR-093 (Proposto): the conversation's `/` commands — the thread composer opens the same popup (§21.1 item 2).
   commands?: AgentCommand[]

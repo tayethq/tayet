@@ -29,20 +29,21 @@ describe('Dialog role', () => {
 })
 
 describe('Dialog focus and busy state', () => {
-  it.each([[undefined, 'First'], ['field', 'Name']] as const)('wraps Tab with focus mode %s', (focus, start) => {
+  it.each([undefined, 'Close'])('wraps at the first control with close label %s', (closeLabel) => {
     const ui = render(
-      <Dialog title="Title" onClose={() => {}} focus={focus} footer={<button>Last</button>}>
+      <Dialog title="Title" onClose={() => {}} closeLabel={closeLabel} footer={<button>Last</button>}>
         <input aria-label="Name" />
-        <button>First</button>
       </Dialog>,
     )
+    const first = closeLabel
+      ? ui.getByRole('button', { name: closeLabel })
+      : ui.getByRole('textbox', { name: 'Name' })
     const last = ui.getByRole('button', { name: 'Last' })
-    const first = ui.getByRole(focus === 'field' ? 'textbox' : 'button', { name: start })
-    last.focus()
-    fireEvent.keyDown(last, { key: 'Tab' })
-    expect(document.activeElement).toBe(first)
-    fireEvent.keyDown(first, { key: 'Tab', shiftKey: true })
+    first.focus()
+    expect(fireEvent.keyDown(first, { key: 'Tab', shiftKey: true })).toBe(false)
     expect(document.activeElement).toBe(last)
+    expect(fireEvent.keyDown(last, { key: 'Tab' })).toBe(false)
+    expect(document.activeElement).toBe(first)
   })
 
   it('sets and clears aria-busy on the surface', () => {

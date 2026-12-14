@@ -275,7 +275,8 @@ describe('the row menu (wide)', () => {
     const w = mountWorkspace({ selected: OPS.id, mute: async () => Promise.reject(new Error('x')) })
     fireEvent.click(w.getByRole('button', { name: optionsOf('engineering') }))
     fireEvent.click(within(w.getByRole('menu')).getByRole('menuitem'))
-    await waitFor(() => expect(w.queryByRole('status')).not.toBeNull())
+    const row = rowButton(w.container, 'engineering').parentElement
+    await waitFor(() => expect(row?.querySelector('.channel-row__note[role="status"]')?.textContent).toBe(L.muteFailed))
     fireEvent.click(w.getByRole('button', { name: optionsOf('ops') }))
     expect(findProtocolLeaksInText(w.container.innerHTML)).toEqual([])
   })

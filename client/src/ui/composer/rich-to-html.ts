@@ -29,7 +29,7 @@ function inlineToHTML(node: RichInline): string {
     case 'code':
       return `<code>${escapeText(node.text)}</code>`
     case 'mention':
-      return escapeText('@' + node.handle)
+      return escapeText('@' + ('ref' in node ? node.label : node.handle))
     case 'link': {
       const inner = node.children.map(inlineToHTML).join('')
       if (!isSafeHref(node.href)) return inner

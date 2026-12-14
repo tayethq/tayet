@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { MatrixEvent } from 'matrix-js-sdk'
+import { EventStatus, MatrixEvent } from 'matrix-js-sdk'
 import { APPROVAL_BLOCK, APPROVAL_MSGTYPE } from '@tayet/shared/internal'
 import { MatrixGateway } from '../src/acl/internal/matrix-client'
 import type { AclTelemetry, ChannelId, MentionGroup, MessageId, RichDoc, UserId } from '../src/acl'
@@ -73,7 +73,7 @@ const cardEvent = new MatrixEvent({
 
 type Call = [method: string, ...args: unknown[]]
 
-function harness(opts: { encrypted?: boolean; groups?: MentionGroup[] } = {}) {
+function harness(opts: { encrypted?: boolean; groups?: MentionGroup[]; fail?: 'before echo' | 'with echo' } = {}) {
   const room = {
     // PLANO-AGENTES §0.3.11: the translator asks kindOf for every author; the gateway looks for the
     // organization channel by alias — this room is not it.
@@ -83,6 +83,7 @@ function harness(opts: { encrypted?: boolean; groups?: MentionGroup[] } = {}) {
     getMember: (id: string) => ({ membership: id.endsWith('invite:local') ? 'invite' : 'join' }),
     findEventById: (id: string) => (id === TARGET_ID ? targetEvent : id === ROOT_ID ? rootEvent : id === CARD_ID ? cardEvent : undefined),
     getLiveTimeline: () => ({ getEvents: () => [rootEvent, targetEvent] }),
+    getEventForTxnId: (id: string) => opts.fail === 'with echo' && id === TXN ? { status: EventStatus.NOT_SENT } : undefined,
     getThread: vi.fn((id: string) => (id === ROOT_ID ? { id: ROOT_ID } : undefined)),
     createThread: () => undefined,
     relations: { getChildEventsForEvent: () => undefined },
@@ -106,6 +107,7 @@ function harness(opts: { encrypted?: boolean; groups?: MentionGroup[] } = {}) {
     },
     sendMessage: async (...args: unknown[]) => {
       calls.push(['sendMessage', ...args])
+      if (opts.fail) throw new Error(opts.fail)
       return { event_id: '$sent:tayet.local' }
     },
     sendTextMessage: async (...args: unknown[]) => {
@@ -387,41 +389,113 @@ describe('group mentions on send', () => {
     name: handle, handle, description: null, members: members.map(uid), active,
   })
   const backend = group(1, 'backend', [ME, BOB, '@joined:local', '@invite:local'])
-  const marker = 'io.tayet.mention_groups'
+  const marker = 'io.tayet.mentions'
+  const ref = (ref: number, label: string) => ({ t: 'mention' as const, ref, label })
+  const textNode = (text: string) => ({ t: 'text' as const, text })
+  const paragraph = (...children: Extract<RichDoc[number], { t: 'p' }>['children']): RichDoc => [{ t: 'p', children }]
+  const span = (i: number, label: string) => `<span data-tayet-mention="${i}">@${label}</span>`
 
-  it('expands joined members only, preserving explicit order and keeping plain text plain', async () => {
-    const { gateway, calls } = harness({ groups: [backend, group(2, 'ops', [], false), group(3, 'new-handle')] })
-    await gateway.sendMessage(CHANNEL, { kind: 'text', text: '@backend @ops @old-handle @unknown' }, {
-      groups: [backend.id, group(2, 'ops').id, group(3, 'new-handle').id, group(4, 'unknown').id, backend.id],
+  it('keeps valid chips in order and expands joined members after the explicit mentions', async () => {
+    const ops = group(2, 'ops', ['@inactive:local'], false)
+    const renamed = group(3, 'infra', ['@renamed:local'])
+    const unknown = group(4, 'unknown')
+    const { gateway, calls } = harness({ groups: [backend, ops, renamed] })
+    const text = '@backend @ops @old-handle @unknown @backend'
+    const rich = paragraph(ref(0, 'backend'), textNode(' '), ref(1, 'ops'), textNode(' '), ref(2, 'old-handle'),
+      textNode(' '), ref(3, 'unknown'), textNode(' '), ref(4, 'backend'))
+    await gateway.sendMessage(CHANNEL, { kind: 'text', text, rich }, {
+      chips: [backend, ops, renamed, unknown, backend].map(({ id }) => ({ group: id })),
       mentions: [uid('@explicit:local'), uid(BOB)],
     })
-    expect(sendCall(calls)).toEqual(['sendMessage', ROOM_ID, {
-      msgtype: 'm.text', body: '@backend @ops @old-handle @unknown',
-      [marker]: [{ id: backend.id, handle: 'backend' }],
+    expect(JSON.stringify(sendCall(calls)[2])).toBe(JSON.stringify({
+      msgtype: 'm.text', body: text, format: 'org.matrix.custom.html',
+      formatted_body: `<p>${span(0, 'backend')} @ops @old-handle @unknown ${span(1, 'backend')}</p>`,
+      [marker]: Array.from({ length: 2 }, () => ({ group: backend.id, handle: 'backend' })),
       'm.mentions': { user_ids: ['@explicit:local', BOB, '@joined:local'] },
-    }, TXN])
+    }))
   })
 
-  it('drops code, links and missing selections, retaining the ordinary send', async () => {
+  it('checks each chip handle before deduplication and ignores typed occurrences of a new handle', async () => {
+    const current = group(3, 'infra', ['@joined:local'])
+    const { gateway, calls } = harness({ groups: [current] })
+    await gateway.sendMessage(CHANNEL, { kind: 'text', text: '@ops @infra', rich: paragraph(ref(0, 'ops'), textNode(' @infra')) },
+      { chips: [{ group: current.id }] })
+    expect(sendCall(calls)[2]).toEqual({ msgtype: 'm.text', body: '@ops @infra', [marker]: [] })
+    const second = harness({ groups: [current] })
+    await second.gateway.sendMessage(CHANNEL, { kind: 'text', text: '@ops @infra', rich: paragraph(ref(0, 'ops'), textNode(' '), ref(1, 'infra')) },
+      { chips: [{ group: current.id }, { group: current.id }] })
+    expect(sendCall(second.calls)[2]).toMatchObject({
+      formatted_body: `<p>@ops ${span(0, 'infra')}</p>`, [marker]: [{ group: current.id, handle: 'infra' }],
+      'm.mentions': { user_ids: ['@joined:local'] },
+    })
+  })
+
+  it('uses eligible text for the legacy group expansion check while anchoring the actual chip', async () => {
     const { gateway, calls } = harness({ groups: [backend] })
-    const rich: RichDoc = [{ t: 'p', children: [
-      { t: 'code', text: '@backend' },
-      { t: 'link', href: 'https://example.com', children: [{ t: 'text', text: '@backend' }] },
-    ] }]
-    await gateway.sendMessage(CHANNEL, { kind: 'text', text: '@backend @backend', rich }, { groups: [backend.id] })
-    expect(sendCall(calls)[2]).not.toHaveProperty([marker])
-    const dropped = harness({ groups: [backend] })
-    await dropped.gateway.sendMessage(CHANNEL, { kind: 'text', text: 'old' }, { groups: [backend.id] })
-    expect(sendCall(dropped.calls)).toEqual(['sendTextMessage', ROOM_ID, 'old', TXN])
+    const rich = paragraph(textNode('x'), ref(0, 'backend'), textNode(' e '), ref(1, 'backend'))
+    await gateway.sendMessage(CHANNEL, { kind: 'text', text: 'x@backend e @backend', rich },
+      { chips: [{ group: backend.id }, { user: uid(BOB) }], mentions: [uid(BOB)] })
+    expect(sendCall(calls)[2]).toMatchObject({
+      formatted_body: `<p>x${span(0, 'backend')} e ${span(1, 'backend')}</p>`,
+      [marker]: [{ group: backend.id, handle: 'backend' }, { user: BOB, label: 'backend' }],
+      'm.mentions': { user_ids: [BOB, '@joined:local'] },
+    })
   })
 
-  it('sends a group-only draft and caps kept groups and expansion at twenty', async () => {
+  it('degrades a group with no eligible handle in the flattened text', async () => {
+    const { gateway, calls } = harness({ groups: [backend] })
+    const rich = paragraph(textNode('x'), ref(0, 'backend'), textNode(' '),
+      { t: 'link', href: 'https://example.com', children: [textNode('@backend')] },
+      textNode(' '), { t: 'code', text: '@backend' })
+    await gateway.sendMessage(CHANNEL, { kind: 'text', text: 'x@backend @backend @backend', rich },
+      { chips: [{ group: backend.id }] })
+    const content = sendCall(calls)[2]
+    expect(content).toMatchObject({ [marker]: [], formatted_body: '<p>x@backend <a href="https://example.com">@backend</a> <code>@backend</code></p>' })
+    expect(content).not.toHaveProperty(['m.mentions'])
+  })
+
+  it('caps kept groups and expansion at twenty', async () => {
     const groups = Array.from({ length: 21 }, (_, i) => group(i + 1, `group-${i}`, i === 20 ? ['@extra:local'] : []))
     const { gateway, calls } = harness({ groups })
     const text = groups.map((g) => '@' + g.handle).join(' ')
-    await gateway.sendMessage(CHANNEL, { kind: 'text', text }, { groups: groups.map((g) => g.id) })
-    expect(sendCall(calls)).toEqual(['sendMessage', ROOM_ID, {
-      msgtype: 'm.text', body: text, [marker]: groups.slice(0, 20).map(({ id, handle }) => ({ id, handle })),
-    }, TXN])
+    const rich = paragraph(...groups.flatMap((g, i) => i === 0 ? [ref(i, g.handle)] : [textNode(' '), ref(i, g.handle)]))
+    await gateway.sendMessage(CHANNEL, { kind: 'text', text, rich }, { chips: groups.map(({ id }) => ({ group: id })) })
+    expect(sendCall(calls)[2]).toMatchObject({
+      formatted_body: expect.stringContaining(`${span(19, 'group-19')} @group-20`),
+      [marker]: groups.slice(0, 20).map(({ id, handle }) => ({ group: id, handle })),
+    })
+    expect(sendCall(calls)[2]).not.toHaveProperty(['m.mentions'])
   })
+
+  it.each([false, true])('degrades over budget, preserving mentions and independent formatting (%s)', async (formatted) => {
+    const { gateway, calls } = harness({ groups: [backend] })
+    const filler = 'á'.repeat(12_536)
+    const text = `${filler} @Ana @backend`
+    const rich = paragraph(formatted ? { t: 'strong', children: [textNode(filler)] } : textNode(filler),
+      textNode(' '), ref(0, 'Ana'), textNode(' '), ref(1, 'backend'))
+    await gateway.sendMessage(CHANNEL, { kind: 'text', text, rich },
+      { chips: [{ user: uid(BOB) }, { group: backend.id }], mentions: [uid(BOB)] })
+    expect(sendCall(calls)[2]).toEqual({
+      msgtype: 'm.text', body: text,
+      ...(formatted ? { format: 'org.matrix.custom.html', formatted_body: `<p><strong>${filler}</strong> @Ana @backend</p>` } : {}),
+      [marker]: [], 'm.mentions': { user_ids: [BOB, '@joined:local'] },
+    })
+  })
+
+  it('flattens received person and group nodes when retry selections are unavailable', async () => {
+    const { gateway, calls } = harness({ groups: [backend] })
+    await gateway.sendMessage(CHANNEL, {
+      kind: 'text', text: '@Ana @backend',
+      rich: paragraph(ref(0, 'Ana'), textNode(' '), { t: 'mention', group: backend.id, handle: backend.handle }),
+    })
+    expect(sendCall(calls)).toEqual(['sendTextMessage', ROOM_ID, '@Ana @backend', TXN])
+  })
+})
+
+it.each(['before echo', 'with echo'] as const)('reports the exact failed text attempt only when there is an echo (%s)', async (fail) => {
+  const { gateway } = harness({ fail })
+  const onFailed = vi.fn()
+  await expect(gateway.sendMessage(CHANNEL, { kind: 'text', text: '@Ana' }, { mentions: [uid(BOB)], onFailed })).rejects.toThrow(fail)
+  if (fail === 'with echo') expect(onFailed).toHaveBeenCalledExactlyOnceWith(TXN)
+  else expect(onFailed).not.toHaveBeenCalled()
 })

@@ -425,13 +425,13 @@ export interface Message {
   // The UI uses it to scope the edit affordance to one's own messages. Required (not optional) so
   // there is no third "unknown" state: tsc enumerates every construction site.
   mine: boolean
-  // ADR-037 (addendum, PR #103): espelha `mine` — booleano derivado na ACL do `m.mentions.user_ids`
-  // do próprio evento (na edição, o de `m.new_content`), não do highlight da push-rule.
+  // ADR-037 (CE1b): a ACL deriva este booleano do `m.mentions.user_ids` do conteúdo exibido.
+  // Numa edição sem a chave `m.mentions` no conteúdo exibido, vale o `m.mentions` do original.
   // NUNCA carrega mxid/`m.mentions` (P1). Required (sem terceiro estado "desconhecido"): o tsc enumera
   // todo site de construção. `false` para mensagens próprias (sem auto-highlight) e não-menções.
   mentionsMe: boolean
-  // ADR-089 dec. 3: the people the message mentions — the same source as `mentionsMe` (the event's
-  // `m.mentions.user_ids`; on an edit, `m.new_content`'s), absent when empty and on an unreadable
+  // ADR-089 dec. 3 / ADR-037 (CE1b): the people in the displayed content's `m.mentions.user_ids`
+  // (on an edit, `m.new_content`'s), absent when empty and on an unreadable
   // message. P1: UserIds are opaque (ADR-008 residual, mxid-shaped at runtime), never parsed and
   // never rendered — the leak-scan treats every string of this array as opaque (OPAQUE_ID_KEYS).
   // Optional: no client surface reads it; the sidecar's local API hands it out tokenized.

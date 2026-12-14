@@ -8,7 +8,7 @@ import { signIn } from './support/login'
 import { deleteChannelsNamed, deleteGroupsOf, deleteSharedRooms, openManage, removeMember } from './support/rooms'
 import { startSidecar, type SidecarRun } from './support/sidecar'
 import { escapeRegExp } from '../test/support/stack-env'
-import { channelRow, conversations, groupWith, row } from './support/workspace'
+import { channelRow, conversations, groupWith, orgChannel, row } from './support/workspace'
 
 // ROTEIRO-U2 rev. 5 (PLANO-RELEASE-PUBLICA §8.123 D2): the operator's agent goes through the conversion of a
 // group into a channel (ADR-094 dec. 7, 9 and 12). raul (A, admin of the org) creates the agent and the command
@@ -102,6 +102,8 @@ test('agent across the conversion: born in a group with its operator, it stays w
     await test.step('1. the pair enters; raul creates the agent and the command shown starts the sidecar', async () => {
       await signIn(pageB, SARA)
       await signIn(pageA, RAUL)
+      // The org refuses to create an agent until the operator joins #all (409 `not_member`).
+      await expect(orgChannel(pageA)).toBeVisible({ timeout: SEEN_MS })
       // Slice 1c: "Pessoas" lives in the Admin, opened from "Sua conta".
       await openAdmin(pageA)
       await pageA.getByRole('button', { name: AGENTS.add }).click()

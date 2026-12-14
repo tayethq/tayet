@@ -311,7 +311,7 @@ export interface ChatState {
   // The composer emits the rich ComposeResult ({ text, rich? }); the ACL owns the protocol
   // translation (ADR-012). `mentions` rides separately (the opaque UserIds the picker collected, P1).
   // `command`: the picked `/` command (ADR-093 dec. 7) → SendOpts.command.
-  send: (body: ComposeResult, mentions: UserId[], command?: ComposerCommand, groups?: MentionGroupId[]) => void
+  send: (body: ComposeResult, mentions: UserId[], command?: ComposerCommand, chips?: SendOpts['chips']) => void
   sendAttachment: SendAttachment
   // Edit rides the rich editor surface (ADR-051 PR-5b): the ComposeResult flows straight to the ACL,
   // symmetric with send — no markdown parse in the middle.
@@ -326,7 +326,7 @@ export interface ChatState {
   loadOlder: () => void
   openThread: (root: Message) => void
   closeThread: () => void
-  sendThread: (body: ComposeResult, mentions: UserId[], command?: ComposerCommand, groups?: MentionGroupId[]) => void
+  sendThread: (body: ComposeResult, mentions: UserId[], command?: ComposerCommand, chips?: SendOpts['chips']) => void
   sendThreadAttachment: SendAttachment
   // Channel-management verbs (Track U/U1, ADR-029 §2). Unlike send() (fire-and-forget, optimistic),
   // these RETURN the verb's Promise so the panel/dialog can await it, close on success, and keep the
@@ -488,6 +488,7 @@ export function useChat(acl: Acl, { narrow = false }: { narrow?: boolean } = {})
   // by the pending echo to map id→File for a possible retry. ACL stays the only place that touches
   // the SDK; this is purely the UI remembering what the user picked.
   const pendingAttachment = useRef<File | undefined>(undefined)
+  const failedText = useRef(new Map<MessageId, { body: ComposeResult; opts: SendOpts }>())
   // Seam S1 (Track U/U3): the id a creation verb is waiting to select. Armed by createChannel/
   // openDirectMessage; consumed (and cleared) by the channel.added handler when the matching room
   // lands in the store. Never selects an id the SDK store does not yet hold.
@@ -1117,22 +1118,29 @@ export function useChat(acl: Acl, { narrow = false }: { narrow?: boolean } = {})
   // { text } only, so plain stays plain. In reply mode, pass the target's stable id as
   // SendOpts.replyTo (ADR-011) — the ACL translates intent → relation; the UI never names one — and
   // leave reply mode.
+  const sendText = useCallback((channelId: ChannelId, body: ComposeResult, opts?: SendOpts) => {
+    const attempt = opts && (opts.chips?.length || opts.mentions?.length || opts.command)
+      ? { ...opts, onFailed: (id: MessageId) => { failedText.current.set(id, { body, opts }) } }
+      : opts
+    void acl.sendMessage(channelId, { kind: 'text', ...body }, attempt).catch(() => {})
+  }, [acl])
+
   const send = useCallback(
-    (body: ComposeResult, mentions: UserId[], command?: ComposerCommand, groups?: MentionGroupId[]) => {
+    (body: ComposeResult, mentions: UserId[], command?: ComposerCommand, chips?: SendOpts['chips']) => {
       if (!selectedId) return
       const opts: SendOpts | undefined =
-        replyTarget || mentions.length || command || groups?.length
+        replyTarget || mentions.length || command || chips?.length
           ? {
               ...(replyTarget ? { replyTo: replyTarget.id } : {}),
               ...(mentions.length ? { mentions } : {}),
               ...(command ? { command } : {}),
-              ...(groups?.length ? { groups } : {}),
+              ...(chips?.length ? { chips } : {}),
             }
           : undefined
       setReplyTarget(undefined)
-      void acl.sendMessage(selectedId, { kind: 'text', ...body }, opts).catch(() => {})
+      sendText(selectedId, body, opts)
     },
-    [acl, selectedId, replyTarget],
+    [sendText, selectedId, replyTarget],
   )
 
   const startReply = useCallback((target: Message) => setReplyTarget(target), [])
@@ -1288,17 +1296,12 @@ export function useChat(acl: Acl, { narrow = false }: { narrow?: boolean } = {})
   // Compose into the open thread (ADR-011). We pass only the stable root MessageId; the ACL
   // translates intent → m.thread and routes the optimistic echo into the thread (commit 8).
   const sendThread = useCallback(
-    (body: ComposeResult, mentions: UserId[], command?: ComposerCommand, groups?: MentionGroupId[]) => {
-      if (selectedId && threadRoot)
-        void acl
-          .sendMessage(
-            selectedId,
-            { kind: 'text', ...body },
-            { thread: threadRoot.id, ...(mentions.length ? { mentions } : {}), ...(command ? { command } : {}), ...(groups?.length ? { groups } : {}) },
-          )
-          .catch(() => {})
+    (body: ComposeResult, mentions: UserId[], command?: ComposerCommand, chips?: SendOpts['chips']) => {
+      if (selectedId && threadRoot) sendText(selectedId, body, {
+        thread: threadRoot.id, ...(mentions.length ? { mentions } : {}), ...(command ? { command } : {}), ...(chips?.length ? { chips } : {}),
+      })
     },
-    [acl, selectedId, threadRoot],
+    [sendText, selectedId, threadRoot],
   )
 
   // A picked file into the open thread: sendAttachment's path (the File remembered for retry) plus
@@ -1432,10 +1435,13 @@ export function useChat(acl: Acl, { narrow = false }: { narrow?: boolean } = {})
     (message: Message) => {
       setMessages((prev) => prev.filter((m) => m.id !== message.id))
       if (message.body.kind === 'text') {
-        // Re-send the same body — carry the RichDoc if the failed message had one, so a formatted
-        // retry stays formatted (send now takes a ComposeResult, not a raw string).
-        const body = message.body
-        send({ text: body.text, ...(body.rich ? { rich: body.rich } : {}) }, [])
+        const attempt = failedText.current.get(message.id)
+        failedText.current.delete(message.id)
+        if (message.threadParent !== undefined) setThreadMessages((prev) => prev.filter((m) => m.id !== message.id))
+        const { text, rich } = message.body
+        const relation = message.threadParent ? { thread: message.threadParent } : message.replyTo ? { replyTo: message.replyTo } : undefined
+        // Without the attempt the ACL receives no chip list, so it flattens every received mention node.
+        sendText(message.channelId, attempt?.body ?? { text, ...(rich && { rich }) }, attempt?.opts ?? relation)
         return
       }
       const file = filesByMessageId.current.get(message.id)
@@ -1450,7 +1456,7 @@ export function useChat(acl: Acl, { narrow = false }: { narrow?: boolean } = {})
       }
       sendAttachment(file, voice)
     },
-    [send, sendAttachment, sendThreadAttachment],
+    [sendText, sendAttachment, sendThreadAttachment],
   )
 
   const answerApproval = useCallback(

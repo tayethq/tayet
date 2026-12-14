@@ -235,18 +235,16 @@ describe('voice attachments', () => {
   })
 })
 
-describe('group marker key order', () => {
+describe('mention marker key order', () => {
   const command = { name: 'deploy', agent: BOB }
-  const groups = [{ id: '01234567-abcd-4321-8abc-000000000001', handle: 'backend' }]
+  const mark = [{ group: '01234567-abcd-4321-8abc-000000000001', handle: 'backend' }]
   it.each([undefined, { thread: ROOT_ID }, { replyTo: TARGET_ID }])('writes the mark before mentions with relation %j', (relation) => {
-    const content = buildTextContent('/deploy @backend', undefined, [BOB], relation, command, groups)
+    const content = buildTextContent('/deploy @backend', undefined, [BOB], relation, command, mark)
     expect(Object.keys(content)).toEqual([
-      'msgtype', 'body', 'io.tayet.command', 'io.tayet.mention_groups', 'm.mentions',
+      'msgtype', 'body', 'io.tayet.command', 'io.tayet.mentions', 'm.mentions',
       ...(relation ? ['m.relates_to'] : []),
     ])
-    expect(content).toHaveProperty(['io.tayet.mention_groups'], groups)
-    expect(wire(buildTextContent('hello', undefined, undefined, relation, undefined, []))).toBe(
-      wire(buildTextContent('hello', undefined, undefined, relation)),
-    )
+    expect(content).toHaveProperty(['io.tayet.mentions'], mark)
+    expect(buildTextContent('hello', undefined, undefined, relation, undefined, [])).toHaveProperty(['io.tayet.mentions'], [])
   })
 })

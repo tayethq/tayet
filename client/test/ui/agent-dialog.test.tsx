@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 import { describe, it, expect, afterEach, vi } from 'vitest'
-import { render, cleanup, fireEvent, waitFor } from '@testing-library/react'
+import { render, cleanup, fireEvent, waitFor, within } from '@testing-library/react'
 import { AgentDialog, agentCommand } from '../../src/ui/components/AgentDialog'
+import { TRAP_TABBABLE } from '../../src/ui/focus-trap'
 import type { NewAgent, Person, UserId } from '../../src/acl'
 import { findProtocolLeaksInText } from '@tayet/shared/leak-scan'
 import { copy, fill } from '../support/copy'
+import { expectForwardTab, expectFieldWrap } from '../support/modal-tab'
 
 // AgentDialog, estados `criado` e `reemitido` com o comando inteiro (manifesto account-access.md §11.5;
 // PLANO-AGENTES §0.3.8). O `--server` é a origem da página; a credencial aparece uma vez, dentro do
@@ -18,12 +20,13 @@ const agent: Person = {
   self: false,
 }
 
-function openCreated() {
+function openCreate(operators?: Person[]) {
   const onCreate = vi.fn(async (): Promise<NewAgent> => ({ userId: agent.user.id, token: TOKEN }))
   const ui = render(
     <AgentDialog
       mode={{ kind: 'create' }}
       operatorName="Marina Alves"
+      operators={operators}
       onCreate={onCreate}
       onUpdate={async () => {}}
       onReissue={async () => ({ token: TOKEN })}
@@ -32,6 +35,11 @@ function openCreated() {
     />,
   )
   fireEvent.change(ui.getByLabelText(copy.agent.fieldName), { target: { value: 'Relatório diário' } })
+  return ui
+}
+
+function openCreated() {
+  const ui = openCreate()
   fireEvent.click(ui.getByRole('button', { name: copy.agent.create }))
   return ui
 }
@@ -48,6 +56,29 @@ afterEach(() => {
 })
 
 describe('AgentDialog — the whole command (§11.5)', () => {
+  it('wraps the create form across controls and skips an unselected swatch', () => {
+    const ui = openCreate([{ user: { id: uid('@marina:tayet.local'), displayName: 'Marina Alves', kind: 'member' }, pending: false, self: true }])
+    const modal = ui.getByRole('dialog', { name: 'Adicionar agente' })
+    const dialog = within(modal)
+    const first = dialog.getByRole('button', { name: 'Fechar' })
+    const last = dialog.getByRole('button', { name: 'Criar agente' })
+    const name = dialog.getByRole('textbox', { name: 'Nome' })
+    expect(dialog.getByRole('combobox', { name: 'Operador' })).toBeTruthy()
+    const swatch = within(dialog.getByRole('radiogroup', { name: 'Cor' })).getAllByRole('radio')
+      .find((radio) => radio.getAttribute('aria-checked') === 'false')
+    expect(swatch?.tabIndex).toBe(-1)
+    expect([...modal.querySelectorAll(TRAP_TABBABLE)]).not.toContain(swatch)
+
+    expect([first, last].some((control) => control.matches('input[type="radio"]'))).toBe(false)
+    last.focus()
+    expect(fireEvent.keyDown(last, { key: 'Tab' })).toBe(false)
+    expect(document.activeElement).toBe(first)
+    expect(fireEvent.keyDown(first, { key: 'Tab', shiftKey: true })).toBe(false)
+    expect(document.activeElement).toBe(last)
+    expectForwardTab(first, name)
+    expectFieldWrap(name, last)
+  })
+
   it('agentCommand: the product address and the credential, in the command of the canvas', () => {
     expect(agentCommand('https://chat.example.com', 'abc')).toEqual({
       prefix: 'npx tayet-agent --server https://chat.example.com --token ',

@@ -20,7 +20,7 @@ import { masAdmin } from './mas-admin.ts'
 import { adminLock, createAdmins, type Admins } from './admins.ts'
 import { createAgents, DEFAULT_AGENT_COLOR, isAgentColor, type AgentColor, type AgentPatch, type Agents } from './agents.ts'
 import { exitWorker } from './exits.ts'
-import { createGroups, MAX_GROUP_BODY_BYTES, type GroupDraft, type Groups } from './groups.ts'
+import { createGroups, isGroupId, MAX_GROUP_BODY_BYTES, type GroupDraft, type Groups } from './groups.ts'
 import { isAgentPolicy, type AgentPolicy } from './policy.ts'
 import { createProfile, isLogoHash, MAX_LOGO_BYTES, normalizeName, type Profile } from './profile.ts'
 import { createPeople, randomLocalpart, systemWriter, type AgentChoice, type InviteRequest, type People } from './people.ts'
@@ -491,7 +491,7 @@ export function createOrgServer(deps: OrgDeps): Server {
       actor: actor.username,
       verb,
       outcome: 'error',
-      ...(group === undefined ? {} : { group }),
+      ...(group !== undefined && isGroupId(group) ? { group } : {}),
       ...(reason === undefined ? {} : { reason }),
     })
     if ('id' in route) {

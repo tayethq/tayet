@@ -85,6 +85,15 @@ export class NameInUseError extends Error {
   }
 }
 
+// PLANO-CAPACIDADE §8.5 (BG2, BG7): a channel is created with at most CHANNEL_CREATE_MAX_MEMBERS people; the
+// rest are added afterwards. Refused before anything is written. Carries no id.
+export class TooManyMembersError extends Error {
+  constructor() {
+    super('Too many members')
+    this.name = 'TooManyMembersError'
+  }
+}
+
 // ADR-118 dec. 5: the change would leave the organization without an admin. Carries no id.
 export class LastAdminError extends Error {
   constructor() {

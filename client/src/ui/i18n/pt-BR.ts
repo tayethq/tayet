@@ -455,6 +455,8 @@ export const ptBR = {
     topicPlaceholder: 'Para quê é este canal?',
     addPeople: 'Adicionar pessoas',
     addPeopleHint: 'da sua equipe',
+    // PLANO-CAPACIDADE §8.5 (BG2): o teto da criação de canal; o resto entra depois, em Gerenciar canal.
+    channelLimit: 'Até {n} pessoas ao criar o canal. Adicione as demais depois, em Gerenciar canal.', // sem artboard — fidelidade pendente
     filterPeople: 'Filtrar por nome',
     removePerson: 'Remover {name}',
     suggestPerson: 'Adicionar {name}', // sem artboard — fidelidade pendente

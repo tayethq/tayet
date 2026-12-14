@@ -65,6 +65,26 @@ describe('docToRichDoc — direct shape', () => {
     expect(JSON.stringify(docToRichDoc(json))).not.toContain('@alice:tayet.local')
   })
 
+  it('records both chip kinds in rich order, leaving command picks and edit bodies flat', () => {
+    const json = { type: 'doc', content: [
+      { type: 'paragraph', content: [
+        { type: 'mention', attrs: { id: 'command-agent', command: 'status' } },
+        { type: 'mention', attrs: { group: 'opaque-group-id', label: 'ops' } },
+      ] },
+      { type: 'blockquote', content: [{ type: 'paragraph', content: [
+        { type: 'mention', attrs: { id: 'opaque-person-id', label: 'Ana' } },
+      ] }] },
+    ] }
+    const chips: NonNullable<import('../../src/acl').SendOpts['chips']> = []
+    const rich = docToRichDoc(json, chips)
+    expect(chips).toEqual([{ group: 'opaque-group-id' }, { user: 'opaque-person-id' }])
+    expect(rich).toEqual([
+      { t: 'p', children: [{ t: 'text', text: '/status' }, { t: 'mention', ref: 0, label: 'ops' }] },
+      { t: 'quote', children: [{ t: 'p', children: [{ t: 'mention', ref: 1, label: 'Ana' }] }] },
+    ])
+    expect(JSON.stringify(docToRichDoc(json))).not.toMatch(/"mention"|opaque-|command-agent/)
+  })
+
   it('nests overlapping marks deterministically (link outermost, strike innermost)', () => {
     expect(richOf('<p><a href="https://ex.com"><strong><s>x</s></strong></a></p>')).toEqual([
       {

@@ -13,12 +13,12 @@ templates:
   path: /templates/
 http:
   listeners:
+  # No `compat` resource: the legacy login is off. mas-cli and the admin API still mint tokens.
   - name: web
     resources:
     - name: discovery
     - name: human
     - name: oauth
-    - name: compat
     - name: graphql
     - name: assets
     binds:
@@ -77,6 +77,10 @@ experimental:
     expire_compat_sessions: true
     expire_oauth_sessions: true
     expire_user_sessions: true
+
+# Only the Tayet app gets a person's session: no device authorization grant (RFC 8628).
+oauth:
+  device_code_grant_enabled: false
 
 matrix:
   kind: synapse
@@ -172,7 +176,8 @@ policy:
       allowed_usernames:
         literals: []
 
-# Clients estáticos NA config (o `config sync --prune` do up removeria clients de DCR).
+# Static clients live in the config. The `config sync --prune` of `up` only removes a static client
+# that left the config; a client registered outside it is not touched.
 clients:
   # Cliente de introspecção RFC 7662 do escrow (ADR-017). O secret casa com o
   # ESCROW_CLIENT_SECRET do env-file (mesmo valor renderizado nos dois lados).

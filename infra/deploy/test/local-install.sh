@@ -215,6 +215,44 @@ dns_hits="$(docker compose -p "$PROJECT" --env-file secrets/deployment.env -f co
 echo "linhas de log com falha de resolução ou conexão para um host público de $DOMAIN: $dns_hits"
 [[ "$dns_hits" == 0 ]] || die "algum contêiner tentou alcançar um host público (acima)."
 
+# ── 8c. only the Tayet app gets a person's session ────────────────────────────────────────────
+# Three other doors stay shut: dynamic client registration (refused by Caddy), the legacy login (the
+# MAS `compat` resource is not served) and the device authorization grant (off in the MAS config).
+# Step 8 above is the proof that the Tayet app itself still logs in.
+step "8c. só o app do Tayet faz login (registro de app, login legado, autorização por dispositivo)"
+SPA_CLIENT_ID="000000000000000000000TAYET"
+# Like json_field, but an absent field prints nothing.
+json_opt() { node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const v=JSON.parse(s)[process.argv[1]];process.stdout.write(v===undefined?"":typeof v==="string"?v:JSON.stringify(v))})' "$1"; }
+status_of() { curl -sS -o /dev/null -w '%{http_code}' --max-time 20 --cacert "$CA" "${CONNECT[@]}" "$@"; }
+
+reg_body='{"client_name":"Outside app","application_type":"web","client_uri":"https://outside.example/","redirect_uris":["https://outside.example/callback"],"grant_types":["authorization_code","refresh_token"],"response_types":["code"],"token_endpoint_auth_method":"none"}'
+code="$(status_of -X POST -H 'Content-Type: application/json' --data "$reg_body" "https://auth.$DOMAIN/oauth2/registration")"
+[[ "$code" == 404 ]] || die "POST https://auth.$DOMAIN/oauth2/registration → HTTP $code (esperado 404)"
+pass "POST https://auth.$DOMAIN/oauth2/registration (app de fora) → HTTP $code"
+
+code="$(status_of "https://auth.$DOMAIN/_matrix/client/v3/login")"
+[[ "$code" == 404 ]] || die "GET https://auth.$DOMAIN/_matrix/client/v3/login → HTTP $code (esperado 404)"
+pass "GET https://auth.$DOMAIN/_matrix/client/v3/login → HTTP $code"
+code="$(status_of "https://auth.$DOMAIN/_matrix/client/v3/login/sso/redirect?redirectUrl=https://exemplo.invalid/")"
+[[ "$code" == 404 ]] || die "GET https://auth.$DOMAIN/_matrix/client/v3/login/sso/redirect → HTTP $code (esperado 404)"
+pass "GET https://auth.$DOMAIN/_matrix/client/v3/login/sso/redirect?redirectUrl=https://exemplo.invalid/ → HTTP $code"
+
+# MAS answers 400 invalid_request when the grant is off, before it looks the client up.
+device_out="$(curl -sS -w '\n%{http_code}' --max-time 20 --cacert "$CA" "${CONNECT[@]}" \
+  -X POST --data-urlencode "client_id=$SPA_CLIENT_ID" --data-urlencode 'scope=openid' "https://auth.$DOMAIN/oauth2/device")"
+code="$(printf '%s\n' "$device_out" | tail -n 1)"
+device_error="$(printf '%s\n' "$device_out" | sed '$d' | json_opt error 2>/dev/null || true)"
+[[ "$code" == 400 && "$device_error" == invalid_request ]] \
+  || die "POST https://auth.$DOMAIN/oauth2/device (client do app) → HTTP $code, error '$device_error' (esperado 400 invalid_request)"
+pass "POST https://auth.$DOMAIN/oauth2/device (client estático do app) → HTTP $code $device_error"
+
+discovery="$(fetch "https://auth.$DOMAIN/.well-known/openid-configuration")" || die "descoberta do MAS inalcançável."
+device_endpoint="$(printf '%s' "$discovery" | json_opt device_authorization_endpoint)"
+grants="$(printf '%s' "$discovery" | json_opt grant_types_supported)"
+[[ -z "$device_endpoint" ]] || die "a descoberta anuncia device_authorization_endpoint: $device_endpoint"
+if grep -q 'device_code' <<<"$grants"; then die "a descoberta anuncia o grant device_code: $grants"; fi
+pass "descoberta sem device_authorization_endpoint; grant_types_supported = $grants"
+
 # ── 9. nenhum literal de tayet.app nos renders ─────────────────────────────────────────────────
 step "9. tayet.app nos renders"
 # Ancorado: io.tayet.approval não é o domínio. Comentário de template não conta (§8.2, pendência do ADR-095).

@@ -7,6 +7,7 @@ import type { Acl, AgentForm, ChannelId, DomainEvent, FormField, FormId, FormIss
 import { validateFormValues } from '@tayet/shared/internal'
 import { findProtocolLeaksInText } from '@tayet/shared/leak-scan'
 import { copy, fill } from '../support/copy'
+import { expectForwardTab, expectFieldWrap } from '../support/modal-tab'
 
 // ADR-103 (Proposto), workspace.md §25.5, §26 and §27 — the agent's form on the wide screen: every field kind
 // (initial value, the value sent, description, groups, the checked ceiling), the copy of each validation code
@@ -101,6 +102,24 @@ function fillValid(r: ReturnType<typeof render>): void {
 }
 
 describe('AgentFormDialog — the shell', () => {
+  it('wraps past the form radios and lets Tab reach Título da página', () => {
+    const ui = render(<AgentFormDialog form={formOf()} agent={AGENT} onSubmit={vi.fn()} onClose={vi.fn()} />)
+    const dialog = within(dialogOf(ui))
+    expect(dialog.getAllByRole('radio').some((radio) => radio.matches('input[type="radio"]'))).toBe(true)
+    const first = dialog.getByRole('button', { name: 'Fechar' })
+    const last = dialog.getByRole('button', { name: 'Salvar' })
+    const title = dialog.getByRole('textbox', { name: 'Título da página' })
+
+    expect([first, last].some((control) => control.matches('input[type="radio"]'))).toBe(false)
+    last.focus()
+    expect(fireEvent.keyDown(last, { key: 'Tab' })).toBe(false)
+    expect(document.activeElement).toBe(first)
+    expect(fireEvent.keyDown(first, { key: 'Tab', shiftKey: true })).toBe(false)
+    expect(document.activeElement).toBe(last)
+    expectForwardTab(first, title)
+    expectFieldWrap(title, last)
+  })
+
   it('480 modifier on the tier Dialog; the agent mark, the title and the agent name in the title; Cancelar and the agent label', () => {
     const r = render(<AgentFormDialog form={formOf()} agent={AGENT} onSubmit={vi.fn()} onClose={vi.fn()} />)
     const dialog = dialogOf(r)

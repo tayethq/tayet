@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
 import { describe, it, expect, afterEach, vi } from 'vitest'
-import { render, cleanup, fireEvent } from '@testing-library/react'
+import { render, cleanup, fireEvent, within } from '@testing-library/react'
 import { act } from 'react'
 import type { Editor } from '@tiptap/react'
 import type { MentionGroup, User, UserId } from '../../src/acl'
 import { RichComposer, shiftEnterSplit } from '../../src/ui/composer/RichComposer'
 import { findProtocolLeaksInText } from '@tayet/shared/leak-scan'
 import { copy } from '../support/copy'
+import { expectForwardTab } from '../support/modal-tab'
 
 const uid = (s: string): UserId => s as unknown as UserId
 // The suggestion plugin resolves its candidate items ASYNCHRONOUSLY (a Promise, even at debounce 0),
@@ -230,8 +231,11 @@ describe('RichComposer mention node (P1, PR-3)', () => {
       getByRole('button', { name: 'Enviar' }).click()
     })
     expect(spy).toHaveBeenCalledTimes(1)
-    const [body, mentions] = spy.mock.calls[0]!
-    // The chips degrade to plain "@label" text in the body; the opaque ids ride `mentions` only.
+    const [body, mentions, , chips] = spy.mock.calls[0]!
+    expect(chips).toEqual([{ user: ALICE }, { user: BOB }, { user: ALICE }])
+    expect(body.rich[0].children.filter((n: { t: string }) => n.t === 'mention')).toEqual([
+      { t: 'mention', ref: 0, label: 'Alice' }, { t: 'mention', ref: 1, label: 'Bob' }, { t: 'mention', ref: 2, label: 'Alice' },
+    ])
     expect(body.text).toContain('@Alice')
     expect(new Set(mentions)).toEqual(new Set([ALICE, BOB]))
     expect(mentions).toHaveLength(2) // deduped
@@ -345,6 +349,23 @@ describe('RichComposer mention picker (PR-3)', () => {
 // http/https/mailto; the schema's `protocols` allowlist is barrier 1b; the ACL's outbound
 // sanitizeHref is barrier 2. A rejected scheme shows an inline error and NEVER becomes a live <a>.
 describe('RichComposer link dialog (PR-4)', () => {
+  it('wraps the wide insert-link dialog and lets Tab reach URL', () => {
+    const ui = render(<RichComposer onSend={() => {}} />)
+    fireEvent.click(ui.getByRole('button', { name: 'Link' }))
+    const dialog = within(ui.getByRole('dialog', { name: 'Inserir link' }))
+    const first = dialog.getByRole('textbox', { name: 'Texto' })
+    const last = dialog.getByRole('button', { name: 'Inserir' })
+    const url = dialog.getByRole('textbox', { name: 'URL' })
+
+    expect([first, last].some((control) => control.matches('input[type="radio"]'))).toBe(false)
+    last.focus()
+    expect(fireEvent.keyDown(last, { key: 'Tab' })).toBe(false)
+    expect(document.activeElement).toBe(first)
+    expect(fireEvent.keyDown(first, { key: 'Tab', shiftKey: true })).toBe(false)
+    expect(document.activeElement).toBe(last)
+    expectForwardTab(first, url)
+  })
+
   it('opens the dialog and pre-fills Texto with the current selection', () => {
     let editor: Editor | null = null
     const { getByRole, getByLabelText } = render(
@@ -577,6 +598,12 @@ describe('group suggestions and draft warnings', () => {
   const outside = uid('outside')
   const first = group(1, [me, outside])
   const second = group(2, [outside, uid('another')])
+  const warningIn = (container: HTMLElement) => container.querySelector('.composer-region > .composer__group-warning')
+  const expectEmptyWarning = (warning: Element | null) => {
+    expect(warning?.getAttribute('role')).toBe('status')
+    expect(warning?.matches(':empty')).toBe(true)
+    expect(warning?.childNodes).toHaveLength(0)
+  }
 
   it('caps people and sorted groups independently, then selects a model-only chip and sends its id', async () => {
     const groups = Array.from({ length: 9 }, (_, i) => group(9 - i))
@@ -585,7 +612,8 @@ describe('group suggestions and draft warnings', () => {
     const onSend = vi.fn()
     let editor: Editor | null = null
     const view = render(<RichComposer onSend={onSend} groups={groups} activeMemberIds={new Set([me])} users={users} onEditor={(e) => (editor = e)} />)
-    expect(view.queryByRole('status')).toBeNull()
+    const warning = warningIn(view.container)
+    expectEmptyWarning(warning)
     await act(async () => {
       editor!.commands.focus()
       editor!.commands.insertContent('@backend')
@@ -603,13 +631,42 @@ describe('group suggestions and draft warnings', () => {
     })
     expect(view.container.querySelector('.mention')?.textContent).toBe('@backend-1')
     expect(view.container.innerHTML).not.toContain(first.id)
-    expect(view.getByRole('status').textContent).toBe('1 pessoa do @backend-1 não está nesta conversa e não será avisada.')
+    expect(warningIn(view.container)).toBe(warning)
+    expect(warning?.textContent).toBe('1 pessoa do @backend-1 não está nesta conversa e não será avisada.')
     fireEvent.click(view.getByRole('button', { name: 'Enviar' }))
-    expect(onSend).toHaveBeenCalledWith({ text: '@backend-1' }, [], undefined, [first.id])
-    expect(view.queryByRole('status')).toBeNull()
+    expect(onSend).toHaveBeenCalledWith({ text: '@backend-1', rich: [
+      { t: 'p', children: [{ t: 'mention', ref: 0, label: 'backend-1' }, { t: 'text', text: ' ' }] },
+    ] }, [], undefined, [{ group: first.id }])
+    expect(warningIn(view.container)).toBe(warning)
+    expectEmptyWarning(warning)
   })
 
-  it('uses current group membership for each unique chip and clears warnings in edit mode', () => {
+  it('keeps the narrow warning mounted when a group mention is added or removed and during bottom editing', () => {
+    let editor: Editor | null = null
+    const props = {
+      narrow: true, onSend: vi.fn(), onEditor: (e: Editor | null) => (editor = e),
+      groups: [first], activeMemberIds: new Set([me]),
+    }
+    const view = render(<RichComposer {...props} />)
+    const warning = warningIn(view.container)
+    expectEmptyWarning(warning)
+
+    const chip = { type: 'mention', attrs: { group: first.id, label: first.handle } }
+    act(() => { editor!.commands.insertContent(chip) })
+    expect(warningIn(view.container)).toBe(warning)
+    expect(warning?.textContent).toBe('1 pessoa do @backend-1 não está nesta conversa e não será avisada.')
+    act(() => { editor!.commands.clearContent() })
+    expect(warningIn(view.container)).toBe(warning)
+    expectEmptyWarning(warning)
+
+    view.rerender(<RichComposer {...props} editTarget={{ key: 'm1', html: '<p>Mensagem</p>' }} />)
+    act(() => { editor!.commands.insertContent(chip) })
+    expect(view.container.querySelector('.mention')?.textContent).toBe('@backend-1')
+    expect(warningIn(view.container)).toBe(warning)
+    expectEmptyWarning(warning)
+  })
+
+  it('uses current group membership for each unique chip and omits the warning region in inline editing', () => {
     let editor: Editor | null = null
     const onSend = vi.fn()
     const activeMemberIds = new Set([me])
@@ -621,19 +678,20 @@ describe('group suggestions and draft warnings', () => {
         { type: 'text', text: ' ' },
       ]))
     })
-    expect(Array.from(view.getByRole('status').children).map((e) => e.textContent)).toEqual([
+    expect(Array.from(warningIn(view.container)!.children).map((e) => e.textContent)).toEqual([
       '1 pessoa do @backend-1 não está nesta conversa e não será avisada.',
       '2 pessoas do @backend-2 não estão nesta conversa e não serão avisadas.',
     ])
     view.rerender(<RichComposer {...props} groups={[{ ...first, active: false }, second]} />)
-    expect(view.getByRole('status').children).toHaveLength(1)
+    expect(warningIn(view.container)?.children).toHaveLength(1)
     view.rerender(<RichComposer {...props} groups={[{ ...first, active: false }, { ...second, active: false }]} />)
-    expect(view.queryByRole('status')).toBeNull()
+    expectEmptyWarning(warningIn(view.container))
     fireEvent.click(view.getByRole('button', { name: 'Enviar' }))
-    expect(onSend.mock.calls[0]?.slice(1)).toEqual([[], undefined, [first.id, second.id]])
+    expect(onSend.mock.calls[0]?.slice(1)).toEqual([[], undefined, [{ group: first.id }, { group: first.id }, { group: second.id }]])
     view.rerender(<RichComposer {...props} groups={[first, second]} onSave={() => {}} onCancel={() => {}} />)
     act(() => { editor!.commands.insertContent({ type: 'mention', attrs: { group: first.id, label: first.handle } }) })
-    expect(view.queryByRole('status')).toBeNull()
+    expect(view.container.querySelector('.mention')?.textContent).toBe('@backend-1')
+    expect(view.container.querySelector('.composer__group-warning')).toBeNull()
   })
 
   it('has no group options with an empty list', async () => {

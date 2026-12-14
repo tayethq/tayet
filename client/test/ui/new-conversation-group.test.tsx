@@ -7,6 +7,7 @@ import { NewConversationDialog } from '../../src/ui/components/NewConversationDi
 import { GROUP_MAX_OTHERS } from '../../src/acl'
 import type { NewChannel, User, UserId } from '../../src/acl'
 import { copy, fill } from '../support/copy'
+import { expectForwardTab, expectFieldWrap } from '../support/modal-tab'
 
 // Manifest new-conversation.md §10 (ADR-094 dec. 7, 8, 11): the direct-message mode is a multi-select.
 // One pick opens the DM, two or more the group (ids in the order picked); at GROUP_MAX_OTHERS the rest
@@ -59,6 +60,26 @@ const cta = (r: ReturnType<typeof render>) =>
 afterEach(cleanup)
 
 describe('NewConversationDialog — group multi-select (new-conversation.md §10)', () => {
+  it('wraps the wide channel form and lets Tab reach Nome do canal', async () => {
+    const ui = setup({ initialMode: 'channel' })
+    const dialog = within(ui.getByRole('dialog'))
+    const first = dialog.getByRole('button', { name: 'Fechar nova conversa' })
+    const last = dialog.getByRole('button', { name: 'Criar canal' })
+    const dm = dialog.getByRole('button', { name: 'Mensagem direta' })
+    const name = dialog.getByRole('textbox', { name: 'Nome do canal' })
+    await dialog.findByRole('button', { name: fill(copy.newConversation.suggestPerson, { name: 'Carol Dias' }) })
+    fireEvent.change(name, { target: { value: 'projeto' } })
+
+    expect([first, last].some((control) => control.matches('input[type="radio"]'))).toBe(false)
+    last.focus()
+    expect(fireEvent.keyDown(last, { key: 'Tab' })).toBe(false)
+    expect(document.activeElement).toBe(first)
+    expect(fireEvent.keyDown(first, { key: 'Tab', shiftKey: true })).toBe(false)
+    expect(document.activeElement).toBe(last)
+    expectForwardTab(dm, name)
+    expectFieldWrap(name, last)
+  })
+
   it('toggles a pick by the row and by the chip ✕; chips in the order picked; aria-pressed', async () => {
     const r = setup()
     await r.findByText('Carol Dias')

@@ -22,6 +22,7 @@ import { validateCommands, type CommandsFacade } from '../../core/commands'
 import type { ApiApprovalStatus, ApiMessage, ApiRefused } from '../contract'
 import { logLeaks, refusedOf, type EdgeLeak, scanApprovalProbe, scanCommandsProbe, scanEdge, scanPanelProbe, scanReactionProbe, scanWriteProbe, withholdMessages } from '../edge'
 import { isEmojiArgument } from '../emoji'
+import { dropInternal } from '../internal'
 import {
   WAIT_DEFAULT_S,
   WAIT_MAX_S,
@@ -260,6 +261,7 @@ export function registerTools(server: McpServer, deps: ToolDeps): void {
   // A native value → the tool's answer, through the edge first. A read of messages (`listing`) first withholds each
   // message whose content alone is at fault, as the native messages GET does; the rest of the page comes back.
   const answer = (tool: ToolName, value: object, listing = false): ToolResult => {
+    value = dropInternal(value)
     if (listing) {
       const listed = withholdMessages(value)
       logLeaks(log, `mcp:${tool}`, listed.leaks)

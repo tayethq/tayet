@@ -125,7 +125,7 @@
 											]
 										},
 										{
-											"group": "group13",
+											"group": "group14",
 											"handle": [
 												{
 													"handler": "subroute",
@@ -161,7 +161,7 @@
 											]
 										},
 										{
-											"group": "group13",
+											"group": "group14",
 											"handle": [
 												{
 													"handler": "subroute",
@@ -241,7 +241,7 @@
 											]
 										},
 										{
-											"group": "group13",
+											"group": "group14",
 											"handle": [
 												{
 													"handler": "subroute",
@@ -319,7 +319,32 @@
 											]
 										},
 										{
-											"group": "group15",
+											"group": "group16",
+											"handle": [
+												{
+													"handler": "subroute",
+													"routes": [
+														{
+															"handle": [
+																{
+																	"handler": "static_response",
+																	"status_code": 404
+																}
+															]
+														}
+													]
+												}
+											],
+											"match": [
+												{
+													"path": [
+														"/oauth2/registration"
+													]
+												}
+											]
+										},
+										{
+											"group": "group16",
 											"handle": [
 												{
 													"handler": "subroute",
@@ -358,7 +383,7 @@
 											]
 										},
 										{
-											"group": "group15",
+											"group": "group16",
 											"handle": [
 												{
 													"handler": "subroute",
@@ -397,7 +422,7 @@
 									"handler": "subroute",
 									"routes": [
 										{
-											"group": "group17",
+											"group": "group18",
 											"handle": [
 												{
 													"handler": "subroute",
@@ -443,7 +468,7 @@
 											]
 										},
 										{
-											"group": "group17",
+											"group": "group18",
 											"handle": [
 												{
 													"handler": "subroute",
@@ -479,7 +504,7 @@
 											]
 										},
 										{
-											"group": "group17",
+											"group": "group18",
 											"handle": [
 												{
 													"handler": "subroute",

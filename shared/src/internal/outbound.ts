@@ -1,5 +1,6 @@
 import { RelationType } from 'matrix-js-sdk'
 import type { ApprovalOption, FormField, FormValues, RichDoc, UserId } from '../domain'
+import type { MentionMark } from './mentions'
 import { richTextContent } from './rich-text'
 import { userIdToRaw } from './protocol-ids'
 import type { MatrixMsgtype } from './msgtype'
@@ -22,7 +23,7 @@ import {
   COMMANDS_MSGTYPE,
   COMMANDS_REL_TYPE,
   COMMAND_MARKER,
-  MENTION_GROUPS_MARKER,
+  MENTIONS_MARKER,
   PANEL_BLOCK,
   PANEL_MSGTYPE,
   PANEL_REL_TYPE,
@@ -44,7 +45,7 @@ export type TextRelation = { thread: string } | { replyTo: string }
 export type TextCommand = { name: string; agent: UserId }
 
 // Text content: the serializer's fragment (ADR-012), the command marker (ADR-093, when the send carries a
-// command), the group mark (ADR-127), the intentional mentions (ADR-037 M2 — UserId → mxid resolved HERE, empty/absent omits the
+// command), the mention mark (ADR-130), the intentional mentions (ADR-037 M2 — UserId → mxid resolved HERE, empty/absent omits the
 // annotation; a command adds its agent once) and at most one relation, always last. The caller has
 // checked the command (name rule, text prefix, an agent).
 export function buildTextContent(
@@ -53,21 +54,21 @@ export function buildTextContent(
   mentions?: UserId[],
   relation?: TextRelation,
   command?: TextCommand,
-  groups?: Array<{ id: string; handle: string }>,
+  mark?: readonly MentionMark[],
 ) {
-  const fragment = richTextContent(text, rich)
+  const fragment = richTextContent(text, rich, { anchors: !!mark?.length })
   const userIds = (mentions ?? []).map(userIdToRaw)
   const agent = command ? userIdToRaw(command.agent) : undefined
   if (agent !== undefined && !userIds.includes(agent)) userIds.push(agent)
   const markerFragment = command && agent !== undefined ? { [COMMAND_MARKER]: { name: command.name, to: agent } } : undefined
-  const groupsFragment = groups?.length ? { [MENTION_GROUPS_MARKER]: groups } : undefined
+  const markFragment = mark === undefined ? undefined : { [MENTIONS_MARKER]: mark }
   const mentionsFragment = userIds.length ? { 'm.mentions': { user_ids: userIds } } : undefined
   if (relation && 'thread' in relation) {
     return {
       msgtype: 'm.text',
       ...fragment,
       ...markerFragment,
-      ...groupsFragment,
+      ...markFragment,
       ...mentionsFragment,
       'm.relates_to': { rel_type: RelationType.Thread, event_id: relation.thread },
     }
@@ -79,12 +80,12 @@ export function buildTextContent(
       msgtype: 'm.text',
       ...fragment,
       ...markerFragment,
-      ...groupsFragment,
+      ...markFragment,
       ...mentionsFragment,
       'm.relates_to': { 'm.in_reply_to': { event_id: relation.replyTo } },
     }
   }
-  return { msgtype: 'm.text', ...fragment, ...markerFragment, ...groupsFragment, ...mentionsFragment }
+  return { msgtype: 'm.text', ...fragment, ...markerFragment, ...markFragment, ...mentionsFragment }
 }
 
 // Where the uploaded bytes live: in an E2E room, the envelope minted by the cipher plus the mxc of the

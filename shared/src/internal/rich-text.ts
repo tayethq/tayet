@@ -1,5 +1,6 @@
 import type { RichDoc, RichBlock, RichInline } from '../domain'
 import { safeHref } from '../href'
+import { MENTIONS_MAX } from './product-events'
 
 // ── Rich-text boundary (ADR-012, Opção C) — the ONE module that names the Matrix rich-content
 // protocol vocabulary. `format` / `formatted_body` / `org.matrix.custom.html` appear ONLY here;
@@ -24,17 +25,19 @@ const MATRIX_HTML_FORMAT = 'org.matrix.custom.html'
 
 // Extract a RichDoc from a Matrix message-content object, or undefined when there is no rich
 // content (then the domain carries only the plain `text`). The literals stay confined here.
-export function richFromContent(content: Record<string, unknown>): RichDoc | undefined {
+export type MentionAnchor = (index: number, text: string) => Extract<RichInline, { t: 'mention' }> | undefined
+
+export function richFromContent(content: Record<string, unknown>, anchor?: MentionAnchor): RichDoc | undefined {
   if (content['format'] !== MATRIX_HTML_FORMAT) return undefined
   const formattedBody = content['formatted_body']
   if (typeof formattedBody !== 'string') return undefined
-  return htmlToRichDoc(formattedBody)
+  return htmlToRichDoc(formattedBody, anchor)
 }
 
 // ── Tokenizer ───────────────────────────────────────────────────────────────────────────────
 type Token =
   | { k: 'text'; text: string }
-  | { k: 'start'; name: string; attrs: Record<string, string>; self: boolean }
+  | { k: 'start'; name: string; attrs: Record<string, string>; mentionIndex?: number; self: boolean }
   | { k: 'end'; name: string }
 
 // Void elements never have children/closing tags.
@@ -111,8 +114,14 @@ function tokenize(html: string): Token[] {
     const nameMatch = /^([a-zA-Z][a-zA-Z0-9-]*)/.exec(raw)
     if (!nameMatch) continue
     const name = nameMatch[1]!.toLowerCase()
-    const attrs = parseAttrs(raw.slice(nameMatch[1]!.length))
-    tokens.push({ k: 'start', name, attrs, self: self || VOID.has(name) })
+    const attributes = raw.slice(nameMatch[1]!.length)
+    const attrs = parseAttrs(attributes)
+    // Check the original attribute list: the ordinary parser keeps only the first value per name.
+    const index = attrs['data-tayet-mention']
+    const mentionIndex = name === 'span' && !self && index !== undefined &&
+      /^\s+data-tayet-mention\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+)\s*$/i.test(attributes) &&
+      /^(0|[1-9][0-9]?)$/.test(index) && Number(index) < MENTIONS_MAX ? Number(index) : undefined
+    tokens.push({ k: 'start', name, attrs, mentionIndex, self: self || VOID.has(name) })
   }
   return tokens
 }
@@ -120,13 +129,13 @@ function tokenize(html: string): Token[] {
 // ── Tree ───────────────────────────────────────────────────────────────────────────────────
 type DomNode =
   | { type: 'text'; text: string }
-  | { type: 'element'; tag: string; attrs: Record<string, string>; children: DomNode[] }
+  | { type: 'element'; tag: string; attrs: Record<string, string>; mentionIndex?: number; children: DomNode[] }
 
 // A tag that cannot appear inside a <p> (would imply-close it). Keeps malformed input sane.
 const BLOCKISH = new Set(['p', 'ul', 'ol', 'li', 'blockquote', 'pre', 'div'])
 
 function buildTree(tokens: Token[]): DomNode[] {
-  const root: { type: 'element'; tag: ''; attrs: Record<string, string>; children: DomNode[] } = {
+  const root: { type: 'element'; tag: ''; attrs: Record<string, string>; mentionIndex?: number; children: DomNode[] } = {
     type: 'element',
     tag: '',
     attrs: {},
@@ -152,6 +161,7 @@ function buildTree(tokens: Token[]): DomNode[] {
         type: 'element',
         tag: t.name,
         attrs: t.attrs,
+        mentionIndex: t.mentionIndex,
         children: [],
       }
       top().children.push(el)
@@ -255,7 +265,7 @@ function rawText(nodes: DomNode[]): string {
   return out
 }
 
-function mapInline(nodes: DomNode[], depth: number): RichInline[] {
+function mapInline(nodes: DomNode[], depth: number, anchor?: MentionAnchor): RichInline[] {
   if (depth > MAX_DEPTH) return []
   const out: RichInline[] = []
   for (const n of nodes) {
@@ -268,11 +278,11 @@ function mapInline(nodes: DomNode[], depth: number): RichInline[] {
     if (tag === 'br') {
       out.push({ t: 'text', text: '\n' })
     } else if (tag === 'strong' || tag === 'b') {
-      out.push({ t: 'strong', children: mapInline(n.children, depth + 1) })
+      out.push({ t: 'strong', children: mapInline(n.children, depth + 1, anchor) })
     } else if (tag === 'em' || tag === 'i') {
-      out.push({ t: 'em', children: mapInline(n.children, depth + 1) })
+      out.push({ t: 'em', children: mapInline(n.children, depth + 1, anchor) })
     } else if (tag === 'del' || tag === 's' || tag === 'strike') {
-      out.push({ t: 'strike', children: mapInline(n.children, depth + 1) })
+      out.push({ t: 'strike', children: mapInline(n.children, depth + 1, anchor) })
     } else if (tag === 'code') {
       out.push({ t: 'code', text: rawText(n.children) })
     } else if (tag === 'a') {
@@ -281,9 +291,16 @@ function mapInline(nodes: DomNode[], depth: number): RichInline[] {
       // Safe href → a link node; otherwise unwrap (keep the visible text, drop the href).
       if (href) out.push({ t: 'link', href, children })
       else out.push(...children)
+    } else if (anchor && tag === 'span' && Object.hasOwn(n.attrs, 'data-tayet-mention')) {
+      const children = mapInline(n.children, depth + 1)
+      const child = children[0]
+      const mention = n.mentionIndex !== undefined && n.children.length === 1 && n.children[0]?.type === 'text' &&
+        children.length === 1 && child?.t === 'text' ? anchor(n.mentionIndex, child.text) : undefined
+      if (mention) out.push(mention)
+      else out.push(...children)
     } else {
       // Unknown/neutral inline wrapper (span, u, …) → unwrap to its inline children.
-      out.push(...mapInline(n.children, depth + 1))
+      out.push(...mapInline(n.children, depth + 1, tag === 'pre' ? undefined : anchor))
     }
   }
   return out
@@ -299,7 +316,7 @@ export function isInlineEmpty(inline: RichInline[]): boolean {
   })
 }
 
-function mapBlocks(nodes: DomNode[], depth: number): RichBlock[] {
+function mapBlocks(nodes: DomNode[], depth: number, anchor?: MentionAnchor): RichBlock[] {
   if (depth > MAX_DEPTH) return []
   const blocks: RichBlock[] = []
   let inlineRun: RichInline[] = []
@@ -318,15 +335,15 @@ function mapBlocks(nodes: DomNode[], depth: number): RichBlock[] {
       if (HARD_DROP.has(tag)) continue
       if (tag === 'p') {
         flush()
-        const children = mapInline(n.children, depth + 1)
+        const children = mapInline(n.children, depth + 1, anchor)
         if (!isInlineEmpty(children)) blocks.push({ t: 'p', children })
       } else if (tag === 'ul' || tag === 'ol') {
         flush()
-        const list2 = mapList(n, tag, depth + 1)
+        const list2 = mapList(n, tag, depth + 1, anchor)
         if (list2) blocks.push(list2)
       } else if (tag === 'blockquote') {
         flush()
-        const inner = mapBlocks(n.children, depth + 1)
+        const inner = mapBlocks(n.children, depth + 1, anchor)
         if (inner.length) blocks.push({ t: 'quote', children: inner })
       } else if (tag === 'pre') {
         flush()
@@ -334,7 +351,7 @@ function mapBlocks(nodes: DomNode[], depth: number): RichBlock[] {
         const lang = codeLang(n)
         if (text) blocks.push(lang ? { t: 'codeblock', text, lang } : { t: 'codeblock', text })
       } else if (INLINE_TAGS.has(tag)) {
-        inlineRun.push(...mapInline([n], depth + 1))
+        inlineRun.push(...mapInline([n], depth + 1, anchor))
       } else {
         // Unknown block-ish wrapper (div, section, h1…): unwrap, keeping inline grouping.
         process(n.children)
@@ -361,11 +378,12 @@ function mapList(
   node: Extract<DomNode, { type: 'element' }>,
   tag: 'ul' | 'ol',
   depth: number,
+  anchor?: MentionAnchor,
 ): RichBlock | undefined {
   const items: RichBlock[][] = []
   for (const child of node.children) {
     if (child.type !== 'element' || child.tag !== 'li') continue
-    const blocks = mapBlocks(child.children, depth + 1)
+    const blocks = mapBlocks(child.children, depth + 1, anchor)
     items.push(blocks)
   }
   if (items.length === 0) return undefined
@@ -374,10 +392,10 @@ function mapList(
 
 // Parse a Matrix formatted_body (HTML subset) into a RichDoc, or undefined when there is nothing
 // renderable (so the renderer falls back to the plain `text`). Fail-closed: only known nodes survive.
-export function htmlToRichDoc(html: string): RichDoc | undefined {
+export function htmlToRichDoc(html: string, anchor?: MentionAnchor): RichDoc | undefined {
   if (typeof html !== 'string' || html.trim() === '') return undefined
   const tree = buildTree(tokenize(html))
-  const doc = mapBlocks(tree, 0)
+  const doc = mapBlocks(tree, 0, anchor)
   return doc.length ? doc : undefined
 }
 
@@ -386,7 +404,7 @@ function escapeHtml(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 }
 
-function inlineToHtml(nodes: RichInline[]): string {
+function inlineToHtml(nodes: RichInline[], anchors: boolean): string {
   let out = ''
   for (const n of nodes) {
     switch (n.t) {
@@ -395,25 +413,29 @@ function inlineToHtml(nodes: RichInline[]): string {
         out += escapeHtml(n.text).replace(/\n/g, '<br/>')
         break
       case 'strong':
-        out += `<strong>${inlineToHtml(n.children)}</strong>`
+        out += `<strong>${inlineToHtml(n.children, anchors)}</strong>`
         break
       case 'em':
-        out += `<em>${inlineToHtml(n.children)}</em>`
+        out += `<em>${inlineToHtml(n.children, anchors)}</em>`
         break
       case 'strike':
-        out += `<del>${inlineToHtml(n.children)}</del>`
+        out += `<del>${inlineToHtml(n.children, anchors)}</del>`
         break
       case 'code':
         out += `<code>${escapeHtml(n.text)}</code>`
         break
-      case 'mention':
-        out += escapeHtml('@' + n.handle)
+      case 'mention': {
+        const label = escapeHtml('@' + ('ref' in n ? n.label : n.handle))
+        out += anchors && 'ref' in n && Number.isInteger(n.ref) && n.ref >= 0 && n.ref < MENTIONS_MAX
+          ? `<span data-tayet-mention="${n.ref}">${label}</span>`
+          : label
         break
+      }
       case 'link': {
         // Re-sanitize on the way out too: a RichDoc built in the UI is not trusted more than one
         // parsed inbound. An unsafe href drops the anchor, keeping the visible text.
         const href = sanitizeHref(n.href)
-        const inner = inlineToHtml(n.children)
+        const inner = inlineToHtml(n.children, false)
         out += href ? `<a href="${escapeHtml(href)}">${inner}</a>` : inner
         break
       }
@@ -422,21 +444,21 @@ function inlineToHtml(nodes: RichInline[]): string {
   return out
 }
 
-function blocksToHtml(blocks: RichBlock[]): string {
+function blocksToHtml(blocks: RichBlock[], anchors: boolean): string {
   let out = ''
   for (const b of blocks) {
     switch (b.t) {
       case 'p':
-        out += `<p>${inlineToHtml(b.children)}</p>`
+        out += `<p>${inlineToHtml(b.children, anchors)}</p>`
         break
       case 'ul':
-        out += `<ul>${b.items.map((it) => `<li>${blocksToHtml(it)}</li>`).join('')}</ul>`
+        out += `<ul>${b.items.map((it) => `<li>${blocksToHtml(it, anchors)}</li>`).join('')}</ul>`
         break
       case 'ol':
-        out += `<ol>${b.items.map((it) => `<li>${blocksToHtml(it)}</li>`).join('')}</ol>`
+        out += `<ol>${b.items.map((it) => `<li>${blocksToHtml(it, anchors)}</li>`).join('')}</ol>`
         break
       case 'quote':
-        out += `<blockquote>${blocksToHtml(b.children)}</blockquote>`
+        out += `<blockquote>${blocksToHtml(b.children, anchors)}</blockquote>`
         break
       case 'codeblock': {
         const cls = b.lang ? ` class="language-${escapeHtml(b.lang)}"` : ''
@@ -453,7 +475,7 @@ function inlineToPlain(nodes: RichInline[]): string {
   for (const n of nodes) {
     if (n.t === 'text') out += n.text
     else if (n.t === 'code') out += n.text
-    else if (n.t === 'mention') out += '@' + n.handle
+    else if (n.t === 'mention') out += '@' + ('ref' in n ? n.label : n.handle)
     else out += inlineToPlain(n.children)
   }
   return out
@@ -509,9 +531,10 @@ export function stripReplyFallback(body: string): string {
 export function richTextContent(
   text: string,
   rich?: RichDoc,
+  { anchors = false } = {},
 ): { body: string; format?: string; formatted_body?: string } {
   if (!rich || rich.length === 0) return { body: text }
-  const formattedBody = blocksToHtml(rich)
+  const formattedBody = blocksToHtml(rich, anchors)
   const plain = text && text.length > 0 ? text : blocksToPlain(rich)
   return { body: plain, format: MATRIX_HTML_FORMAT, formatted_body: formattedBody }
 }

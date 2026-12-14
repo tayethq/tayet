@@ -31,7 +31,7 @@ function inlineToMarkdown(node: RichInline): string {
       return `${fence}${pad}${node.text}${pad}${fence}`
     }
     case 'mention':
-      return '@' + node.handle
+      return '@' + ('ref' in node ? node.label : node.handle)
     case 'link': {
       const inner = node.children.map(inlineToMarkdown).join('')
       return isSafeHref(node.href) ? `[${inner}](${node.href})` : inner

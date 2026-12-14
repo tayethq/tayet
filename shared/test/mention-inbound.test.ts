@@ -1,18 +1,17 @@
 import { describe, it, expect } from 'vitest'
 import { mentionsUser, eventToMessage, editToMessage, type Ctx } from '../src/internal'
 import type { AclTelemetry } from '../src'
-import type { MatrixEvent } from 'matrix-js-sdk'
+import { MatrixEvent } from 'matrix-js-sdk'
 
 // ADR-037 addendum (M1 inbound): menção = INTENÇÃO declarada em `m.mentions.user_ids` (espelho inbound
 // do M2 outbound), NÃO o highlight amplo da push-rule (que casava display name como substring — "oi
-// bob" destacava). mentionsUser lê o próprio conteúdo do evento; Message.mentionsMe NUNCA carrega
-// mxid/m.mentions no domínio (P1) — é um booleano derivado por este helper.
+// bob" destacava). Message.mentionsMe é o booleano derivado para o domínio (P1).
 
 const ME = '@me:tayet.local'
 const OTHER = '@other:tayet.local'
 
 function fakeContent(content: Record<string, unknown>): MatrixEvent {
-  return { getContent: () => ({ msgtype: 'm.text', body: 'hi', ...content }) } as unknown as MatrixEvent
+  return fakeEvent({ content })
 }
 
 describe('mentionsUser (intentional m.mentions, ADR-037 addendum M1)', () => {
@@ -34,6 +33,11 @@ describe('mentionsUser (intentional m.mentions, ADR-037 addendum M1)', () => {
 
   it('myUserId null (room-agnostic ctx) → false even with an m.mentions', () => {
     expect(mentionsUser(fakeContent({ 'm.mentions': { user_ids: [ME] } }), null)).toBe(false)
+  })
+
+  it('reads the original mentions on a decrypted message with an applied edit', () => {
+    expect(mentionsUser(fakeEditedEvent({}), ME)).toBe(true)
+    expect(mentionsUser(fakeEditedEvent({ 'm.mentions': {} }), ME)).toBe(false)
   })
 })
 
@@ -69,6 +73,21 @@ function fakeEvent(over: {
   } as unknown as SdkEvent
 }
 
+function fakeEditedEvent(replacement: Record<string, unknown>, original: Record<string, unknown> = {}): SdkEvent {
+  const event = new MatrixEvent({
+    event_id: '$original', room_id: ROOM_ID, sender: OTHER, type: 'm.room.message', origin_server_ts: 1000,
+    content: { msgtype: 'm.text', body: 'hi @me', 'm.mentions': { user_ids: [ME] }, ...original },
+  })
+  event.makeReplaced(new MatrixEvent({
+    event_id: '$edit', room_id: ROOM_ID, sender: OTHER, type: 'm.room.message', origin_server_ts: 2000,
+    content: {
+      'm.relates_to': { rel_type: 'm.replace', event_id: '$original' },
+      'm.new_content': { msgtype: 'm.text', body: 'revised', ...replacement },
+    },
+  }))
+  return event
+}
+
 describe('eventToMessage wires mentionsMe from m.mentions (ADR-037 addendum M1)', () => {
   it('event carries m.mentions with my id → mentionsMe true', () => {
     const msg = eventToMessage(fakeEvent({ content: { 'm.mentions': { user_ids: [ME] } } }), baseCtx)
@@ -88,10 +107,31 @@ describe('eventToMessage wires mentionsMe from m.mentions (ADR-037 addendum M1)'
     expect(msg?.mine).toBe(true)
     expect(msg?.mentionsMe).toBe(false)
   })
+
+  it('an applied edit with no m.mentions keeps the person highlight and omits the mention list', () => {
+    const msg = eventToMessage(fakeEditedEvent({}), baseCtx)
+    expect(msg).toMatchObject({
+      body: { kind: 'text', text: 'revised' }, editedAt: 2000, mentionsMe: true,
+    })
+    expect(msg).not.toHaveProperty('mentions')
+  })
+
+  it('an applied edit with no m.mentions keeps the original group mention', () => {
+    const original = {
+      body: 'hi @backend',
+      'io.tayet.mention_groups': [{ id: '01234567-abcd-4321-8abc-000000000001', handle: 'backend' }],
+    }
+    const msg = eventToMessage(fakeEditedEvent({ body: 'hi @backend revised' }, original), baseCtx)
+    expect(msg).toMatchObject({ editedAt: 2000, mentionsMe: true })
+    expect(msg).not.toHaveProperty('mentions')
+  })
+
+  it('an applied edit with its own m.mentions replaces the original set', () => {
+    const msg = eventToMessage(fakeEditedEvent({ 'm.mentions': { user_ids: [OTHER] } }), baseCtx)
+    expect(msg).toMatchObject({ editedAt: 2000, mentionsMe: false, mentions: [OTHER] })
+  })
 })
 
-// Edit path: mentionsMe espelha o m.new_content (conjunto de display, mesma fonte do body), NÃO o
-// m.mentions do top-level do evento de edição (conjunto de notificação — só menções recém-adicionadas).
 function fakeEditEvent(newMentions: Record<string, unknown>, topLevelMentions: Record<string, unknown>): SdkEvent {
   const content: Record<string, unknown> = {
     'm.new_content': { msgtype: 'm.text', body: 'oi @bob', ...newMentions },
@@ -122,5 +162,40 @@ describe('editToMessage wires mentionsMe from m.new_content (ADR-037 addendum M1
       baseCtx,
     )
     expect(msg.mentionsMe).toBe(false)
+  })
+
+  const originalContent = { 'm.mentions': { user_ids: [ME] } }
+
+  it('uses getOriginalContent of the target when m.new_content omits m.mentions', () => {
+    const original = fakeEditedEvent({})
+    const edit = fakeEditEvent({}, { 'm.mentions': { user_ids: [OTHER] } })
+    const msg = editToMessage(edit, 'stable-target', baseCtx, original)
+    expect(msg.mentionsMe).toBe(true)
+    expect(msg).not.toHaveProperty('mentions')
+  })
+
+  it('uses the fetched target content when no target event is at hand', () => {
+    const msg = editToMessage(fakeEditEvent({}, {}), 'stable-target', baseCtx, undefined, originalContent)
+    expect(msg.mentionsMe).toBe(true)
+    expect(msg).not.toHaveProperty('mentions')
+  })
+
+  it('leaves mentions absent if neither new content nor the target supplies them', () => {
+    const msg = editToMessage(fakeEditEvent({}, originalContent), 'stable-target', baseCtx)
+    expect(msg.mentionsMe).toBe(false)
+    expect(msg).not.toHaveProperty('mentions')
+  })
+
+  it('uses the edit’s mention list when it supplies one', () => {
+    const edit = fakeEditEvent({ 'm.mentions': { user_ids: [OTHER] } }, {})
+    const msg = editToMessage(edit, 'stable-target', baseCtx, fakeEvent({ content: originalContent }))
+    expect(msg).toMatchObject({ mentionsMe: false, mentions: [OTHER] })
+  })
+
+  it.each([{}, { user_ids: [] }, undefined])('an own m.mentions key with %j clears the original set', (mentions) => {
+    const edit = fakeEditEvent({ 'm.mentions': mentions }, {})
+    const msg = editToMessage(edit, 'stable-target', baseCtx, fakeEvent({ content: originalContent }))
+    expect(msg.mentionsMe).toBe(false)
+    expect(msg).not.toHaveProperty('mentions')
   })
 })

@@ -7,7 +7,7 @@ import { GroupMention } from '../../src/ui/components/GroupMention'
 afterEach(() => { cleanup(); vi.restoreAllMocks() })
 
 const id = '01234567-abcd-4321-8abc-000000000001' as MentionGroup['id']
-const node: Extract<RichInline, { t: 'mention' }> = { t: 'mention', group: id, handle: 'backend' }
+const node: Extract<RichInline, { group: MentionGroup['id'] }> = { t: 'mention', group: id, handle: 'backend' }
 const people: Person[] = ['Zoe', 'Daniel', 'Chloe', 'Ana', 'Eva', 'Bia'].map((displayName) => ({
   user: { id: displayName as UserId, displayName, kind: 'member' }, pending: false, self: false,
 }))

@@ -1,4 +1,4 @@
-import type { RichDoc, RichBlock, RichInline } from '@tayet/client'
+import type { RichDoc, RichBlock, RichInline, SendOpts, UserId, MentionGroupId } from '@tayet/client'
 import type { Editor, JSONContent } from '@tiptap/core'
 import type { ComposeResult } from '../compose'
 
@@ -31,33 +31,40 @@ function inlineFromText(node: JSONContent): RichInline[] {
   return nodes
 }
 
-function inlineChildren(content: JSONContent[] | undefined): RichInline[] {
+type Chips = SendOpts['chips']
+
+function inlineChildren(content: JSONContent[] | undefined, chips: Chips): RichInline[] {
   const out: RichInline[] = []
   for (const node of content ?? []) {
     if (node.type === 'text') out.push(...inlineFromText(node))
     // Mention node (RichComposer-local, ADR-051): the opaque UserId NEVER enters the rich — it
-    // leaves only via collectMentions → m.mentions.user_ids (P1). Here the chip degrades to its
-    // person label or group handle as plain "@label" text, matching the textarea path (whose inserted text was
-    // "@displayName") and the node's own renderText.
-    // ADR-093 (Proposto): the command chip is the same node with `command` set — it flattens to "/nome"
-    // (the agent rides SendOpts.command, never the rich).
+    // leaves via the parallel chip list. A ref is the position of its selection in that list.
+    // In edit mode there is no list, so the chip becomes text.
     else if (node.type === 'mention' && node.attrs?.command) out.push({ t: 'text', text: `/${node.attrs.command}` })
-    else if (node.type === 'mention') out.push({ t: 'text', text: `@${node.attrs?.label ?? ''}` })
+    else if (node.type === 'mention') {
+      const label = String(node.attrs?.label ?? '')
+      const { group, id } = node.attrs ?? {}
+      if (chips && (group || id)) {
+        const ref = chips.length
+        chips.push(group ? { group: group as MentionGroupId } : { user: id as UserId })
+        out.push({ t: 'mention', ref, label })
+      } else out.push({ t: 'text', text: `@${label}` })
+    }
     // Any other inline node is outside the RichDoc → dropped.
   }
   return out
 }
 
-function blockFromNode(node: JSONContent): RichBlock | undefined {
+function blockFromNode(node: JSONContent, chips: Chips): RichBlock | undefined {
   switch (node.type) {
     case 'paragraph':
-      return { t: 'p', children: inlineChildren(node.content) }
+      return { t: 'p', children: inlineChildren(node.content, chips) }
     case 'blockquote':
-      return { t: 'quote', children: blocksFromContent(node.content) }
+      return { t: 'quote', children: blocksFromContent(node.content, chips) }
     case 'bulletList':
-      return { t: 'ul', items: listItems(node.content) }
+      return { t: 'ul', items: listItems(node.content, chips) }
     case 'orderedList':
-      return { t: 'ol', items: listItems(node.content) }
+      return { t: 'ol', items: listItems(node.content, chips) }
     case 'codeBlock': {
       const text = (node.content ?? []).map((c) => c.text ?? '').join('')
       const lang = (node.attrs?.language as string | undefined) || undefined
@@ -68,31 +75,29 @@ function blockFromNode(node: JSONContent): RichBlock | undefined {
   }
 }
 
-function blocksFromContent(content: JSONContent[] | undefined): RichBlock[] {
+function blocksFromContent(content: JSONContent[] | undefined, chips: Chips): RichBlock[] {
   const out: RichBlock[] = []
   for (const node of content ?? []) {
-    const block = blockFromNode(node)
+    const block = blockFromNode(node, chips)
     if (block) out.push(block)
   }
   return out
 }
 
 // A `listItem` holds blocks (usually a paragraph); each item of ul/ol is that block list.
-function listItems(content: JSONContent[] | undefined): RichBlock[][] {
+function listItems(content: JSONContent[] | undefined, chips: Chips): RichBlock[][] {
   return (content ?? [])
     .filter((node) => node.type === 'listItem')
-    .map((item) => blocksFromContent(item.content))
+    .map((item) => blocksFromContent(item.content, chips))
 }
 
-export function docToRichDoc(json: JSONContent): RichDoc {
-  return blocksFromContent(json.content)
+export function docToRichDoc(json: JSONContent, chips?: Chips): RichDoc {
+  return blocksFromContent(json.content, chips)
 }
 
 // All-plain check, mirroring parseMarkdown's tail (markdown.ts): a doc with no formatting is NOT
 // rich, so a plain send stays byte-for-byte plain (ADR-012 additive). "Plain" = empty, or a single
-// paragraph whose inline children are all bare `text` nodes (no mark, no link — a degraded mention
-// chip already collapsed to plain "@label" text by inlineChildren, so a mention-only message is
-// plain too, its id riding collectMentions, never the rich).
+// paragraph whose inline children are all bare `text` nodes. An anchored chip keeps the rich even in a single paragraph.
 function isPlain(rich: RichDoc): boolean {
   if (rich.length === 0) return true
   if (rich.length === 1 && rich[0]!.t === 'p') {
@@ -104,10 +109,9 @@ function isPlain(rich: RichDoc): boolean {
 // Editor → ComposeResult (ADR-051 PR-5), the outbound contract the ACL already consumes. `text` is
 // the PLAIN fallback (getText, one '\n' per block — mirrors the textarea's Shift+Enter break), NOT a
 // markdown source. `rich` rides ONLY when the doc carries formatting — plain stays plain, exact
-// parity with parseCompose (which returns no `rich` for an all-plain parse). Mentions are NOT here:
-// collectMentions emits the opaque UserIds separately (P1).
-export function editorToComposeResult(editor: Editor): ComposeResult {
+// parity with parseCompose (which returns no `rich` for an all-plain parse). The parallel chip list carries the opaque selections.
+export function editorToComposeResult(editor: Editor, chips?: Chips): ComposeResult {
   const text = editor.getText({ blockSeparator: '\n' }).trim()
-  const rich = docToRichDoc(editor.getJSON())
+  const rich = docToRichDoc(editor.getJSON(), chips)
   return isPlain(rich) ? { text } : { text, rich }
 }

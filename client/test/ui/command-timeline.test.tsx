@@ -185,11 +185,11 @@ describe('chat state: commands and SendOpts.command (§0.3.24 items 1 and 4)', (
     expect(fake.sendMessage).toHaveBeenLastCalledWith(
       CH,
       { kind: 'text', text: '/status semana' },
-      { mentions: [me.id], command },
+      { mentions: [me.id], command, onFailed: expect.any(Function) },
     )
     const root = msg({ id: mid('$root:tayet.local'), command: undefined })
     act(() => result.current.openThread(root))
     act(() => result.current.sendThread({ text: '/status' }, [], command))
-    expect(fake.sendMessage).toHaveBeenLastCalledWith(CH, { kind: 'text', text: '/status' }, { thread: root.id, command })
+    expect(fake.sendMessage).toHaveBeenLastCalledWith(CH, { kind: 'text', text: '/status' }, { thread: root.id, command, onFailed: expect.any(Function) })
   })
 })

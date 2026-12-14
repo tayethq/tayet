@@ -349,16 +349,19 @@ describe('EXPORT-FORMAT.md', () => {
   })
 })
 
-it('exports a group mention as plain text without its id', () => {
+it('exports group and person mentions as plain text without identifiers', () => {
   const doc = structuredClone(COMPLETE)
   const message = doc.conversations[0]?.items.find((item) => item.type === 'message')
   if (message?.type !== 'message') throw new Error('missing fixture message')
   const group = '01234567-abcd-4321-8abc-000000000001'
-  message.rich = [{ t: 'p', children: [{ t: 'mention', group: group as never, handle: 'backend' }] }]
+  message.rich = [{ t: 'p', children: [
+    { t: 'mention', group: group as never, handle: 'backend' }, { t: 'mention', ref: 41, label: 'Ana' },
+  ] }]
   const result = files(runExport(doc))['conversations/c1.json']!
   expect(result).not.toContain(group)
+  expect(result).not.toContain('"ref"')
   const exported = JSON.parse(result) as ExportConversationFile
   expect(exported.items.find((item) => item.type === 'message')).toMatchObject({
-    rich: [{ t: 'p', children: [{ t: 'text', text: '@backend' }] }],
+    rich: [{ t: 'p', children: [{ t: 'text', text: '@backend' }, { t: 'text', text: '@Ana' }] }],
   })
 })

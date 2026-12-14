@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { GROUP_MAX_OTHERS } from '@tayet/client'
+import { CHANNEL_CREATE_MAX_MEMBERS, GROUP_MAX_OTHERS } from '@tayet/client'
 import type { NewChannel, Presence, User, UserId } from '@tayet/client'
 import { Avatar, Button, Dialog, Field, ScreenHeader, Segmented } from '../primitives'
 import { AgentAvatar, agentColorOf } from './AgentAvatar'
@@ -157,15 +157,17 @@ export function NewConversationDialog({
     setSubmitError(false)
   }
 
+  // PLANO-CAPACIDADE §8.5 (BG2, BG6): a channel is created with at most CHANNEL_CREATE_MAX_MEMBERS people; past
+  // it a new pick is refused (the rows and suggestions are disabled anyway) and the rest are added afterwards.
   function addMember(user: User) {
-    setMembers((current) => [...current, user])
+    setMembers((current) => (current.length >= CHANNEL_CREATE_MAX_MEMBERS ? current : [...current, user]))
   }
 
   function removeMember(user: User) {
     setMembers((current) => current.filter((member) => member.id !== user.id))
   }
 
-  // Narrow channel mode (§11.1 item 5): a row toggles the person in the channel's members, with no limit.
+  // Narrow channel mode (§11.1 item 5): a row toggles the person in the channel's members, up to the limit.
   function toggleMember(user: User) {
     if (members.some((member) => member.id === user.id)) removeMember(user)
     else addMember(user)
@@ -188,6 +190,7 @@ export function NewConversationDialog({
   const suggestions = contacts.filter((user) => !members.some((member) => member.id === user.id) && matches(user))
   const rows = contacts.filter(matches)
   const full = selected.length >= GROUP_MAX_OTHERS
+  const channelFull = members.length >= CHANNEL_CREATE_MAX_MEMBERS
 
   const trimmedName = name.trim()
   const canSubmit = !submitting && (mode === 'channel' ? trimmedName.length > 0 : selected.length > 0)
@@ -353,12 +356,17 @@ export function NewConversationDialog({
                   </div>
                 )}
                 {filterField}
+                {channelFull && (
+                  <p className="compose-dialog__limit">
+                    {t('newConversation.channelLimit', { n: CHANNEL_CREATE_MAX_MEMBERS })}
+                  </p>
+                )}
                 {contactsError ? (
                   <p className="compose-dialog__picker-empty">{t('newConversation.contactsFailed')}</p>
                 ) : !contactsLoading && contacts.length === 0 ? (
                   <p className="compose-dialog__picker-empty">{t('newConversation.noContacts')}</p>
                 ) : narrow ? (
-                  !contactsLoading && peopleList(members, toggleMember, false)
+                  !contactsLoading && peopleList(members, toggleMember, channelFull)
                 ) : (
                   <>
                     <div className="compose-dialog__chips">
@@ -371,6 +379,7 @@ export function NewConversationDialog({
                           type="button"
                           className="compose-dialog__suggest"
                           aria-label={t('newConversation.suggestPerson', { name: user.displayName })}
+                          disabled={channelFull}
                           onClick={() => addMember(user)}
                         >
                           <span aria-hidden="true">{GLYPH.plus}</span>{' '}

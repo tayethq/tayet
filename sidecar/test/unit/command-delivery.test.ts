@@ -194,6 +194,42 @@ describe('command delivery — live', () => {
     expect(kinds(events)).toEqual(['message.received', 'message.edited', 'mention'])
     for (const m of messagesOf(events).slice(1)) expect(m.command).toEqual({ name: 'status', args: 'agora' })
   })
+
+  it('late keys deliver the original mention after the readable edit removed it', async () => {
+    const { events, timeline } = harness()
+    const ev = new MatrixEvent(raw(ALICE, { algorithm: 'm.megolm.v1.aes-sha2', ciphertext: 'opaque' }, { type: 'm.room.encrypted' }))
+    const internals = ev as unknown as {
+      setClearDataForDecryptionFailure(reason: string): void
+      setClearData(r: unknown): void
+      _decryptionFailureReason: string | null
+    }
+    internals.setClearDataForDecryptionFailure('no key')
+    internals._decryptionFailureReason = 'UNKNOWN_ERROR'
+    timeline(ev)
+    await settle()
+    expect(kinds(events)).toEqual(['message.received'])
+    const [unreadable] = messagesOf(events)
+    expect(unreadable).toMatchObject({ unavailable: true, mentionsMe: false })
+
+    ev.makeReplaced(new MatrixEvent(raw(ALICE, {
+      msgtype: 'm.text',
+      body: '* revisão pronta',
+      'm.new_content': { msgtype: 'm.text', body: 'revisão pronta' },
+      'm.mentions': {},
+      'm.relates_to': { rel_type: 'm.replace', event_id: ev.getId() },
+    })))
+    internals.setClearData({ clearEvent: { type: 'm.room.message', content: buildTextContent('@Relatórios, revise', undefined, [uid(ME)]) } })
+    internals._decryptionFailureReason = null
+    ev.emit(MatrixEventEvent.Decrypted, ev)
+    await settle()
+
+    expect(kinds(events)).toEqual(['message.received', 'message.edited', 'mention'])
+    for (const m of messagesOf(events).slice(1)) {
+      expect(m).toMatchObject({ id: unreadable?.id, text: 'revisão pronta', mentionsMe: true })
+      expect(m).not.toHaveProperty('mentions')
+      expect(m).not.toHaveProperty('unavailable')
+    }
+  })
 })
 
 describe('command delivery — history', () => {

@@ -1,8 +1,10 @@
 import { describe, it, expect, vi } from 'vitest'
-import { MatrixEvent } from 'matrix-js-sdk'
+import { ClientEvent, MatrixEvent, RoomEvent } from 'matrix-js-sdk'
 import { createReadSide, createTsIndex, displayName, dmPeerByRoom, isAgent, projectBody, ReadError, sidecarCtx, type ReadClient } from '../../src/core/read'
-import { withholdMessages } from '../../src/api/edge'
-import type { ApiMessage } from '../../src/api/contract'
+import { scanEdge, withholdMessages } from '../../src/api/edge'
+import type { ApiEvent, ApiMe, ApiMessage } from '../../src/api/contract'
+import { dropInternal, hasGroupMention } from '../../src/api/internal'
+import { createSlackEvents } from '../../src/api/slack/events'
 import { CONVERSATION_METHODS } from '../../src/api/slack/conversations'
 import type { SlackCtx } from '../../src/api/slack/router'
 import { richToMrkdwn } from '../../src/api/slack/mrkdwn'
@@ -197,9 +199,48 @@ it('flattens group nodes before agent projection while keeping escaped Slack for
   }), {})
   expect(JSON.stringify(body.rich)).not.toContain(group)
   expect(body.rich).toMatchObject([{ children: [expect.anything(), expect.anything(), { t: 'text', text: '@backend' }, expect.anything()] }])
-  expect(richToMrkdwn(body.text ?? '', body.rich, ['U1', 'U2'], { person: (id) => id === 'U1' ? 'backend' : undefined }))
+  expect(richToMrkdwn(body.text ?? '', body.rich, ['U1', 'U2'], { person: (id) => id === 'U1' ? 'backend' : undefined }, body.groupMention))
     .toBe('*bold* &lt;@backend&gt;')
   expect(richToMrkdwn('@backend @back', undefined, ['U1'], { person: () => 'back' })).toBe('@backend <@U1>')
+})
+
+it('keeps the group mark and Slack formatting through structured and JSON copies', () => {
+  const body = projectBody(msg({
+    kind: 'text', text: 'bold <@backend>',
+    rich: [{ t: 'p', children: [
+      { t: 'strong', children: [{ t: 'text', text: 'bold' }] },
+      { t: 'text', text: ' <' },
+      { t: 'mention', group: '01234567-abcd-4321-8abc-000000000001', handle: 'backend' },
+      { t: 'text', text: '>' },
+    ] }],
+  }), {})
+  const mentions = ['UBBBBBBBBBB', 'UCCCCCCCCCC']
+  const message = {
+    id: '1730000100.000100', ...body, conversation: 'CAAAAAAAAAA',
+    author: 'UAAAAAAAAAA', mentions, mentionsMe: false, reactions: [],
+  }
+  const resolve = { person: (id: string) => id === mentions[0] ? 'backend' : 'Ana' }
+  const render = (m: ApiMessage) => richToMrkdwn(m.text, m.rich, m.mentions ?? [], resolve, hasGroupMention(m))
+  const { groupMention, ...unmarked } = message
+
+  expect(groupMention).toBe(true)
+  expect(scanEdge(message)).toEqual([])
+  for (const copy of [structuredClone(message), JSON.parse(JSON.stringify(message)) as ApiMessage]) {
+    expect(copy).toHaveProperty('groupMention', true)
+    expect(render(copy)).toBe('*bold* &lt;@backend&gt;')
+  }
+  expect(render(unmarked)).toBe('<@UCCCCCCCCCC> *bold* &lt;<@UBBBBBBBBBB>&gt;')
+})
+
+it('drops internal keys at every depth without changing the source or copying clean values', () => {
+  const clean = { text: 'groupMention', mentions: ['UBBBBBBBBBB'] }
+  const nested = { groupMention: true, messages: [[{ groupMention: true, text: 'one' }, clean]] }
+
+  const result = dropInternal(nested)
+  expect(result).toEqual({ messages: [[{ text: 'one' }, clean]] })
+  expect(result.messages[0]?.[1]).toBe(clean)
+  expect(dropInternal(clean)).toBe(clean)
+  expect(nested).toEqual({ groupMention: true, messages: [[{ groupMention: true, text: 'one' }, clean]] })
 })
 
 it('keeps Slack substitution suppressed through the edge and conversations.replies spread', async () => {
@@ -282,4 +323,119 @@ it('keeps Slack substitution suppressed for a group message buffered in a histor
   expect(second.messages).toMatchObject([{ text: '*bold* &lt;@backend&gt;' }])
   expect(second.has_more).toBe(false)
   expect(person).not.toHaveBeenCalled()
+})
+
+it.each([false, true])('flattens persons and marks only the indices into mentions (with group=%s)', (withGroup) => {
+  const user = '@ana:local'
+  const input = {
+    body: { kind: 'text', text: '@Ana', rich: [{ t: 'p', children: [
+      ...(withGroup ? [{ t: 'mention', group: 'group', handle: 'ops' }] : []),
+      { t: 'mention', ref: 1, label: 'Ana' },
+      { t: 'mention', ref: 0, label: 'Bea' },
+    ] }] },
+    mentions: ['@expanded:local', user],
+  }
+  const out = projectBody(input as never, { 'io.tayet.mentions': [{ user: '@bea:local', label: 'Bea' }, { user, label: 'Ana' }] })
+  expect(out.slackPersons).toEqual([{ path: [0, Number(withGroup)], mention: 1 }])
+  expect(out.groupMention).toBe(withGroup ? true : undefined)
+  expect(out.mentionsKey).toBe(true)
+  expect(JSON.stringify(dropInternal(out))).not.toMatch(/slackPersons|mentionsKey|groupMention|"mention"|@ana:local/)
+})
+
+it('keeps anchored mode after a full depth cut', () => {
+  const text = '@Ana e @Ana'
+  const out = projectBody(msg({ kind: 'text', text }), {}, { 'io.tayet.mentions': [] })
+  expect(out).toEqual({ text, mentionsKey: true })
+  expect(richToMrkdwn(text, undefined, ['UA'], { person: () => 'Ana' }, [])).toBe(text)
+})
+
+it('uses the decrypted target mode for history and a live edit fetched outside the room cache', async () => {
+  const roomId = '!room:tayet.local'
+  const author = '@alice:tayet.local'
+  const ana = '@ana:tayet.local'
+  const me = '@a-aaaaaaaaaaaa:tayet.local'
+  const key = 'io.tayet.mentions'
+  const initial = {
+    msgtype: 'm.text', body: '@Ana e @Ana', format: 'org.matrix.custom.html',
+    formatted_body: '<p>@Ana e <span data-tayet-mention="0">@Ana</span></p>',
+    [key]: [{ user: ana, label: 'Ana' }], 'm.mentions': { user_ids: [ana, me] },
+  }
+  const text = '@Ana e @Ana'
+  const raw = {
+    event_id: '$original', room_id: roomId, sender: author, type: 'm.room.encrypted', origin_server_ts: 1000,
+    content: { algorithm: 'm.megolm.v1.aes-sha2', ciphertext: 'opaque' },
+  }
+  const target = new MatrixEvent(raw)
+  const edit = new MatrixEvent({
+    event_id: '$edit', room_id: roomId, sender: author, type: 'm.room.message', origin_server_ts: 2000,
+    content: {
+      msgtype: 'm.text', body: '* ' + text,
+      'm.relates_to': { rel_type: 'm.replace', event_id: '$original' },
+      'm.new_content': { msgtype: 'm.text', body: text, 'm.mentions': { user_ids: [ana] } },
+    },
+  })
+  const decrypt = vi.fn((event: MatrixEvent) => {
+    if (event.getType() === 'm.room.encrypted') {
+      (event as unknown as { setClearData(data: unknown): void }).setClearData({
+        clearEvent: { type: 'm.room.message', content: initial },
+      })
+    }
+    return Promise.resolve()
+  })
+  await decrypt(target)
+  const room = {
+    roomId, getMyMembership: () => 'join', getMembers: () => [], getMember: () => null, getThread: () => null,
+    findEventById: () => undefined,
+    getLiveTimeline: () => ({ getEvents: () => [target], getPaginationToken: () => null }),
+    relations: { getChildEventsForEvent: () => undefined },
+    currentState: { getStateEvents: () => null },
+  }
+  const handlers = new Map<string, (...args: unknown[]) => void>()
+  const fetchRoomEvent = vi.fn(() => Promise.resolve(raw))
+  const read = createReadSide({
+    getUserId: () => me, getRooms: () => [room], getRoom: () => room, getAccountData: () => undefined,
+    decryptEventIfNeeded: decrypt, fetchRoomEvent,
+    on: (name: string, handler: (...args: unknown[]) => void) => handlers.set(name, handler),
+    off: () => {},
+  } as unknown as ReadClient, () => {}).facade
+  const person = vi.fn((id: string) => ({ id, kind: 'member' as const, name: 'Ana' }))
+  const slackRead = { ...read, person }
+  const channel = conversationToken(roomId, false)
+  const identity: ApiMe = { id: personToken(me), workspace: 'TAAAAAAAAAA', name: 'Agent', kind: 'agent' }
+  const ctx = {
+    read: slackRead,
+    listing: <T>(value: T) => withholdMessages(value).body,
+    me: () => Promise.resolve(identity), baseUrl: () => null,
+  } as unknown as SlackCtx
+  const unedited = await CONVERSATION_METHODS['conversations.history']!({ channel }, ctx)
+  expect(unedited.messages).toMatchObject([{ text: `@Ana e <@${personToken(ana)}>` }])
+  target.makeReplaced(edit)
+  const { messages } = await read.messages(channel, { limit: 1 })
+  expect(messages).toMatchObject([{ text, mentions: [personToken(ana)], mentionsKey: true }])
+  const history = await CONVERSATION_METHODS['conversations.history']!({ channel }, ctx)
+  expect(history.messages).toMatchObject([{ text }])
+
+  const broadcast = vi.fn<(topic: string, payload: Record<string, unknown>) => void>()
+  const slack = createSlackEvents({
+    read: slackRead, me: () => Promise.resolve(identity), log: vi.fn(), broadcast,
+  })
+  const onEvent = vi.fn((event: ApiEvent) => slack.push({ id: 'run-1', seq: 1, at: 2000, event }))
+  const unsub = read.subscribe(onEvent)
+  try {
+    handlers.get(ClientEvent.Sync)!('PREPARED')
+    handlers.get(RoomEvent.Timeline)!(edit, room, false, false, { liveEvent: true })
+    await vi.waitFor(() => {
+      expect(broadcast.mock.calls[0]?.[0]).toBe('events_api')
+      expect(broadcast.mock.calls[0]?.[1]).toMatchObject({ event: { subtype: 'message_changed', message: { text } } })
+    })
+    expect(fetchRoomEvent).toHaveBeenCalledWith(roomId, '$original')
+    expect(decrypt.mock.calls.some(([ev]) => ev !== target && ev.getId() === '$original')).toBe(true)
+    expect(onEvent.mock.calls[0]?.[0]).toMatchObject({
+      type: 'message.edited', message: { text, mentions: [personToken(ana)], mentionsKey: true },
+    })
+    expect(person).not.toHaveBeenCalled()
+  } finally {
+    unsub()
+    slack.stop()
+  }
 })

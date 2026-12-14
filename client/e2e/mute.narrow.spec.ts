@@ -6,7 +6,7 @@ import { channelRow, conversations, dmWith, expectTabTitle, messages, orgChannel
 import { expectNoProtocolLeak } from './support/assertions'
 import { addMember, createChannel, deleteChannelsNamed, deleteSharedRooms, openManage } from './support/rooms'
 import { LIST, MANAGE } from './support/labels'
-import { longPress, menu, openRowMenu, sheet } from './support/row-options'
+import { longPress, menu, openRowMenu, options, sheet } from './support/row-options'
 import { protocolUserId, roomsNamed, sharedRoomsBesidesOrgChannel } from './support/server-facts'
 import { HOMESERVER, sendMention, sendText } from '../test/support/synapse'
 
@@ -523,4 +523,36 @@ test('14. capture the muted states and their computed styles at both widths and 
   await expect(headerMark(narrowPage)).toBeVisible()
   await shoot(narrowPage, 'narrow', 'header-muted')
   await writeFile(`${folder}/sweep.json`, JSON.stringify(sweep, null, 2))
+})
+
+test('15. row options reveal on focus or on hover with a hover-capable pointer', async () => {
+  test.setTimeout(90_000)
+  await narrowPage.goBack()
+  await expect(conversations(narrowPage)).toBeVisible()
+  expect(await narrowPage.evaluate(() => matchMedia('(hover: none)').matches)).toBe(true)
+
+  const row = channelRow(narrowPage, channel)
+  const narrowOptions = options(narrowPage, channel)
+  await narrowPage.evaluate(() => (document.activeElement as HTMLElement | null)?.blur())
+  await row.hover()
+  await expect(narrowOptions).toBeHidden()
+  expect(await row.evaluate((button) => getComputedStyle(button, '::after').content)).toBe('none')
+  for (const mark of await row.locator('.channel__unread-dot, .badge').all()) {
+    await expect(mark).toHaveCSS('opacity', '1')
+  }
+
+  await row.focus()
+  await expect(narrowOptions).toBeVisible()
+  await row.tap()
+  const heading = narrowPage.getByRole('main').getByRole('heading', { level: 2 })
+  await expect(heading).toContainText(channel)
+  await narrowPage.goBack()
+  await expect(conversations(narrowPage)).toBeVisible()
+
+  const wideOptions = options(widePage, channel)
+  await widePage.mouse.move(0, 0)
+  await widePage.evaluate(() => (document.activeElement as HTMLElement | null)?.blur())
+  await expect(wideOptions).toBeHidden()
+  await channelRow(widePage, channel).hover()
+  await expect(wideOptions).toBeVisible()
 })

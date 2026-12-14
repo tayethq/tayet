@@ -130,10 +130,14 @@ export {
   LogoFormatError, // ADR-118 (Proposto) dec. 7 (I2): logo fora de PNG, JPEG e WebP.
   LogoTooLargeError, // ADR-118 (Proposto) dec. 7 (I1): logo acima de 1 MB.
   NameInUseError, // ADR-086 dec. 6: nome de agente em uso (criar/renomear) ou apelido igual a nome de agente.
+  TooManyMembersError, // PLANO-CAPACIDADE §8.5 (BG7): canal criado com mais de CHANNEL_CREATE_MAX_MEMBERS pessoas.
 } from '@tayet/shared'
 
 // ADR-094 (Proposto) dec. 7: o máximo de outros participantes de uma conversa em grupo (quem abre não conta).
 export { GROUP_MAX_OTHERS } from '@tayet/shared'
+
+// PLANO-CAPACIDADE §8.5 (BG2): o máximo de pessoas na criação de um canal (quem cria não conta).
+export { CHANNEL_CREATE_MAX_MEMBERS } from '@tayet/shared'
 
 // The factory — the only runtime entry point.
 export { createAcl } from './create-acl'

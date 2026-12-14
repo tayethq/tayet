@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { useChat } from '../../src/ui/useChat'
 import { OrgAccessDeniedError } from '../../src/acl'
-import type { Acl, ChannelId, DomainEvent, RosterEntry, MentionGroup, MentionGroupDraft, MentionGroupId, Person, UserId } from '../../src/acl'
+import type { Acl, ChannelId, DomainEvent, RosterEntry, MentionGroup, MentionGroupDraft, MentionGroupId, Person, UserId, Message, MessageId, SendOpts } from '../../src/acl'
 
 afterEach(cleanup)
 
@@ -142,12 +142,51 @@ it('clears joined ids on deselection and ignores a pending roster refresh', asyn
   const { result } = renderHook(() => useChat(acl, { narrow: true }))
   act(() => result.current.select(channel))
   await waitFor(() => expect(result.current.activeMemberIds).toEqual(new Set([active.user.id])))
-  act(() => result.current.send({ text: '@plantao' }, [], undefined, [group.id]))
-  expect(sendMessage).toHaveBeenCalledWith(channel, { kind: 'text', text: '@plantao' }, { groups: [group.id] })
+  act(() => result.current.send({ text: '@plantao' }, [], undefined, [{ group: group.id }]))
+  expect(sendMessage).toHaveBeenCalledWith(channel, { kind: 'text', text: '@plantao' }, { chips: [{ group: group.id }], onFailed: expect.any(Function) })
   act(() => channelListener?.({ t: 'member.changed', channelId: channel } as DomainEvent))
   expect(acl.getMembers).toHaveBeenCalledTimes(2)
   act(() => result.current.deselect())
   expect(result.current.activeMemberIds).toEqual(new Set())
   await act(async () => { finish([active]) })
   expect(result.current.activeMemberIds).toEqual(new Set())
+})
+
+it('retries by failed attempt ID and preserves the original reply or thread', async () => {
+  const { acl } = fakeAcl(false)
+  const channel = 'chat' as ChannelId
+  const target = { id: 'target', channelId: channel } as Message
+  const failed = { id: 'failed', channelId: channel, replyTo: target.id, body: { kind: 'text', text: '@Ana' } } as Message
+  const first = 'first' as UserId
+  const second = 'second' as UserId
+  const body = { text: '@Ana @Ana @plantao', rich: [{ t: 'p' as const, children: [
+    { t: 'mention' as const, ref: 0, label: 'Ana' }, { t: 'text' as const, text: ' ' },
+    { t: 'mention' as const, ref: 1, label: 'Ana' }, { t: 'text' as const, text: ' ' },
+    { t: 'mention' as const, ref: 2, label: 'plantao' },
+  ] }] }
+  const chips = [{ user: first }, { user: second }, { group: group.id }]
+  const sendMessage = vi.fn<Acl['sendMessage']>().mockResolvedValue('new' as MessageId)
+  let notifyFailed: SendOpts['onFailed']
+  sendMessage.mockRejectedValueOnce(new Error('before echo')).mockImplementationOnce(async (_channel, _body, opts) => {
+    notifyFailed = opts?.onFailed
+    throw new Error('send failed')
+  })
+  Object.assign(acl, {
+    getMembers: async () => [], getTimeline: async () => ({ items: [] }),
+    markRead: async () => {}, sendMessage,
+  })
+  const { result } = renderHook(() => useChat(acl, { narrow: true }))
+  act(() => result.current.select(channel))
+  act(() => result.current.send(body, [second], undefined, [{ user: second }]))
+  act(() => result.current.startReply(target))
+  act(() => result.current.send(body, [first, second], undefined, chips))
+  await act(async () => { notifyFailed!(failed.id) })
+  act(() => result.current.retry(failed))
+  expect(sendMessage).toHaveBeenLastCalledWith(channel, { kind: 'text', ...body }, {
+    replyTo: target.id, chips, mentions: [first, second], onFailed: expect.any(Function),
+  })
+
+  const withoutAttempt = { ...failed, id: 'unknown' as MessageId, replyTo: undefined, threadParent: target.id }
+  act(() => result.current.retry(withoutAttempt))
+  expect(sendMessage).toHaveBeenLastCalledWith(channel, failed.body, { thread: target.id })
 })

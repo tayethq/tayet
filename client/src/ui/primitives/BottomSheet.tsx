@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef } from 'react'
 import type { ReactNode } from 'react'
-import { trapFocusKeyDown, TRAP_BUTTONS, TRAP_FIELDS } from '../focus-trap'
+import { trapFocusKeyDown, TRAP_BUTTONS } from '../focus-trap'
 
 // BottomSheet (composes, ADR-036; manifest workspace.md §23.9, adjudicated into the tier on 15/Nov/2026). A
 // scrim over the whole screen that closes on a tap, and a panel held to the bottom edge at the screen's width.
@@ -8,11 +8,10 @@ import { trapFocusKeyDown, TRAP_BUTTONS, TRAP_FIELDS } from '../focus-trap'
 // §23.8 item 7): the mounting chrome renders the sheet as a direct child of its positioned root (the
 // `.workspace`), both absolute, never fixed, no portal.
 //
-// Focus: the panel is a modal dialog with the shared trap (Esc closes, Tab cycles its buttons); the first
-// button takes the focus on mount and, on close, the focus goes back to `returnFocus` when it is still in the
-// document. The system's back is the caller's (useStackDialog). `focus="field"` (a form, the link sheet): Tab
-// cycles the fields and the buttons, and the first focus is the caller's field (its autoFocus, which lands
-// before this effect), else the first field.
+// The shared trap cycles tabbable descendants in every focus mode. Esc closes the sheet and focus returns to
+// `returnFocus` when it is still in the document. The system's back is the caller's (useStackDialog).
+// On mount, focus starts on the first button by default, on the caller's autofocus target or first input
+// in field mode, or on the panel itself in panel mode.
 export function BottomSheet({
   ariaLabel,
   onClose,
@@ -43,7 +42,6 @@ export function BottomSheet({
   const ownRef = useRef<HTMLDivElement | null>(null)
   const back = useRef(returnFocus)
   back.current = returnFocus
-  const selector = focus === 'field' ? TRAP_FIELDS : TRAP_BUTTONS
   const initialFocus = useRef(focus)
   useLayoutEffect(() => {
     const panel = ownRef.current
@@ -72,7 +70,7 @@ export function BottomSheet({
         tabIndex={focus === 'panel' ? -1 : undefined}
         onKeyDown={(e) => {
           if (focus === 'panel' && e.key === 'Tab' && e.target === e.currentTarget) e.preventDefault()
-          trapFocusKeyDown(e, ownRef.current, onClose, selector)
+          trapFocusKeyDown(e, ownRef.current, onClose)
         }}
       >
         {children}

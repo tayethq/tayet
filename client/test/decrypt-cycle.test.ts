@@ -32,7 +32,7 @@ type Handler = (...args: never[]) => void
 
 interface FakeEncrypted {
   ev: Record<string, unknown>
-  settleClear(content: Record<string, unknown>): void
+  settleClear(content: Record<string, unknown>, replacedWith?: Record<string, unknown>): void
   settleFailure(): void
   // ADR-077 dec. 3: each re-decryption the ACL asked of the SDK (attemptDecryption options).
   retries: unknown[]
@@ -56,6 +56,7 @@ function fakeEncryptedEvent(opts: {
 }): FakeEncrypted {
   let phase: 'decrypting' | 'failed' | 'clear' = 'decrypting'
   let clearContent: Record<string, unknown> = {}
+  let replacement: Record<string, unknown> | undefined
   const retries: unknown[] = []
   const wire: Record<string, unknown> = {
     algorithm: 'm.megolm.v1.aes-sha2',
@@ -78,7 +79,7 @@ function fakeEncryptedEvent(opts: {
     },
     getWireContent: () => wire,
     getType: () => (phase === 'decrypting' ? 'm.room.encrypted' : 'm.room.message'),
-    getContent: content,
+    getContent: () => phase === 'clear' && replacement ? replacement : content(),
     getOriginalContent: content,
     isRedacted: () => false,
     getId: () => opts.id,
@@ -86,6 +87,9 @@ function fakeEncryptedEvent(opts: {
     getSender: () => opts.sender ?? '@other:tayet.local',
     getRoomId: () => ROOM_ID,
     getTs: () => 1000,
+    replacingEvent: () => phase === 'clear' && replacement
+      ? { getSender: ev.getSender, getDate: () => new Date(2000) }
+      : null,
     replacingEventDate: () => undefined,
     getServerAggregatedRelation: () => undefined,
     getRelation: () => (wire['m.relates_to'] as object | undefined) ?? null,
@@ -97,9 +101,10 @@ function fakeEncryptedEvent(opts: {
   return {
     ev,
     retries,
-    settleClear: (c) => {
+    settleClear: (c, replacedWith) => {
       phase = 'clear'
       clearContent = c
+      replacement = replacedWith
     },
     settleFailure: () => {
       phase = 'failed'
@@ -131,6 +136,14 @@ function harness(opts?: { mode?: 'strict' | 'lenient'; encryptedRoom?: boolean; 
     getCanonicalAlias: () => null,
     roomId: ROOM_ID,
     getMyMembership: () => 'join',
+    isSpaceRoom: () => false,
+    getJoinRule: () => 'private',
+    getMembers: () => [],
+    getMember: () => null,
+    getJoinedMemberCount: () => 2,
+    currentState: { getStateEvents: () => null, maySendEvent: () => true },
+    getUnfilteredTimelineSet: () => ({ getTimelines: () => [] }),
+    getThreads: () => [],
     findEventById: (id: string) => (id === '$target:tayet.local' ? targetEvent : known.get(id)),
     getThread: () => undefined,
     getLiveTimeline: () => ({ getEvents: () => [] }),
@@ -271,6 +284,29 @@ describe('encrypted inbound pipeline — decrypt cycle (unit fixtures)', () => {
     // A second success re-emit must NOT re-upgrade (the map entry was consumed).
     fireDecrypted(enc.ev)
     expect(events).toHaveLength(2)
+  })
+
+  it('late decrypt of an edited message restores the highlight and refreshes the channel', () => {
+    const { events, fireTimeline, fireDecrypted } = harness()
+    const id = '$edited-while-unavailable:tayet.local'
+    const enc = fakeEncryptedEvent({ id })
+    fireTimeline(enc.ev)
+    enc.settleFailure()
+    fireDecrypted(enc.ev)
+    expect(events).toMatchObject([
+      { t: 'message.received', message: { id, body: { kind: 'unavailable' }, mentionsMe: false } },
+    ])
+
+    enc.settleClear(
+      { msgtype: 'm.text', body: 'hi @me', 'm.mentions': { user_ids: [ME] } },
+      { msgtype: 'm.text', body: 'revised' },
+    )
+    fireDecrypted(enc.ev)
+    expect(events.slice(1)).toMatchObject([
+      { t: 'message.edited', message: { id, body: { kind: 'text', text: 'revised' }, editedAt: 2000, mentionsMe: true } },
+      { t: 'channel.changed', channel: { id: CHANNEL } },
+    ])
+    expect(events[1]).not.toHaveProperty('message.mentions')
   })
 
   it('a failed m.replace is silently dropped (P4) and applies as an edit on upgrade', () => {

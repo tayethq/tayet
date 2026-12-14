@@ -24,7 +24,9 @@ import {
   editToMessage,
   eventToMessage,
   foldedKind,
-  flattenGroupMentions,
+  mapRichMentions,
+  MENTIONS_MARKER,
+  readMentionsMark,
   roomToChannel,
   type Ctx,
 } from '@tayet/shared/internal'
@@ -58,9 +60,9 @@ import type {
   ApiPerson,
   ApiRich,
 } from '../api/contract'
+import type { MarkedMessage } from '../api/internal'
 import { AGENT_LOCALPART } from '../whoami'
 import { CursorStore } from './cursors'
-import { hasGroupRich, markGroupRich } from './group-rich'
 
 // ── Errors the API layer maps to its codes ───────────────────────────────────────────────────────
 export class ReadError extends Error {
@@ -224,14 +226,33 @@ export function personNameOf(present: boolean, rosterName: string | undefined, d
 }
 
 // ── Projection: domain Message → ApiMessage (no shape/status/blurhash/arrival, adj. 12) ───────────
-export function projectBody(m: Message, content: Record<string, unknown>): Pick<ApiMessage, 'text' | 'rich' | 'files' | 'unavailable' | 'unsupported'> {
+export function projectBody(m: Message, content: Record<string, unknown>, original = content):
+  Pick<MarkedMessage, 'text' | 'rich' | 'files' | 'unavailable' | 'unsupported' | 'groupMention' | 'mentionsKey' | 'slackPersons'> {
   const body = m.body
   switch (body.kind) {
     case 'text': {
-      if (body.rich === undefined) return { text: body.text }
-      const rich = Array.isArray(body.rich) ? flattenGroupMentions(body.rich) : body.rich
-      if (rich !== body.rich) markGroupRich(rich)
-      return { text: body.text, rich: rich as unknown as ApiRich }
+      const mode = Object.hasOwn(original, MENTIONS_MARKER) ? { mentionsKey: true as const } : {}
+      if (body.rich === undefined) return { text: body.text, ...mode }
+      const entries = mode.mentionsKey && m.mentions?.length ? readMentionsMark(original) : []
+      const slackPersons: NonNullable<MarkedMessage['slackPersons']> = []
+      const flags: Pick<MarkedMessage, 'groupMention'> = {}
+      const rich = Array.isArray(body.rich) ? mapRichMentions(body.rich, (node, path) => {
+        if ('group' in node) {
+          flags.groupMention = true
+          return { t: 'text', text: '@' + node.handle }
+        }
+        const entry = entries[node.ref]
+        if (entry && 'user' in entry) {
+          const mention = m.mentions?.findIndex((user) => user === entry.user) ?? -1
+          if (mention >= 0) slackPersons.push({ path, mention })
+        }
+        return { t: 'text', text: '@' + node.label }
+      }) : body.rich
+      return {
+        text: body.text, rich: rich as unknown as ApiRich, ...mode,
+        ...flags,
+        ...(slackPersons.length > 0 && { slackPersons }),
+      }
     }
     case 'image': {
       const info = (content.info ?? {}) as Record<string, unknown>
@@ -280,18 +301,12 @@ class Lru<V> {
   }
 }
 
-interface PendingMessage {
-  message: ApiMessage
-  // CursorStore clones the buffer, so the WeakSet marker must be restored on the cloned rich.
-  groupRich: boolean
-}
-
 interface MessageCursor {
   kind: 'messages'
   roomId: string
   thread?: string
   from: string | null
-  pending: PendingMessage[]
+  pending: ApiMessage[]
   exhausted: boolean
   oldest: bigint | null
   latest: bigint | null
@@ -546,13 +561,13 @@ export function createReadSide(client: ReadClient, log: Log, opts: { now?: () =>
     tsIndex.tsOfRelated(room.roomId, eventId, (id) => room.findEventById(id))
   const eventOfTs = (room: Room, value: string): Promise<string> => tsIndex.eventOf(room.roomId, value)
 
-  const project = async (room: Room, m: Message, ts: string, content: Record<string, unknown>): Promise<ApiMessage> => {
+  const project = async (room: Room, m: Message, ts: string, content: Record<string, unknown>, original: Record<string, unknown>): Promise<ApiMessage> => {
     authorNames.note(m.author, m.authorAt?.name, parseTs(ts)?.ms ?? 0)
-    const out: ApiMessage = {
+    const out: MarkedMessage = {
       id: ts,
       conversation: tokenOfRoom(room.roomId),
       author: tokenOfPerson(m.author),
-      ...projectBody(m, content),
+      ...projectBody(m, content, original),
       mentionsMe: m.mentionsMe,
       reactions: m.reactions.map((r) => ({ emoji: r.emoji, count: r.count, mine: r.mine })),
     }
@@ -608,7 +623,7 @@ export function createReadSide(client: ReadClient, log: Log, opts: { now?: () =>
     const ts = tsOfEvent(room.roomId, ev)
     if (ts === null) return null
     // The displayed content: the projection reads the files off it, past an edit by someone else.
-    return project(room, m, ts, displayedEdit(ev).content)
+    return project(room, m, ts, displayedEdit(ev).content, ev.getOriginalContent())
   }
 
   const settle = (events: MatrixEvent[]): Promise<unknown> =>
@@ -654,7 +669,7 @@ export function createReadSide(client: ReadClient, log: Log, opts: { now?: () =>
       const msg = await messageOf(room, ev, ctx)
       if (msg === null) continue
       if (cur.thread === undefined && msg.thread !== undefined) continue
-      cur.pending.push({ message: msg, groupRich: Array.isArray(msg.rich) && hasGroupRich(msg.rich) })
+      cur.pending.push(msg)
     }
     if (next === null || next === cur.from || reachedStart) cur.exhausted = true
     cur.from = next
@@ -732,8 +747,7 @@ export function createReadSide(client: ReadClient, log: Log, opts: { now?: () =>
 
   const MEMBER_STATE: Record<string, ApiMemberState | undefined> = { join: 'joined', invite: 'invited', leave: 'left', ban: 'left' }
 
-  // An event the room does not hold (an edit's target), read from the server as it is (not decrypted: its
-  // sender and its relation type travel in clear).
+  // Fetch an edit target that sync did not cache. The sender is available before decryption.
   const fetchedOf = async (room: Room, eventId: string): Promise<MatrixEvent | undefined> => {
     try {
       return new SdkEvent(await client.fetchRoomEvent(room.roomId, eventId))
@@ -763,10 +777,18 @@ export function createReadSide(client: ReadClient, log: Log, opts: { now?: () =>
         log({ evt: 'edit-ignored', reason: targetSender === undefined ? 'author-unknown' : 'not-author' })
         return
       }
+      if (!target) return
+      await client.decryptEventIfNeeded(target).catch(() => undefined)
+      if (foldedKind(target) !== undefined) return
       const ts = await tsOfRelated(room, targetId)
       if (ts === undefined) return
-      const m = editToMessage(ev, targetId, ctx, original)
-      emit({ type: 'message.edited', conversation, message: await project(room, m, ts, (ev.getContent()['m.new_content'] ?? {}) as Record<string, unknown>) })
+      // Without readable original content an edit cannot establish that legacy name matching is safe.
+      const source = target.isDecryptionFailure() || target.getType() === 'm.room.encrypted'
+        ? { [MENTIONS_MARKER]: [] }
+        : target.getOriginalContent()
+      const m = editToMessage(ev, targetId, ctx, original, Object.hasOwn(source, MENTIONS_MARKER) ? source : undefined)
+      const replacement = (ev.getContent()['m.new_content'] ?? {}) as Record<string, unknown>
+      emit({ type: 'message.edited', conversation, message: await project(room, m, ts, replacement, source) })
       return
     }
     if (type === T_MESSAGE || ev.isDecryptionFailure()) {
@@ -901,7 +923,7 @@ export function createReadSide(client: ReadClient, log: Log, opts: { now?: () =>
           await fetchPage(room, cur)
           continue
         }
-        const { message: msg, groupRich } = cur.pending.shift() as PendingMessage
+        const msg = cur.pending.shift() as ApiMessage
         const key = tsKey(msg.id)
         if (cur.latest !== null && (cur.inclusive ? key > cur.latest : key >= cur.latest)) continue
         if (cur.oldest !== null && (cur.inclusive ? key < cur.oldest : key <= cur.oldest)) {
@@ -910,7 +932,6 @@ export function createReadSide(client: ReadClient, log: Log, opts: { now?: () =>
           cur.exhausted = true
           break
         }
-        if (groupRich && Array.isArray(msg.rich)) markGroupRich(msg.rich)
         out.push(msg)
       }
       const more = cur.pending.length > 0 || !cur.exhausted

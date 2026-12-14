@@ -79,6 +79,7 @@ import { EventBus, type BusEntry } from './bus'
 import type { ApiCloseApproval, ApiCommand, ApiEditMessage, ApiError, ApiErrorCode, ApiEvent, ApiPostApproval, ApiPostMessage, ApiPutPanel, ApiRefused } from './contract'
 import { MIMETYPE, sendDownload } from './download'
 import { isEmojiArgument } from './emoji'
+import { dropInternal } from './internal'
 import { logLeaks, refusedOf, type EdgeLeak, scanApprovalProbe, scanCommandsProbe, scanEdge, scanPanelProbe, scanReactionProbe, scanWriteProbe, withheld, withholdMessages } from './edge'
 import { createMcpLayer, type McpLayer } from './mcp/handler'
 import type { SetTimer } from './mcp/wait'
@@ -556,8 +557,8 @@ export function createApiServer(opts: ApiServerOptions): ApiServer {
     }
   })
 
-  const frame = (entry: BusEntry): string => `id: ${entry.id}\nevent: ${entry.event.type}\ndata: ${JSON.stringify(entry.event)}\n\n`
-  const unheardFrame = (entry: BusEntry): string => `event: ${entry.event.type}\ndata: ${JSON.stringify(entry.event)}\n\n`
+  const frame = (entry: BusEntry): string => `id: ${entry.id}\nevent: ${entry.event.type}\ndata: ${JSON.stringify(dropInternal(entry.event))}\n\n`
+  const unheardFrame = (entry: BusEntry): string => `event: ${entry.event.type}\ndata: ${JSON.stringify(dropInternal(entry.event))}\n\n`
 
   const openStream = (req: IncomingMessage, res: ServerResponse): void => {
     res.writeHead(200, {
@@ -751,6 +752,7 @@ export function createApiServer(opts: ApiServerOptions): ApiServer {
 
   // Every JSON answer through the edge (adj. 4).
   const reply = (res: ServerResponse, status: number, body: unknown, where: string): void => {
+    body = dropInternal(body)
     const leaks = scanEdge(body)
     if (leaks.length > 0) {
       logLeaks(log, where, leaks)

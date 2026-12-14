@@ -74,6 +74,8 @@ export const ORG_PROFILE_EVENT = 'io.tayet.organization'
 // which keeps its own constant. The client accepts it only from system.
 export const MENTION_GROUP_EVENT = 'io.tayet.group'
 export const MENTION_GROUPS_MARKER = 'io.tayet.mention_groups'
+export const MENTIONS_MARKER = 'io.tayet.mentions'
+export const MENTIONS_MAX = 64
 export const MENTION_GROUPS_MAX = 20
 export const MENTION_GROUP_HANDLE = /^[a-z0-9-]{2,30}$/
 export const MENTION_GROUP_NAME_MAX = 40

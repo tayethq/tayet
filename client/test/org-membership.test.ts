@@ -17,6 +17,8 @@ const ALIAS = '#all:tayet.local'
 const ORG = '!org:tayet.local'
 const CHANNEL = '!channel:tayet.local'
 
+const WRITTEN = '$written'
+
 function fakeMember(userId: string, powerLevel = 0): unknown {
   return { userId, rawDisplayName: userId.slice(1, 5), powerLevel, membership: 'join', getMxcAvatarUrl: () => null }
 }
@@ -31,6 +33,8 @@ function fakeRoom(opts: {
 }): unknown {
   return {
     roomId: opts.roomId,
+    // The power levels writer's echo (PLANO-CAPACIDADE §8.5): the written event is in the room's timeline.
+    findEventById: (id: string) => (id === WRITTEN ? {} : undefined),
     getMyMembership: () => opts.membership,
     getCanonicalAlias: () => opts.alias ?? null,
     getMember: () => undefined,
@@ -51,22 +55,24 @@ function gatewayWith(rooms: unknown[], extra: Record<string, unknown> = {}): {
     kindOf: (mxid: string) => string
   }
   joinRoom: ReturnType<typeof vi.fn>
-  setPowerLevel: ReturnType<typeof vi.fn>
+  sendStateEvent: ReturnType<typeof vi.fn>
 } {
   const joinRoom = vi.fn(async () => undefined)
-  const setPowerLevel = vi.fn(async () => undefined)
+  const sendStateEvent = vi.fn(async () => ({ event_id: WRITTEN }))
   const fakeClient = {
     getUserId: () => ME,
     getRooms: () => rooms,
     getRoom: (id: string) => rooms.find((r) => (r as { roomId: string }).roomId === id) ?? null,
     getAccountData: () => undefined,
     joinRoom,
-    setPowerLevel,
+    sendStateEvent,
+    on: () => {},
+    off: () => {},
     ...extra,
   }
   const gateway = new MatrixGateway({ mode: 'strict', telemetry: noopTelemetry, serverUrl: 'http://x' })
   ;(gateway as unknown as { client: unknown }).client = fakeClient
-  return { gateway, internals: gateway as unknown as ReturnType<typeof gatewayWith>['internals'], joinRoom, setPowerLevel }
+  return { gateway, internals: gateway as unknown as ReturnType<typeof gatewayWith>['internals'], joinRoom, sendStateEvent }
 }
 
 describe('joinOrgChannel — convite pendente (ADR-083 dec. 2)', () => {
@@ -185,15 +191,17 @@ describe('getMembers — Role por kind e conta de sistema (ADR-083 dec. 4/5)', (
   })
 
   it('setRole recusa promover guest, sem tocar o servidor', async () => {
-    const { gateway, setPowerLevel } = gatewayWith(rooms())
+    const { gateway, sendStateEvent } = gatewayWith(rooms())
     await expect(gateway.setRole(brandChannelId(CHANNEL), brandUserId(GUEST), 'admin')).rejects.toThrow()
-    expect(setPowerLevel).not.toHaveBeenCalled()
+    expect(sendStateEvent).not.toHaveBeenCalled()
   })
 
   it('setRole de membro segue para o servidor', async () => {
-    const { gateway, setPowerLevel } = gatewayWith(rooms())
+    const { gateway, sendStateEvent } = gatewayWith(rooms())
     await gateway.setRole(brandChannelId(CHANNEL), brandUserId(PEER), 'admin')
-    expect(setPowerLevel).toHaveBeenCalledWith(CHANNEL, PEER, 50)
+    expect(sendStateEvent).toHaveBeenCalledWith(CHANNEL, 'm.room.power_levels', { users: { [PEER]: 50 } }, '', {
+      abortSignal: expect.any(AbortSignal),
+    })
   })
 })
 

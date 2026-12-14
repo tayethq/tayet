@@ -116,7 +116,7 @@ describe('editing from the bottom composer (§23.7 item 2; E1 b, E2 a)', () => {
   it('the band, no attach, "Salvar" in place of send, and the message with its formatting in the live editor', async () => {
     const m = mount()
     m.rerender({ editTarget: target, onSaveEdit: vi.fn(), onCancelEdit: vi.fn() })
-    expect(within(m.container).getByRole('status').textContent).toContain(copy.composer.editing)
+    expect(m.container.querySelector('.composer__band--edit[role="status"]')?.textContent).toContain(copy.composer.editing)
     expect(m.queryByRole('button', { name: copy.composer.cancelEdit })).not.toBeNull()
     expect(m.container.querySelector('.composer__attach')).toBeNull()
     expect(m.getByRole('button', { name: copy.composer.editSave })).toBeTruthy()

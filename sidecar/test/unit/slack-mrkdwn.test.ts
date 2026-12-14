@@ -66,3 +66,24 @@ describe('round trip', () => {
     expect(mrkdwnToRich(back, resolve)).toEqual(parsed)
   })
 })
+
+it('places a person token at a numeric path without matching names or prefixing expanded members', () => {
+  const rich = [
+    { t: 'p', children: [{ t: 'text', text: 'x@backend e ' }, { t: 'text', text: '@backend' }] },
+    { t: 'quote', children: [{ t: 'ul', items: [[{ t: 'p', children: [
+      { t: 'strong', children: [{ t: 'text', text: '@Ana' }] },
+      { t: 'link', href: 'https://example.com', children: [{ t: 'text', text: '@Ana' }] },
+      { t: 'code', text: '@Ana' },
+    ] }]] }] },
+  ]
+  const marks = [
+    { path: [0, 1], mention: 1 },
+    { path: [1, 0, 0, 0, 0, 0], mention: 0 },
+    { path: [1, 0, 0, 0, 1, 0], mention: 0 },
+    { path: [1, 0, 0, 0, 2], mention: 0 },
+  ]
+  const noSearch = { person: () => { throw new Error('unexpected name lookup') } }
+  expect(richToMrkdwn('fallback', rich, ['UA', 'UB', 'UC'], noSearch, marks))
+    .toBe('x@backend e <@UB>\n\n> • *<@UA>*<https://example.com|@Ana>`@Ana`')
+  expect(richToMrkdwn('@Ana e @Ana', undefined, ['UA'], noSearch, [])).toBe('@Ana e @Ana')
+})

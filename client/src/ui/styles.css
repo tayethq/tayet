@@ -780,10 +780,15 @@ body {
   color: var(--color-muted);
 }
 /* The row's ⋯: a sibling of the select button, sharing its grid cell, at the row's end inside its padding and
-   centred on the button (a note under the row does not move it). It shows on hover, on focus and while its
-   options are open, at any width; the unread mark under it is hidden only visually, and a 22 spacer keeps the
-   name clear of it. 22 is the section "+" box. */
+   centred on the button (a note under the row does not move it). At any width it shows on focus, while its
+   options are open, or on hover with a hover-capable pointer. The unread mark is hidden only visually, and
+   a 22 spacer keeps the name clear of it. 22 is the section "+" box. */
 .channel-row {
+  /* The reveal flag is empty when active. When unset, these values fall back at their use sites. */
+  --row-more-revealed: initial;
+  --row-more-display: var(--row-more-revealed) flex;
+  --row-more-unread-opacity: var(--row-more-revealed) 0;
+  --row-more-spacer-content: var(--row-more-revealed) '';
   position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -792,17 +797,18 @@ body {
   grid-area: 1 / 1;
 }
 .channel-row__more {
+  display: var(--row-more-display, none);
   grid-area: 1 / 1;
   align-self: center;
   justify-self: end;
   margin-right: var(--space-12);
 }
 .channel-list__section-more {
+  display: none;
   flex: none;
 }
 .channel-row__more,
 .channel-list__section-more {
-  display: none;
   align-items: center;
   justify-content: center;
   width: 22px;
@@ -814,14 +820,19 @@ body {
   color: var(--color-muted);
   cursor: pointer;
 }
-.channel-row:is(:hover, :focus-within, [data-open]) .channel-row__more {
-  display: flex;
+.channel-row:is(:focus-within, [data-open]) {
+  --row-more-revealed: ;
 }
-.channel-row:is(:hover, :focus-within, [data-open]):has(.channel-row__more) :is(.channel__unread-dot, .badge) {
-  opacity: 0;
+@media (hover: hover) {
+  .channel-row:hover {
+    --row-more-revealed: ;
+  }
 }
-.channel-row:is(:hover, :focus-within, [data-open]):has(.channel-row__more) .channel::after {
-  content: '';
+.channel-row:has(.channel-row__more) :is(.channel__unread-dot, .badge) {
+  opacity: var(--row-more-unread-opacity, 1);
+}
+.channel-row:has(.channel-row__more) .channel::after {
+  content: var(--row-more-spacer-content, none);
   flex: none;
   width: 22px;
 }
@@ -2158,6 +2169,7 @@ body {
 /* Mention chip (rich island, ADR-051 PR-3): the atomic mention node renders as `@Name` in accent —
    a quiet inline highlight, not a filled pill. The opaque UserId lives in the node's attr, never in
    the DOM (P1), so this styles only the visible label. */
+.person-mention,
 .composer__input--rich .mention {
   color: var(--color-accent);
   font-weight: var(--font-weight-medium);

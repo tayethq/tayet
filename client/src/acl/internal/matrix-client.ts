@@ -124,7 +124,7 @@ import type {
   FormId,
   FormValues,
 } from '@tayet/shared'
-import { GROUP_MAX_OTHERS } from '@tayet/shared'
+import { CHANNEL_CREATE_MAX_MEMBERS, GROUP_MAX_OTHERS } from '@tayet/shared'
 import { threadUnreadOf, latestReplyFromAggregation, type LatestReply } from './thread-unread'
 import {
   channelIdToRaw,
@@ -174,8 +174,8 @@ import {
   buildEditContent,
   buildReactionContent,
   buildTextContent,
-  groupMentionHandles,
-  MENTION_GROUPS_MAX,
+  anchorMentions,
+  flattenGroupMentions,
   type AttachmentMedia,
   type FormSubmissionLabel,
 } from '@tayet/shared/internal'
@@ -221,6 +221,7 @@ import {
   PersonExistsError,
   RateLimitedError,
   SessionExpiredError,
+  TooManyMembersError,
 } from '@tayet/shared'
 import {
   roomToChannel,
@@ -283,6 +284,7 @@ import { isAgentColor, normalizeName } from '@tayet/shared/internal'
 // protocol literal stays confined to acl/internal — it never crosses the barrel (P1); the UI only
 // ever sees the resulting public Channel arriving on the stream.
 const ORG_CHANNEL_LOCALPART = 'all'
+const MENTIONS_CONTENT_MAX = 30_000
 
 // ADR-083 dec. 3: the state event that marks a person as part of the organization, written only by
 // the system account on the organization channel. Its state_key is the mxid WITHOUT the sigil: the
@@ -303,7 +305,9 @@ const NO_CHANNEL_ABILITIES: ChannelAbilities = Object.freeze({
 
 const POSTING_DEADLINE_MS = 15_000
 
-function postingPowerLevels(room: Room): StateEvents[EventType.RoomPowerLevels] {
+type PowerLevelsContent = StateEvents[EventType.RoomPowerLevels]
+
+function postingPowerLevels(room: Room): PowerLevelsContent {
   return room.currentState.getStateEvents(EventType.RoomPowerLevels, '')?.getContent() ?? {}
 }
 
@@ -3191,6 +3195,10 @@ export class MatrixGateway {
   // `members` → invite[]. The protocol vocabulary (Preset/m.room.*/invite) stays here.
   async createChannel(input: NewChannel): Promise<ChannelId> {
     const client = this.require()
+    // PLANO-CAPACIDADE §8.5 (BG2, BG7): the whole `invite` list counts against the server's per-room invite
+    // burst, and the custody's invite (below, outside the list: F1) counts against it too. Refused before
+    // anything is written; the rest of the people are added afterwards.
+    if ((input.members?.length ?? 0) > CHANNEL_CREATE_MAX_MEMBERS) throw new TooManyMembersError()
     // ADR-090 (Proposto) dec. 4: an agent that is not this session's is refused BEFORE createRoom, so
     // no room is born with an invite the sidecar would refuse.
     for (const u of input.members ?? []) this.assertNotOthersAgent(userIdToRaw(u))
@@ -3952,7 +3960,12 @@ export class MatrixGateway {
       // ADR-086 (Proposto) dec. 5: an agent is never admin.
       if (kind === 'agent') throw new Error('Cannot promote an agent')
     }
-    await this.require().setPowerLevel(channelIdToRaw(channelId), userIdToRaw(user), roleToPowerLevel(role))
+    const raw = userIdToRaw(user)
+    const level = roleToPowerLevel(role)
+    await this.writePowerLevels(this.requireRoom(channelId), (current) => ({
+      ...current,
+      users: { ...current.users, [raw]: level },
+    }))
   }
 
   async setChannelPosting(id: ChannelId, posting: ChannelPosting): Promise<void> {
@@ -3965,20 +3978,110 @@ export class MatrixGateway {
     const admins = posting === 'admins'
     if ((this.postingOf(room, ctx).postingRestricted === true) === admins) return
 
-    const next = structuredClone(postingPowerLevels(room))
-    const events = { ...postingEventLevels(next.events) }
-    next.events_default = admins ? roleToPowerLevel('admin') : 0
-    delete events[EventType.RoomMessage]
-    delete events[EventType.RoomMessageEncrypted]
-    if (admins) {
-      events[EventType.Reaction] = 0
-      events[EventType.RoomRedaction] = 0
+    await this.writePowerLevels(room, (current) => {
+      const next = structuredClone(current)
+      const events = { ...postingEventLevels(next.events) }
+      next.events_default = admins ? roleToPowerLevel('admin') : 0
+      delete events[EventType.RoomMessage]
+      delete events[EventType.RoomMessageEncrypted]
+      if (admins) {
+        events[EventType.Reaction] = 0
+        events[EventType.RoomRedaction] = 0
+      }
+      next.events = events
+      return next
+    })
+  }
+
+  // ── The single writer of a room's power levels (PLANO-CAPACIDADE §8.5, BG3) ─────────────────
+  // setRole and setChannelPosting each rewrite the whole power levels map. Built from the local state alone, a second
+  // write sent before the first one's echo reached the sync erased the first (two promotions in a row kept only the
+  // last). So every write of the map goes through here: one at a time per room, each built from the newest content
+  // (the local state, or the last content written here while its echo has not reached the local state), and each
+  // resolving only once the local state shows the event it wrote, within the posting deadline. A write that misses
+  // the deadline rejects; the next write still starts from the content it sent. A 429 (M_LIMIT_EXCEEDED, the
+  // `rc_message` bucket that the template leaves at its default, §8.5 RM2) is absorbed: the write waits the time the
+  // server gave and tries again, rebuilt from the newest content, as long as the wait fits in the same deadline; a 429
+  // with no time, or whose wait runs past the deadline, rejects with that error.
+  private readonly powerLevelsQueue = new Map<string, Promise<void>>()
+  private readonly powerLevelsWritten = new Map<string, { eventId: string; content: PowerLevelsContent }>()
+
+  private writePowerLevels(room: Room, transform: (current: PowerLevelsContent) => PowerLevelsContent): Promise<void> {
+    const roomId = room.roomId
+    const previous = this.powerLevelsQueue.get(roomId) ?? Promise.resolve()
+    const write = previous.catch(() => undefined).then(() => this.writePowerLevelsNow(room, transform))
+    const tail = write.catch(() => undefined)
+    this.powerLevelsQueue.set(roomId, tail)
+    void tail.then(() => {
+      if (this.powerLevelsQueue.get(roomId) === tail) this.powerLevelsQueue.delete(roomId)
+    })
+    return write
+  }
+
+  private async writePowerLevelsNow(
+    room: Room,
+    transform: (current: PowerLevelsContent) => PowerLevelsContent,
+  ): Promise<void> {
+    const deadline = Date.now() + POSTING_DEADLINE_MS
+    for (;;) {
+      try {
+        await this.writePowerLevelsOnce(room, transform, deadline - Date.now())
+        return
+      } catch (err) {
+        const wait = rateLimitWaitMs(err)
+        if (wait === undefined || Date.now() + wait >= deadline) throw err
+        await new Promise((resolve) => setTimeout(resolve, wait))
+      }
     }
-    next.events = events
+  }
+
+  private async writePowerLevelsOnce(
+    room: Room,
+    transform: (current: PowerLevelsContent) => PowerLevelsContent,
+    ms: number,
+  ): Promise<void> {
     const client = this.require()
-    await this.bounded(POSTING_DEADLINE_MS, (abortSignal) =>
-      client.sendStateEvent(room.roomId, EventType.RoomPowerLevels, next, '', { abortSignal }),
-    )
+    const roomId = room.roomId
+    const next = transform(structuredClone(this.newestPowerLevels(room)))
+    await this.bounded(ms, async (abortSignal) => {
+      // Listening before the send: the echo may reach the local state before the send's answer does.
+      let written: string | undefined
+      let echoed!: () => void
+      const echo = new Promise<void>((resolve) => (echoed = resolve))
+      // In the room's local state, or already in its timeline under a newer write of someone else.
+      const shown = (): boolean =>
+        written !== undefined && (this.powerLevelsEventId(room) === written || !!room.findEventById(written))
+      const onState = (): void => {
+        if (shown()) echoed()
+      }
+      client.on(RoomStateEvent.Events, onState)
+      try {
+        const { event_id } = await client.sendStateEvent(roomId, EventType.RoomPowerLevels, next, '', { abortSignal })
+        written = event_id
+        this.powerLevelsWritten.set(roomId, { eventId: event_id, content: next })
+        if (!shown()) await echo
+        if (this.powerLevelsWritten.get(roomId)?.eventId === event_id) this.powerLevelsWritten.delete(roomId)
+      } finally {
+        client.off(RoomStateEvent.Events, onState)
+      }
+    })
+  }
+
+  // The content a write starts from: the last one written here while its event has not reached this room's local
+  // state (a write past its deadline), else the local state. Once the written event is in the room, the local state
+  // is at least as new as it and the record drops.
+  private newestPowerLevels(room: Room): PowerLevelsContent {
+    const written = this.powerLevelsWritten.get(room.roomId)
+    if (written) {
+      if (this.powerLevelsEventId(room) !== written.eventId && !room.findEventById(written.eventId))
+        return written.content
+      this.powerLevelsWritten.delete(room.roomId)
+    }
+    return postingPowerLevels(room)
+  }
+
+  private powerLevelsEventId(room: Room): string | undefined {
+    return room.currentState.getStateEvents(EventType.RoomPowerLevels, '')?.getId()
   }
 
   private async bounded<T>(ms: number, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
@@ -5708,26 +5811,30 @@ export class MatrixGateway {
     if (!this.isAgentAccount(userIdToRaw(command.agent))) throw new Error('command target is not an agent')
   }
 
-  private expandMentionGroups(room: Room, body: Extract<OutgoingBody, { kind: 'text' }>, opts: SendOpts | undefined, sender: string | null) {
-    if (!opts?.groups?.length) return { mentions: opts?.mentions }
-    const listed = new Map(this.listMentionGroups().map((g) => [g.id, g]))
-    const selected = [...new Set(opts.groups)].flatMap((id) => {
-      const group = listed.get(id)
-      return group?.active ? [group] : []
-    })
-    if (selected.length === 0) return { mentions: opts.mentions }
-    const doc = body.rich ?? [{ t: 'p' as const, children: [{ t: 'text' as const, text: body.text }] }]
-    const handles = groupMentionHandles(doc, selected.map((g) => g.handle))
-    const kept = selected.filter((g) => handles.has(g.handle)).slice(0, MENTION_GROUPS_MAX)
-    if (kept.length === 0) return { mentions: opts.mentions }
-    const mentions = new Set(opts.mentions)
-    for (const group of kept) {
+  private textSendContent(room: Room, body: Extract<OutgoingBody, { kind: 'text' }>, opts: SendOpts | undefined,
+    relation: Parameters<typeof buildTextContent>[3], sender: string | null) {
+    const groups = opts?.chips?.some((chip) => 'group' in chip) ? this.listMentionGroups() : []
+    const { rich, mark, kept } = anchorMentions(body.rich, opts?.chips, groups)
+    const mentions = new Set(opts?.mentions)
+    for (const group of kept.values()) {
       for (const member of group.members) {
         const raw = userIdToRaw(member)
         if (raw !== sender && room.getMember(raw)?.membership === 'join') mentions.add(member)
       }
     }
-    return { groups: kept.map(({ id, handle }) => ({ id, handle })), mentions: [...mentions] }
+
+    const withoutPlainRich = (doc: typeof rich) =>
+      doc?.length === 1 && doc[0]?.t === 'p' && doc[0].children.every((node) => node.t === 'text') ? undefined : doc
+    const recipients = kept.size > 0 ? [...mentions] : opts?.mentions
+    const build = (doc: typeof rich, entries: typeof mark) =>
+      buildTextContent(body.text, doc, recipients, relation, opts?.command, entries)
+
+    const content = build(rich !== body.rich && !mark?.length ? withoutPlainRich(rich) : rich, mark)
+    // The plain body and formatted body duplicate most of a chip-only draft before encryption.
+    if (mark?.length && new TextEncoder().encode(JSON.stringify(content)).length > MENTIONS_CONTENT_MAX) {
+      return build(rich && withoutPlainRich(flattenGroupMentions(rich)), [])
+    }
+    return content
   }
 
   private async send(id: ChannelId, body: OutgoingBody, opts: SendOpts | undefined, durationMs: number | undefined): Promise<MessageId> {
@@ -5748,39 +5855,28 @@ export class MatrixGateway {
     const room = this.requireJoinedRoom(id)
 
     if (body.kind === 'text') {
-      const { groups, mentions } = this.expandMentionGroups(room, body, opts, client.getUserId())
       const { threadRootId } = this.threadTarget(room, opts)
       const replyTargetId = opts?.replyTo ? this.replyTargetEventId(room, opts.replyTo) : undefined
       const txnId = client.makeTxnId()
-      // The content is assembled by the pure builder (S-a2, @tayet/shared/internal outbound.ts):
-      // ADR-012 fragment, ADR-037 (M2) m.mentions (UserId→mxid resolved there, inside the ACL; empty/
-      // absent omits it), and the relation. What stays here is the SDK method and its arguments.
-      // Without rich or a marker or mention, keep the prior sendTextMessage path.
-      // ADR-093: the command rides as the encrypted marker and implies the mention of its agent (the
-      // builder adds the agent to m.mentions once).
+      const relation = threadRootId ? { thread: threadRootId } : replyTargetId ? { replyTo: replyTargetId } : undefined
+      const content = this.textSendContent(room, body, opts, relation, client.getUserId())
       const command = opts?.command
       // A command message may open a form for this session: its id joins the session's triggers.
       const settleTrigger = command ? this.forms.beginOwnSend() : undefined
       let sent: { event_id: string }
       try {
         if (threadRootId) {
-          const content = buildTextContent(body.text, body.rich, mentions, { thread: threadRootId }, command, groups)
           sent = await client.sendMessage(roomId, threadRootId, content as never, txnId)
-        } else if (replyTargetId) {
-          // Reply envelope (PLANO-FASE-1-REPLY §0.4 — the deliberate extension of the manual relation
-          // builder, THREADS §9 option (b)): EXACTLY { 'm.in_reply_to': { event_id } }, built by the
-          // builder. No threadId is passed, so the SDK's addThreadRelationIfNeeded stays a no-op
-          // (verified on 41.6.0: it only acts when a threadId is given). The envelope assert (§5.3)
-          // proves all of this fail-closed.
-          const content = buildTextContent(body.text, body.rich, mentions, { replyTo: replyTargetId }, command, groups)
+        } else if (Object.keys(content).length > 2) {
           sent = await client.sendMessage(roomId, content as never, txnId)
-        } else if (body.rich || mentions?.length || command || groups?.length) {
-          sent = await client.sendMessage(roomId, buildTextContent(body.text, body.rich, mentions, undefined, command, groups) as never, txnId)
         } else {
-          sent = await client.sendTextMessage(roomId, body.text, txnId)
+          sent = await client.sendTextMessage(roomId, content.body, txnId)
         }
       } catch (err) {
         settleTrigger?.()
+        if (opts?.onFailed && room.getEventForTxnId(txnId)?.status === EventStatus.NOT_SENT) {
+          opts.onFailed(brandMessageId(txnId))
+        }
         throw err
       }
       if (command) {

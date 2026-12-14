@@ -9,7 +9,7 @@ import { COMPOSER, MENTION_GROUPS as GROUP, TIMELINE } from './support/labels'
 import { signIn } from './support/login'
 import { deleteSharedRooms } from './support/rooms'
 import { protocolUserId } from './support/server-facts'
-import { dmWith, mainComposer, orgChannel, row, startDm } from './support/workspace'
+import { dmWith, mainComposer, messages, orgChannel, row, startDm } from './support/workspace'
 
 const viewport = { wide: { width: 1180, height: 720 }, narrow: { width: 390, height: 844 } }
 type Width = keyof typeof viewport
@@ -318,4 +318,99 @@ test('5. deactivation leaves text and preserves the recipient highlight', async 
   await capture(helio, 'narrow', 'desativado', off(helio))
   await resize(helio, 'wide')
   expect(Object.keys(sweep)).toHaveLength(20)
+})
+
+test('6. an edit keeps the recipient highlight', async () => {
+  test.setTimeout(150_000)
+  const sent = row(helio, label)
+  await sent.hover()
+  await sent.getByRole('button', { name: TIMELINE.edit, exact: true }).click()
+  const timeline = messages(helio)
+  const editor = timeline.getByRole('textbox', { name: COMPOSER.editor, exact: true })
+  const last = editor.locator('p').last()
+  await expect(last).toHaveText(label)
+  const box = (await last.boundingBox())!
+  await last.click({ position: { x: box.width - 2, y: box.height / 2 } })
+  const revised = ' revisado'
+  await editor.pressSequentially(revised)
+  await timeline.getByRole('button', { name: COMPOSER.save, exact: true }).click()
+  await expect(editor).toHaveCount(0)
+
+  const received = row(nilo, label)
+  await expect(received).toContainText(TIMELINE.edited, sync)
+  await expect(received).toContainText(revised, sync)
+  await expect(highlight(nilo)).toBeVisible()
+  await expect(received).toHaveClass(/message--mentions-me/)
+  await expect(sent).toContainText(revised, sync)
+  await expect(highlight(helio)).toHaveCount(0)
+})
+
+test('7. group and person pills keep chip order on both widths', async () => {
+  test.setTimeout(150_000)
+  const mixedHandle = `mixed-${tag}`
+  const mixedLabel = `@${mixedHandle}`
+  const created = await orgWrite('', 'POST', {
+    name: `Mixed ${tag}`, handle: mixedHandle, description,
+    members: ['helio', 'nilo'].map(protocolUserId),
+  })
+  expect(created.status).toBe(200)
+  const mixed = await created.json() as { id: string }
+  try {
+    const composer = mainComposer(helio)
+    const picker = helio.getByRole('listbox', { name: COMPOSER.mention })
+    const groupOption = picker.getByRole('option').filter({ hasText: mixedLabel })
+    await expect(async () => {
+      await composer.press('ControlOrMeta+a')
+      await composer.press('Backspace')
+      await composer.pressSequentially(`@${mixedHandle}`)
+      await expect(groupOption).toBeVisible({ timeout: 2500 })
+    }).toPass(sync)
+    await groupOption.click()
+    await composer.pressSequentially('@nilo')
+    const personOption = picker.getByRole('option').filter({ hasText: /nilo/i })
+    await expect(personOption).toBeVisible(sync)
+    const personName = (await personOption.locator('.composer__suggest-name').innerText()).trim()
+    await personOption.click()
+    await expect(composer.locator('.mention')).toHaveText([mixedLabel, `@${personName}`])
+    await helio.getByRole('main').getByRole('button', { name: COMPOSER.send }).click()
+
+    for (const width of ['wide', 'narrow'] as const) {
+      await resize(nilo, width)
+      const received = row(nilo, mixedLabel)
+      const mentions = received.locator('.group-mention, .person-mention')
+      await expect(mentions).toHaveText([mixedLabel, `@${personName}`], sync)
+      await expect(received.getByRole('button', { name: mixedLabel, exact: true })).toBeVisible()
+      const person = received.locator('span.person-mention')
+      await expect(person).toBeVisible()
+      const style = await person.evaluate((element) => {
+        const computed = getComputedStyle(element)
+        return {
+          color: computed.color, weight: computed.fontWeight, background: computed.backgroundColor,
+          medium: computed.getPropertyValue('--font-weight-medium').trim(),
+          attributes: element.getAttributeNames(),
+        }
+      })
+      // CSSOM can normalize token color syntax. Compare with an applied token in the same scope.
+      const accent = await person.evaluate((element) => {
+        const reference = document.createElement('span')
+        reference.style.color = 'var(--color-accent)'
+        element.append(reference)
+        const color = getComputedStyle(reference).color
+        reference.remove()
+        return color
+      })
+      expect(style.color).toBe(accent)
+      expect(style.weight).toBe(style.medium)
+      expect(style.background).toBe('rgba(0, 0, 0, 0)')
+      expect(style.attributes).toEqual(['class'])
+      const html = await received.locator('.rich').innerHTML()
+      expect(html).not.toContain(mixed.id)
+      expect(html).not.toContain(protocolUserId('nilo'))
+      expect(html).not.toContain('data-tayet-mention')
+      await nilo.screenshot({ path: `${folder}/${width}-person-and-group.png`, scale: 'css', animations: 'disabled' })
+    }
+  } finally {
+    const stopped = await orgWrite(`/${encodeURIComponent(mixed.id)}/active`, 'PUT', { active: false })
+    expect(stopped.status).toBe(200)
+  }
 })

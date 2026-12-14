@@ -6,12 +6,12 @@ templates:
   path: /templates/
 http:
   listeners:
+  # No `compat` resource: the legacy login is off. mas-cli and the admin API still mint tokens.
   - name: web
     resources:
     - name: discovery
     - name: human
     - name: oauth
-    - name: compat
     - name: graphql
     - name: assets
     binds:
@@ -77,6 +77,10 @@ experimental:
     expire_compat_sessions: true
     expire_oauth_sessions: true
     expire_user_sessions: true
+# Only the Tayet app gets a person's session: no device authorization grant (RFC 8628).
+oauth:
+  device_code_grant_enabled: false
+
 matrix:
   kind: synapse
   homeserver: tayet.local

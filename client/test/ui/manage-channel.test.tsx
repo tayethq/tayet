@@ -19,6 +19,7 @@ import { RateLimitedError } from '../../src/acl'
 import { ALL_ABILITIES, NO_ABILITIES } from '../support/narrow-shell'
 import { channelLabel } from '../support/channel-label'
 import { copy, fill } from '../support/copy'
+import { expectForwardTab, expectFieldWrap } from '../support/modal-tab'
 
 // Track U/U1+U2 (ADR-029): channel management is await-and-close. We drive useChat (via App) with a
 // fake ACL whose management verbs we control, and assert the wiring:
@@ -258,6 +259,26 @@ function makeAcl(
 afterEach(cleanup)
 
 describe('channel management — open + DM gating', () => {
+  it('wraps wide channel management and lets Tab reach the editable name', async () => {
+    const { acl } = makeAcl([eng])
+    const ui = render(<App acl={acl} onSignOut={() => {}} />)
+    const title = fill(copy.channel.manageNamed, { name: '#engineering' })
+    fireEvent.click(await ui.findByRole('button', { name: title }))
+    const dialog = within(await ui.findByRole('dialog', { name: title }))
+    const name = await dialog.findByRole('textbox', { name: 'Nome' })
+    const first = dialog.getByRole('button', { name: 'Fechar gerenciamento do canal' })
+    const last = dialog.getByRole('button', { name: 'Sair do canal' })
+
+    expect([first, last].some((control) => control.matches('input[type="radio"]'))).toBe(false)
+    last.focus()
+    expect(fireEvent.keyDown(last, { key: 'Tab' })).toBe(false)
+    expect(document.activeElement).toBe(first)
+    expect(fireEvent.keyDown(first, { key: 'Tab', shiftKey: true })).toBe(false)
+    expect(document.activeElement).toBe(last)
+    expectForwardTab(first, name)
+    expectFieldWrap(name, last)
+  })
+
   it('opens the panel from the header entry point, prefilled with name/topic', async () => {
     const { acl } = makeAcl([eng])
     const { findByRole, getByRole, getByLabelText } = render(<App acl={acl} onSignOut={() => {}} />)

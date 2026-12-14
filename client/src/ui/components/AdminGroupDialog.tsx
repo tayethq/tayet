@@ -113,7 +113,6 @@ export function AdminGroupDialog({ mode, groups, people, onSave, onClose }: {
     <Dialog
       size="gestao"
       className="admin-groups__dialog"
-      focus="field"
       busy={saving}
       title={group ? t('admin.groupEditTitle', { handle: group.handle }) : t('admin.groupCreate')}
       onClose={() => { if (!saving) onClose() }}

@@ -56,7 +56,7 @@ export interface AuditEntry {
   // Só em people.*: username de quem chamou, mxid do alvo. Nunca o email.
   actor?: string
   target?: string
-  group?: string // Opaque group id only.
+  group?: string // Well-formed group id only.
   kind?: 'member' | 'guest' | 'agent'
   step?: string // passo em que a operação parou
   completed?: string[] // passos que um reconvite completou

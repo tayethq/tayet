@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
 import { describe, it, expect, afterEach, vi } from 'vitest'
-import { render, cleanup, fireEvent, waitFor, within } from '@testing-library/react'
+import { render, cleanup, fireEvent, waitFor, within, act } from '@testing-library/react'
 import type { ComponentProps } from 'react'
 import { OrgAdmin } from '../../src/ui/components/OrgAdmin'
 import { LastAdminError, NotMemberError, OrgAccessDeniedError, PeopleUnavailableError } from '../../src/acl'
 import type { OrgAccess, Person, UserId } from '../../src/acl'
 import { findProtocolLeaksInText } from '@tayet/shared/leak-scan'
 import { copy, fill } from '../support/copy'
+import { expectForwardTab } from '../support/modal-tab'
 
 // A Admin da organização, fatias 1c e 1d (organization-admin.md §2.1–§2.3; ADR-118 dec. 4 a 6; PLANO-ADMIN §8.6,
 // forks C1–C9 e as emendas ao C1 e ao C5; §8.8, forks V1–V6). Os ids de fixture têm shape de protocolo de propósito: cruzam como key e
@@ -423,6 +424,34 @@ describe('confirms (§2.3 item 6), C5 com a emenda, C6', () => {
 })
 
 describe('diálogos movidos de "Sua conta"', () => {
+  it('wraps agent transfer from Transferir to the Para quem combobox', async () => {
+    const onPreviewAgentTransfer = vi.fn(async () => ({ stays: 1, leaves: 0 }))
+    const { ui } = mount({
+      onGetOrgAgents: async () => [{ agent: REL.user.id, operator: MARINA.user.id, conversations: 1, orphan: false }],
+      onPreviewAgentTransfer,
+      onTransferAgent: async () => ({ stays: 1, leaves: 0 }),
+    })
+    await ready(ui)
+    fireEvent.click(more(ui, 'Relatório diário'))
+    fireEvent.click(await ui.findByRole('menuitem', { name: 'Transferir' }))
+    const dialog = within(ui.getByRole('alertdialog'))
+    const first = dialog.getByRole('combobox', { name: 'Para quem' })
+    const last = dialog.getByRole('button', { name: 'Transferir' })
+    const cancel = dialog.getByRole('button', { name: 'Cancelar' })
+    act(() => first.focus())
+    fireEvent.mouseDown(within(dialog.getByRole('listbox')).getByText('Bruna Lima'))
+    expect(onPreviewAgentTransfer).toHaveBeenCalledWith(REL.user.id, BRUNA.user.id)
+    await waitFor(() => expect(last.hasAttribute('aria-disabled')).toBe(false))
+
+    expect([first, last].some((control) => control.matches('input[type="radio"]'))).toBe(false)
+    act(() => last.focus())
+    expect(fireEvent.keyDown(last, { key: 'Tab' })).toBe(false)
+    expect(document.activeElement).toBe(first)
+    expect(fireEvent.keyDown(first, { key: 'Tab', shiftKey: true })).toBe(false)
+    expect(document.activeElement).toBe(last)
+    expectForwardTab(first, cancel)
+  })
+
   it('"Adicionar agente" e "Editar" abrem o AgentDialog; "Remover" do agente abre o remove dele', async () => {
     const { ui } = mount()
     await ready(ui)

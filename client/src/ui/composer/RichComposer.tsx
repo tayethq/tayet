@@ -7,7 +7,7 @@ import type { Node as PMNode } from '@tiptap/pm/model'
 import { Placeholder } from '@tiptap/extensions'
 import Mention from '@tiptap/extension-mention'
 import type { SuggestionKeyDownProps, SuggestionOptions, SuggestionProps } from '@tiptap/suggestion'
-import type { AgentColor, AgentCommand, MentionGroup, MentionGroupId, User, UserId } from '@tayet/client'
+import type { AgentColor, AgentCommand, MentionGroup, MentionGroupId, SendOpts, User, UserId } from '@tayet/client'
 import { PaperPlane, List, Plus, At, Link, Check, Close, Edit, Reply, Users } from '../icons'
 import { Avatar, Dialog, Field, Button } from '../primitives'
 import { initialsOf } from '../author'
@@ -71,7 +71,7 @@ type SuggestState = {
 //
 // ADR-093 (Proposto), PLANO-AGENTES §0.3.24 item 3: o chip do comando é este mesmo nó com `command` (o nome,
 // sem a barra) e `hint` (a dica do manifesto) — atributos só do modelo, como id/label. Renderiza "/nome" e
-// achata em "/nome" no texto e no RichDoc; collectMentions não o conta como menção.
+// achata em "/nome" no texto e no RichDoc; a conversão exclui o comando da lista de menções.
 const TayetMention = Mention.extend({
   addAttributes() {
     return {
@@ -92,16 +92,7 @@ const TayetMention = Mention.extend({
   // `users` prop and the React picker state, so it cannot be a module-level constant.
 })
 
-// Percorre o doc juntando os UserId opacos dos nós de menção, dedupados. Alimenta o mentions do
-// onSend — a única saída do UserId (nunca via texto nem DOM).
-function collectMentions(editor: Editor): UserId[] {
-  const ids = new Set<UserId>()
-  editor.state.doc.descendants((node) => {
-    if (node.type.name === 'mention' && node.attrs.id && !node.attrs.command && !node.attrs.group) ids.add(node.attrs.id as UserId)
-  })
-  return [...ids]
-}
-
+// Unique group IDs for the outside-conversation warning.
 function collectGroups(editor: Editor): MentionGroupId[] {
   const ids = new Set<MentionGroupId>()
   editor.state.doc.descendants((node) => {
@@ -221,7 +212,7 @@ export function RichComposer({
   history,
 }: ComposerModeProps & {
   // `command`: the picked `/` command (ADR-093 dec. 7), handed as data with the body — absent otherwise.
-  onSend: (body: ComposeResult, mentions: UserId[], command?: ComposerCommand, groups?: MentionGroupId[]) => void
+  onSend: (body: ComposeResult, mentions: UserId[], command?: ComposerCommand, chips?: SendOpts['chips']) => void
   // Attachment: mesma assinatura do Composer. Ausente = sem botão de anexo (espelha o textarea, que
   // só mostra o + quando o call-site passa o handler). A UI nunca nomeia o msgtype (P1 — a ACL infere).
   onSendAttachment?: SendAttachment
@@ -567,13 +558,12 @@ export function RichComposer({
 
   // Submit the RICH body (ADR-051 PR-5): editorToComposeResult carries the plain fallback (getText,
   // one '\n' per block — the textarea's Shift+Enter contract) plus a RichDoc when formatted. Empty →
-  // no-op (both modes). In EDIT mode it hands the body to onSave (editMessage carries no mentions, so
-  // collectMentions is skipped); otherwise it sends and clears — the opaque mention UserIds ride
-  // collectMentions, never the body (P1).
+  // no-op. Edits flatten chips, while sends capture their ordered selections beside the body.
   const submit = (): void => {
     voice.clearNote()
     if (!editor) return
-    const body = editorToComposeResult(editor)
+    const chips: NonNullable<SendOpts['chips']> = []
+    const body = editorToComposeResult(editor, editing ? undefined : chips)
     if (!body.text) return
     if (inline) {
       onSave(body)
@@ -589,9 +579,8 @@ export function RichComposer({
     // "/nome"; mentions typed in the arguments stay mentions.
     const chip = commandOf(editor)
     const command = chip && commandTextSeparated(body.text, chip.name) ? chip : undefined
-    const mentions = collectMentions(editor)
-    const selectedGroups = collectGroups(editor)
-    if (selectedGroups.length) onSend(body, mentions, command, selectedGroups)
+    const mentions = [...new Set(chips.flatMap((selection) => 'user' in selection ? [selection.user] : []))]
+    if (chips.length) onSend(body, mentions, command, chips)
     else if (command) onSend(body, mentions, command)
     else onSend(body, mentions)
     editor.commands.clearContent()
@@ -1103,9 +1092,9 @@ export function RichComposer({
     const n = group.members.filter((member) => !activeMemberIds?.has(member)).length
     return n > 0 ? [<div key={id}>{t('composer.groupOutside', { n, handle: group.handle })}</div>] : []
   }) : []
-  const groupWarning = outsideLines.length > 0 ? (
+  const groupWarning = (
     <div className="composer__group-warning" role="status">{outsideLines}</div>
-  ) : null
+  )
 
   // ── The narrow window (workspace.md §23.7 items 1, 2 and 5; PLANO-MOBILE §0.15). One line inside the card:
   // attach (+) · field · "Aa" · send (primary, icon only); no mention button. Above the line, inside the card,

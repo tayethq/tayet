@@ -1,5 +1,5 @@
 import type { SendAttachment } from '../composer/VoiceComposer'
-import type { AgentColor, AgentCommand, MentionGroup, MentionGroupId, User, UserId } from '@tayet/client'
+import type { AgentColor, AgentCommand, MentionGroup, SendOpts, User, UserId } from '@tayet/client'
 import type { ComposeResult } from '../compose'
 import { RichComposer, type ComposerCommand, type ComposerModeProps } from '../composer/RichComposer'
 
@@ -22,7 +22,7 @@ export function Composer({
   placeholder,
   ...mode
 }: ComposerModeProps & {
-  onSend: (body: ComposeResult, mentions: UserId[], command?: ComposerCommand, groups?: MentionGroupId[]) => void
+  onSend: (body: ComposeResult, mentions: UserId[], command?: ComposerCommand, chips?: SendOpts['chips']) => void
   onSendAttachment?: SendAttachment
   voiceScope?: string
   // The channel's members, for the @-mention picker (ADR-037 M2b). Optional — a mount without it

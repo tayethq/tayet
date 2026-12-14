@@ -1,4 +1,5 @@
 import { Fragment, type ReactNode } from 'react'
+import { PersonMention } from './PersonMention'
 import type { RichDoc, RichBlock, RichInline } from '@tayet/client'
 
 // Structural renderer for the domain's RichDoc (ADR-012, Opção C). It maps the BOUNDED node set to
@@ -10,7 +11,7 @@ import type { RichDoc, RichBlock, RichInline } from '@tayet/client'
 // and outbound hrefs, but the renderer is the last line — a link node from any source is re-checked.
 const SAFE_HREF = /^(https?:|mailto:)/i
 
-type MentionRenderer = (node: Extract<RichInline, { t: 'mention' }>, key: number) => ReactNode
+type MentionRenderer = (node: Extract<RichInline, { group: unknown }>, key: number) => ReactNode
 
 function renderInline(nodes: RichInline[], mention?: MentionRenderer): ReactNode {
   return nodes.map((n, i) => {
@@ -40,6 +41,7 @@ function renderInline(nodes: RichInline[], mention?: MentionRenderer): ReactNode
           </code>
         )
       case 'mention':
+        if ('ref' in n) return <PersonMention key={i} label={n.label} />
         return mention ? mention(n, i) : <Fragment key={i}>@{n.handle}</Fragment>
       case 'link': {
         const inner = renderInline(n.children, mention)

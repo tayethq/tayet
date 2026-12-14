@@ -6,8 +6,8 @@ import type { MentionGroupId } from './ids'
 // acl/internal/rich-text.ts; this file only declares the shape that crosses the barrel.
 //
 // The node set is BOUNDED on purpose: a new node (table, spoiler) is a coordinated
-// extension (type + parser + serializer + gate), never an ad-hoc addition. The group mention node (ADR-127) is assembled on
-// read by the ACL and never comes from formatted_body.
+// extension (type + parser + serializer + gate), never an ad-hoc addition. Mention nodes are
+// assembled at the content boundary (ADR-127/130). A person ref is local to its message.
 //
 // Why structured (not an HTML string in the domain): the renderer consumes RichDoc
 // STRUCTURALLY — there is no dangerouslySetInnerHTML anywhere, so XSS is impossible by
@@ -23,6 +23,7 @@ export type RichInline =
   | { t: 'code'; text: string } // inline code
   | { t: 'link'; href: string; children: RichInline[] }
   | { t: 'mention'; group: MentionGroupId; handle: string }
+  | { t: 'mention'; ref: number; label: string }
 
 // Block-level content. `ul`/`ol` items are themselves lists of blocks (a list item may hold
 // paragraphs). `codeblock` is verbatim text with an optional language hint.

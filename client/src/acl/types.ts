@@ -194,8 +194,10 @@ export interface SendOpts {
   // emite `m.mentions: { user_ids }` no conteúdo — mxid/`m.mentions` NUNCA cruzam o barrel (P1).
   // Ortogonal ao conteúdo E à relação: combina com thread/replyTo (uma msg em thread pode mencionar).
   mentions?: UserId[]
-  // ADR-127: opaque groups selected in the composer. The ACL resolves and expands them.
-  groups?: MentionGroupId[]
+  // ADR-130: the ordered selections addressed by outgoing rich mention nodes.
+  chips?: Array<{ user: UserId } | { group: MentionGroupId }>
+  // Fires only when this attempt leaves a failed local echo.
+  onFailed?: (id: MessageId) => void
   // ADR-093 (Proposto): the `/` command this message invokes — the agent (an opaque UserId) and the
   // command's name, without the slash. The text starts with "/name" (followed by the end or whitespace; the
   // arguments are the rest). The command implies the mention: the ACL adds the agent to the mentions.

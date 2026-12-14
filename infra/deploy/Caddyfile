@@ -70,6 +70,11 @@ auth.{$TAYET_DOMAIN} {
         root * /srv/mas-templates/_generated/fonts
         file_server
     }
+    # Only the Tayet app gets a person's session: dynamic client registration is refused here,
+    # since MAS 1.27 has no setting that turns it off. Discovery still advertises the endpoint.
+    handle /oauth2/registration {
+        respond 404
+    }
     handle {
         reverse_proxy mas:8080
     }

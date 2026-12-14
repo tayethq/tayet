@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { EventType, MatrixEvent, Room, RoomStateEvent } from 'matrix-js-sdk'
+import { EventType, MatrixError, MatrixEvent, Room, RoomStateEvent } from 'matrix-js-sdk'
 import { brandChannelId } from '@tayet/shared/internal'
 import { MatrixGateway } from '../src/acl/internal/matrix-client'
 import type { AclTelemetry, ChannelAbilities, DomainEvent } from '../src/acl'
@@ -89,13 +89,26 @@ function makeRoom(client: unknown, spec: RoomSpec): Room {
 
 function harness(specs: RoomSpec[], direct: Record<string, string[]> = {}) {
   const rooms: Room[] = []
-  const listeners = new Map<string, (...args: unknown[]) => void>()
+  const listeners = new Map<string, Set<(...args: unknown[]) => void>>()
+  const emit = (type: string, args: unknown[]) => [...(listeners.get(type) ?? [])].forEach((handler) => handler(...args))
+  // The server's answer, and the echo the sync brings back into the room's state (on by default; a test turns it off
+  // to hold the echo, or releases a held one with `deliver`).
+  const control = { echo: true, held: [] as MatrixEvent[] }
+  const deliver = (event: MatrixEvent) => rooms.find((r) => r.roomId === event.getRoomId())!.currentState.setStateEvents([event])
   const sendStateEvent = vi.fn<(
     roomId: string, type: EventType, content: Record<string, unknown>, key: string, opts: { abortSignal: AbortSignal },
-  ) => Promise<void>>(async () => {})
+  ) => Promise<{ event_id: string }>>(async (roomId, type, content, key) => {
+    const event = state(roomId, type, content, key, ME)
+    if (control.echo) deliver(event)
+    else control.held.push(event)
+    return { event_id: event.getId()! }
+  })
   const client = {
-    on: (type: string, handler: (...args: unknown[]) => void) => listeners.set(type, handler),
-    off: (type: string) => listeners.delete(type),
+    on: (type: string, handler: (...args: unknown[]) => void) => {
+      if (!listeners.has(type)) listeners.set(type, new Set())
+      listeners.get(type)!.add(handler)
+    },
+    off: (type: string, handler: (...args: unknown[]) => void) => listeners.get(type)?.delete(handler),
     stopClient: () => {},
     getCrypto: () => undefined,
     sendStateEvent,
@@ -115,10 +128,10 @@ function harness(specs: RoomSpec[], direct: Record<string, string[]> = {}) {
   const internal = gateway as unknown as { wireEvents: (c: unknown) => void; powerLevelRooms: Set<string> }
   internal.wireEvents(client)
   for (const room of rooms) {
-    room.currentState.on(RoomStateEvent.Events, (...args) => listeners.get(RoomStateEvent.Events)?.(...args))
-    room.currentState.on(RoomStateEvent.Update, (...args) => listeners.get(RoomStateEvent.Update)?.(...args))
+    room.currentState.on(RoomStateEvent.Events, (...args) => emit(RoomStateEvent.Events, args))
+    room.currentState.on(RoomStateEvent.Update, (...args) => emit(RoomStateEvent.Update, args))
   }
-  return { gateway, rooms, sendStateEvent, internal, abilities: (roomId: string) => gateway.getChannelAbilities(brandChannelId(roomId)) }
+  return { gateway, rooms, sendStateEvent, control, deliver, internal, abilities: (roomId: string) => gateway.getChannelAbilities(brandChannelId(roomId)) }
 }
 
 describe('ADR-115 dec. 1 — getChannelAbilities', () => {
@@ -286,6 +299,7 @@ describe('setting channel posting', () => {
         },
       },
     })
+    const synced = h.roomState.getStateEvents(EventType.RoomPowerLevels, '')!
     const before = structuredClone(h.content())
     await h.gateway.setChannelPosting(POSTING_ID, posting)
     expect(h.sendStateEvent).toHaveBeenCalledExactlyOnceWith(POSTING_ROOM, EventType.RoomPowerLevels, {
@@ -297,7 +311,7 @@ describe('setting channel posting', () => {
         [EventType.RoomPowerLevels]: 100,
       },
     }, '', { abortSignal: expect.any(AbortSignal) })
-    expect(h.content()).toEqual(before)
+    expect(synced.getContent()).toEqual(before)
   })
 
   it.each(['admins', 'everyone'] as const)('does not write when %s is already live', async (posting) => {
@@ -319,8 +333,8 @@ describe('setting channel posting', () => {
       const h = postingRoom()
       h.sendStateEvent.mockImplementationOnce(() => new Promise(() => {}))
       const result = expect(h.gateway.setChannelPosting(POSTING_ID, 'admins')).rejects.toThrow('deadline')
-      const signal = h.sendStateEvent.mock.calls[0]?.[4].abortSignal
       await vi.advanceTimersByTimeAsync(14_999)
+      const signal = h.sendStateEvent.mock.calls[0]?.[4].abortSignal
       expect(signal?.aborted).toBe(false)
       await vi.advanceTimersByTimeAsync(1)
       await result
@@ -365,5 +379,196 @@ describe('posting updates from synced state', () => {
     h.updatePower({ ...h.content(), events_default: 50 })
     expect(onEvent).not.toHaveBeenCalled()
     expect(h.internal.powerLevelRooms.size).toBe(0)
+  })
+})
+
+// PLANO-CAPACIDADE §8.5 (BG3): one writer of a room's power levels. setRole and setChannelPosting each write the whole
+// map; a second write sent before the first one's echo used to start from the local state and erase the first.
+describe('the single power levels writer', () => {
+  const PEER_A = `@u-pessoaaxyz2:${DOMAIN}`
+  const PEER_B = `@u-pessoabxyz2:${DOMAIN}`
+  const promote = (h: ReturnType<typeof postingRoom>, user: string) =>
+    h.gateway.setRole(POSTING_ID, user as never, 'admin')
+  const sent = (h: ReturnType<typeof postingRoom>, n: number) => h.sendStateEvent.mock.calls[n]?.[2]
+
+  it('resolves only once the written event reaches the local state', async () => {
+    const h = postingRoom({ myLevel: 100 })
+    h.control.echo = false
+    let done = false
+    const write = promote(h, PEER_A).then(() => (done = true))
+    await vi.waitFor(() => expect(h.sendStateEvent).toHaveBeenCalledTimes(1))
+    await Promise.resolve()
+    expect(done).toBe(false)
+    h.deliver(h.control.held.shift()!)
+    await write
+    expect(h.content().users).toMatchObject({ [PEER_A]: 50 })
+  })
+
+  it('two promotions in a row: the second write carries both', async () => {
+    const h = postingRoom({ myLevel: 100 })
+    h.control.echo = false
+    const first = promote(h, PEER_A)
+    const second = promote(h, PEER_B)
+    await vi.waitFor(() => expect(h.sendStateEvent).toHaveBeenCalledTimes(1))
+    // One at a time per room: the second waits for the first one's echo.
+    expect(h.sendStateEvent).toHaveBeenCalledTimes(1)
+    h.deliver(h.control.held.shift()!)
+    await first
+    await vi.waitFor(() => expect(h.sendStateEvent).toHaveBeenCalledTimes(2))
+    expect(sent(h, 1)?.users).toMatchObject({ [CREATOR]: 100, [ME]: 100, [PEER_A]: 50, [PEER_B]: 50 })
+    h.deliver(h.control.held.shift()!)
+    await second
+    expect(h.content().users).toMatchObject({ [PEER_A]: 50, [PEER_B]: 50 })
+  })
+
+  it('a promotion then a posting change: the posting write keeps the promotion', async () => {
+    const h = postingRoom({ myLevel: 100 })
+    h.control.echo = false
+    const role = promote(h, PEER_A)
+    const posting = h.gateway.setChannelPosting(POSTING_ID, 'admins')
+    await vi.waitFor(() => expect(h.sendStateEvent).toHaveBeenCalledTimes(1))
+    h.deliver(h.control.held.shift()!)
+    await role
+    await vi.waitFor(() => expect(h.sendStateEvent).toHaveBeenCalledTimes(2))
+    expect(sent(h, 1)).toMatchObject({ events_default: 50, users: { [PEER_A]: 50 } })
+    h.deliver(h.control.held.shift()!)
+    await posting
+  })
+
+  it('two promotions with no echo: the first misses the deadline, the second still starts from it', async () => {
+    vi.useFakeTimers()
+    try {
+      const h = postingRoom({ myLevel: 100 })
+      h.control.echo = false
+      const first = expect(promote(h, PEER_A)).rejects.toThrow('deadline')
+      const second = promote(h, PEER_B)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(h.sendStateEvent).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(15_000)
+      await first
+      await vi.advanceTimersByTimeAsync(0)
+      expect(h.sendStateEvent).toHaveBeenCalledTimes(2)
+      expect(sent(h, 1)?.users).toMatchObject({ [PEER_A]: 50, [PEER_B]: 50 })
+      h.deliver(h.control.held.pop()!)
+      await second
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('past a missed deadline, a later write still starts from the content written', async () => {
+    vi.useFakeTimers()
+    try {
+      const h = postingRoom({ myLevel: 100 })
+      h.control.echo = false
+      const first = expect(promote(h, PEER_A)).rejects.toThrow('deadline')
+      await vi.advanceTimersByTimeAsync(15_000)
+      await first
+      const posting = h.gateway.setChannelPosting(POSTING_ID, 'admins')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(sent(h, 1)).toMatchObject({ events_default: 50, users: { [PEER_A]: 50 } })
+      h.deliver(h.control.held.pop()!)
+      await posting
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('once the written event is in the room, a newer write by someone else is the base', async () => {
+    const h = postingRoom({ myLevel: 100 })
+    await promote(h, PEER_A)
+    h.updatePower({ ...h.content(), users: { ...h.content().users, [PEER_A]: 0 } })
+    await promote(h, PEER_B)
+    expect(sent(h, 1)?.users).toMatchObject({ [PEER_A]: 0, [PEER_B]: 50 })
+  })
+
+  // §8.5 RM2: a 429 waits the time the server gave and tries again, within the same deadline.
+  const limited = (retryAfterMs: number) =>
+    new MatrixError({ errcode: 'M_LIMIT_EXCEEDED', error: 'Too Many Requests', retry_after_ms: retryAfterMs }, 429)
+
+  it('a 429 with a short wait, then success: resolves with the right content, rebuilt from the newest', async () => {
+    vi.useFakeTimers()
+    try {
+      const h = postingRoom({ myLevel: 100 })
+      h.sendStateEvent.mockRejectedValueOnce(limited(2_000))
+      let done = false
+      const write = promote(h, PEER_A).then(() => (done = true))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(h.sendStateEvent).toHaveBeenCalledTimes(1)
+      // Someone else's write lands while this one waits: the retry starts from it.
+      h.updatePower({ ...h.content(), events_default: 50 })
+      await vi.advanceTimersByTimeAsync(1_999)
+      expect(h.sendStateEvent).toHaveBeenCalledTimes(1)
+      expect(done).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      await write
+      expect(h.sendStateEvent).toHaveBeenCalledTimes(2)
+      expect(sent(h, 1)).toMatchObject({ events_default: 50, users: { [PEER_A]: 50 } })
+      expect(h.content()).toMatchObject({ events_default: 50, users: { [PEER_A]: 50 } })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a 429 whose wait runs past the deadline rejects with it, without waiting', async () => {
+    vi.useFakeTimers()
+    try {
+      const h = postingRoom({ myLevel: 100 })
+      const refusal = limited(15_000)
+      h.sendStateEvent.mockRejectedValueOnce(refusal)
+      const write = expect(promote(h, PEER_A)).rejects.toBe(refusal)
+      await vi.advanceTimersByTimeAsync(0)
+      await write
+      expect(h.sendStateEvent).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a 429 with no time rejects with it', async () => {
+    const h = postingRoom({ myLevel: 100 })
+    const refusal = new MatrixError({ errcode: 'M_LIMIT_EXCEEDED', error: 'Too Many Requests' }, 429)
+    h.sendStateEvent.mockRejectedValueOnce(refusal)
+    await expect(promote(h, PEER_A)).rejects.toBe(refusal)
+    expect(h.sendStateEvent).toHaveBeenCalledTimes(1)
+  })
+
+  it('the retries share one deadline: a wait that fits alone but not after the first rejects', async () => {
+    vi.useFakeTimers()
+    try {
+      const h = postingRoom({ myLevel: 100 })
+      const second = limited(6_000)
+      h.sendStateEvent.mockRejectedValueOnce(limited(9_000)).mockRejectedValueOnce(second)
+      const write = expect(promote(h, PEER_A)).rejects.toBe(second)
+      await vi.advanceTimersByTimeAsync(9_000)
+      await write
+      expect(h.sendStateEvent).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('the room queue still works after a 429 absorbed and a 429 rejected', async () => {
+    vi.useFakeTimers()
+    try {
+      const h = postingRoom({ myLevel: 100 })
+      const refusal = limited(20_000)
+      // Calls in order: A limited, A again (accepted), B limited past the deadline, the posting (accepted).
+      const accept = h.sendStateEvent.getMockImplementation()!
+      h.sendStateEvent.mockRejectedValueOnce(limited(1_000)).mockImplementationOnce(accept).mockRejectedValueOnce(refusal)
+      const first = promote(h, PEER_A)
+      const second = expect(promote(h, PEER_B)).rejects.toBe(refusal)
+      const posting = h.gateway.setChannelPosting(POSTING_ID, 'admins')
+      await vi.advanceTimersByTimeAsync(1_000)
+      await first
+      await second
+      await vi.advanceTimersByTimeAsync(0)
+      await posting
+      expect(h.sendStateEvent).toHaveBeenCalledTimes(4)
+      expect(h.content()).toMatchObject({ events_default: 50, users: { [PEER_A]: 50 } })
+      expect(h.content().users?.[PEER_B]).toBeUndefined()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

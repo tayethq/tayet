@@ -60,6 +60,9 @@ export { safeHref } from './href'
 // ADR-094 (Proposto) dec. 7: the most others a group conversation can hold (the opener not counted).
 export { GROUP_MAX_OTHERS } from './conversation'
 
+// PLANO-CAPACIDADE §8.5 (BG2): the most people a channel is created with (its creator not counted).
+export { CHANNEL_CREATE_MAX_MEMBERS } from './conversation'
+
 // ADR-096 (Proposto) dec. 2: the open data export format, v1 — types, the incremental builder, the
 // manifest reader and the attachment file-name rule. Public description: EXPORT-FORMAT.md.
 export {
@@ -120,6 +123,7 @@ export {
   LogoFormatError,
   LogoTooLargeError,
   NameInUseError,
+  TooManyMembersError,
   NotMemberError,
   NotOperatorError,
   OperatesAgentsError,

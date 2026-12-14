@@ -1,16 +1,14 @@
-// Minimal focus trap shared by every modal overlay that reuses the scrim (the U2 confirm dialog and
-// add-member picker, the U3 compose dialog): Esc closes; Tab/Shift+Tab cycle within the dialog's
-// enabled controls. Kept dependency-free so each overlay just wires onKeyDown to this with its own
-// ref + close. Lifted verbatim from ChannelManagementPanel (Track U/U3, F-picker) — behaviour-
-// preserving: the U2 suite is its falsification. `selector` names what the cycle walks: buttons by default;
-// a sheet with fields (the link sheet, PLANO-MOBILE §0.15) walks its fields too.
+// Shared modal focus trap. Esc closes the overlay. Tab and Shift+Tab wrap between the last and
+// first tabbable descendants in DOM order, leaving interior navigation to the browser.
 export const TRAP_BUTTONS = 'button:not([disabled])'
-export const TRAP_FIELDS = 'input:enabled,button:enabled'
+export const TRAP_TABBABLE =
+  ':is(button,input,textarea,select,a[href],[tabindex]):not(:disabled,input[type="hidden"],[tabindex="-1"])'
+
 export function trapFocusKeyDown(
   e: React.KeyboardEvent,
   root: HTMLElement | null,
   onEscape: () => void,
-  selector: string = TRAP_BUTTONS,
+  selector: string = TRAP_TABBABLE,
 ): void {
   if (e.key === 'Escape') {
     e.stopPropagation()

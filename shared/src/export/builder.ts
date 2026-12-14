@@ -89,7 +89,7 @@ function canonicalInline(n: RichInline): RichInline {
     case 'strike':
       return { t: n.t, children: n.children.map(canonicalInline) }
     case 'mention':
-      return { t: 'text', text: '@' + n.handle }
+      return { t: 'text', text: '@' + ('ref' in n ? n.label : n.handle) }
     case 'link':
       return { t: 'link', href: n.href, children: n.children.map(canonicalInline) }
   }

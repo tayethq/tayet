@@ -262,8 +262,11 @@ describe('send with a command (ADR-093 dec. 7, §0.3.24 item 4)', () => {
     await key(dom, 'Enter')
     await key(dom, 'Enter')
     expect(spy).toHaveBeenCalledTimes(1)
-    const [body, mentions, command] = spy.mock.calls[0]!
-    expect(body).toEqual({ text: '/status semana com @Rafael Souza' })
+    const [body, mentions, command, chips] = spy.mock.calls[0]!
+    expect(body).toMatchObject({ text: '/status semana com @Rafael Souza', rich: [{ t: 'p', children: expect.arrayContaining([
+      { t: 'mention', ref: 0, label: 'Rafael Souza' },
+    ]) }] })
+    expect(chips).toEqual([{ user: rafael.id }])
     expect(mentions).toEqual([rafael.id])
     expect(command).toEqual({ agent: publish.id, name: 'status' })
     expect(editor.isEmpty).toBe(true)

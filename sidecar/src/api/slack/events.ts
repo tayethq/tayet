@@ -25,6 +25,7 @@
 import type { BusEntry } from '../bus'
 import type { ApiEvent, ApiMe, ApiMessage } from '../contract'
 import { slackEventToken } from '../ids'
+import { slackMentionMode } from '../internal'
 import type { ReadFacade } from '../../core/read'
 import type { SlackChannelType, SlackEvent, SlackEventCallback, SlackMessageEvent } from './contract'
 import { nameOf } from './emoji'
@@ -141,7 +142,7 @@ export function createSlackEvents(opts: SlackEventsOptions): SlackEvents {
     if (stopped) return
     const me = await opts.me()
     const bot = read.bot()
-    const view: MessageView = { me: me.id, text: (m) => richToMrkdwn(m.text, m.rich, m.mentions ?? [], { person }), reaction: nameOf, base: opts.baseUrl?.() ?? null }
+    const view: MessageView = { me: me.id, text: (m) => richToMrkdwn(m.text, m.rich, m.mentions ?? [], { person }, slackMentionMode(m)), reaction: nameOf, base: opts.baseUrl?.() ?? null }
     if (entry.event.type === 'approval.answered') {
       if (opts.answered !== undefined) await opts.answered(entry.event, me, bot, view)
       return

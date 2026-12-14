@@ -72,11 +72,23 @@ limit_profile_requests_to_users_who_share_rooms: true
 # keyed no CONVIDADO (0.003/s, burst 5) — a partir do 6º canal cifrado da org na
 # janela, o convite falharia e o fail-open nasceria sem cobertura, silenciosamente
 # (falsificado na PR-4: bob {} e cofre M_LIMIT_EXCEEDED no mesmo instante). Valores
-# pinados como decisão, não herdados; per_room/per_issuer intocados (a proteção
-# emissor→humanos permanece).
+# pinados como decisão, não herdados. O F9 deixou per_room/per_issuer intocados (padrão
+# do Synapse: burst 10); o PLANO-CAPACIDADE §8.5 os pinou (BG1): o per_room é o que
+# segurava o canal com mais de 10 membros, porque o convite em lote da criação conta
+# inteiro nele (400 acima de 10); o per_issuer vai junto, pelo mesmo motivo do lote.
+# Servidor de empresa, com pessoas conhecidas: rajada de 100 a 1/s. O teto de 99 na
+# criação (BG2) deixa a vaga do convite da custódia, que também conta no per_room.
+# Adicionar pessoas uma a uma pelo painel esbarra no rc_message de quem adiciona, que
+# fica no padrão pelo ADR-120 (§8.5 RM1).
 rc_invites:
   per_user:
     per_second: 5
+    burst_count: 100
+  per_room:
+    per_second: 1
+    burst_count: 100
+  per_issuer:
+    per_second: 1
     burst_count: 100
 
 # ADR-057 dec. 2 / PLANO-CRIPTO-COBERTURA F10: o cofre joina toda sala cifrada (F2) e
