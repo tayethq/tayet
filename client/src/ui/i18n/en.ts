@@ -546,7 +546,7 @@ export const en: Catalog = {
     command: 'Command',
     copy: 'Copy',
     copyCredentialOnly: 'Copy only the credential',
-    nodeRequirement: 'Requires Node.js 22 or newer.',
+    nodeRequirement: 'Requires Node.js 24 or newer.',
     createdIntro:
       'Run this command on the machine where the agent will work. Then add it to the conversations where it should act.',
     reissuedIntro: "The previous credential doesn't work anymore. Restart the agent with this command.",

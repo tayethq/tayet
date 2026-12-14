@@ -110,10 +110,10 @@ MAS_IMAGE="ghcr.io/element-hq/matrix-authentication-service@sha256:085e37263957b
 # (busybox/alpine seriam dependência nova). Se o digest do compose mudar, atualize aqui.
 SYNAPSE_IMAGE="ghcr.io/element-hq/synapse@sha256:e98ab72138d90fa8b8876c6421fe78a9fdb181c0d7cc690ad740e5173e0c65e6"
 
-# Imagem do agente (node:22-bookworm-slim) — MESMO digest dos serviços escrow e agent do
+# Imagem do agente (node:24-trixie-slim) — MESMO digest dos serviços escrow e agent do
 # compose.yaml. Usada no `build` (npm ci das deps do agente DENTRO da imagem de runtime: deps
 # Linux-nativas, sem depender do Node do host) e nos shells efêmeros sobre o volume do agente.
-AGENT_IMAGE="node@sha256:e9f565d32859f0cbfb52125eafe8be39390f24dac302dc3cdf566e8ba3ab21ee"
+AGENT_IMAGE="node@sha256:dba4ec110a0d6a2f5c030319586a231e634325e344b80577e25f9cbf303aa6f7"
 # AGENT_VOLUME ("<projeto>_agentdata") deriva do nome do projeto, resolvido com o domínio (abaixo).
 
 # Variante A (§0.3): a config principal + a seção de secrets, mescladas via `--config`

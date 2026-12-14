@@ -8,7 +8,7 @@ append-only audit log of each call. It holds no organization key and has no runt
 
 ## Running
 
-Requires Node 22+ (it runs from source with native type stripping; there is no build step).
+Requires Node 24+ (it runs from source with native type stripping; there is no build step).
 
 ```bash
 npm ci

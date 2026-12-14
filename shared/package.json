@@ -6,7 +6,7 @@
   "description": "Tayet shared library: domain types, read translation and the protocol-leak scanner, consumed by the client and the sidecar (ADR-088).",
   "license": "BUSL-1.1",
   "engines": {
-    "node": ">=22.0.0",
+    "node": ">=24.0.0",
     "npm": ">=12.0.0"
   },
   "exports": {

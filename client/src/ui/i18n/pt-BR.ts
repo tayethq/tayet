@@ -593,7 +593,7 @@ export const ptBR = {
     command: 'Comando',
     copy: 'Copiar',
     copyCredentialOnly: 'Copiar só a credencial',
-    nodeRequirement: 'Precisa do Node.js 22 ou mais recente.',
+    nodeRequirement: 'Precisa do Node.js 24 ou mais recente.',
     createdIntro: 'Rode este comando na máquina em que o agente vai trabalhar. Depois, adicione-o às conversas em que ele deve atuar.',
     reissuedIntro: 'A credencial anterior já não funciona. Reinicie o agente com este comando.',
     // gerado (account-access.md §18.4 item 3), com a intro do L3 (PLANO-ADMIN §8.13).

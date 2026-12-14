@@ -25,7 +25,7 @@ Operating a running deployment is covered in [`infra/deploy/README.md`](infra/de
 
 ## If you are changing the code
 
-- You need Node 22 or newer. Run `npm ci` inside the package you are changing. `client/` and
+- You need Node 24 or newer. Run `npm ci` inside the package you are changing. `client/` and
   `sidecar/` link `shared/` from the same checkout, so work in a full clone.
 - The checks of a package, run inside it: `npm run typecheck`, `npm run lint` and `npm test`.
   `client/` also has `npm run lint:css` and `npm run build`; `sidecar/` also has `npm run build`.

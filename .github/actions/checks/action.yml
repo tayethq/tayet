@@ -27,7 +27,7 @@ runs:
         } >> "$GITHUB_ENV"
     - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
       with:
-        node-version: 22
+        node-version: 24
     # npm pin (PLANO-RELEASE-PUBLICA §8.51): the tool cache falls back to an older npm on each Node patch.
     - shell: bash
       run: npm i -g npm@12.2.1 && npm --version

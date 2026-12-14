@@ -74,7 +74,7 @@ The step-by-step guide, from DNS and the Google OAuth client to backup and resto
 
 ## Development
 
-You need Node 22+. Run `npm ci` inside `client/`, `escrow/`, `agent/`, `shared/`, `sidecar/`,
+You need Node 24+. Run `npm ci` inside `client/`, `escrow/`, `agent/`, `shared/`, `sidecar/`,
 `push/` or `org/`. `escrow/`, `agent/`, `push/` and `org/` are standalone; `client/` and `sidecar/` link `shared/` from the same checkout
 (`file:../shared`), so clone the whole tree. `infra/dev-stack/` brings up the local stack for
 integration work; without it, integration suites skip.

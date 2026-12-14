@@ -9,7 +9,7 @@ The agent belongs to its operator, the person who created it: it joins a convers
 its operator adds it. An invitation from anyone else is declined (the agent leaves the room at once,
 and its log shows `invite-refused`).
 
-You need Node.js 22 or newer.
+You need Node.js 24 or newer.
 
 ## Run it
 

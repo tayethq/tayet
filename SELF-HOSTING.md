@@ -43,7 +43,7 @@ On the server:
 - `git`
 - Docker Engine with the Compose plugin
 - `htpasswd` (Debian/Ubuntu: `apt-get install apache2-utils`)
-- Node.js 22 or newer, with `npm` (the web client is built on the server)
+- Node.js 24 or newer, with `npm` (the web client is built on the server)
 - `openssl`, `curl`, `sha256sum`
 
 Check:

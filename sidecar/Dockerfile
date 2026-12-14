@@ -2,8 +2,8 @@
 # installed globally. Build context = this directory with `tayet-agent.tgz` from `npm pack` (the
 # release workflow and the local probe both make it). The credential comes only from the environment
 # (TAYET_AGENT_TOKEN); no port is published by default.
-# Base: node:22-bookworm-slim, pinned to the digest of infra/deploy/compose.yaml.
-FROM node@sha256:e9f565d32859f0cbfb52125eafe8be39390f24dac302dc3cdf566e8ba3ab21ee
+# Base: node:24-trixie-slim, pinned to the digest of infra/deploy/compose.yaml.
+FROM node@sha256:dba4ec110a0d6a2f5c030319586a231e634325e344b80577e25f9cbf303aa6f7
 
 ENV NODE_ENV=production
 COPY tayet-agent.tgz /tmp/tayet-agent.tgz

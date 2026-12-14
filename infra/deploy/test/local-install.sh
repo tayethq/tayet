@@ -7,7 +7,7 @@
 #   bash infra/deploy/test/local-install.sh --keep   # idem, sem derrubar no fim (a stack e <árvore> ficam)
 #
 # Rodado à mão, no checkout principal (a stack não sobe em worktree), em detached no commit a provar. Não
-# entra no CI. Pede docker, htpasswd, curl, node (o do client: Node 22, npm via npx) e o Chromium do
+# entra no CI. Pede docker, htpasswd, curl, node (o do client: Node 24, npm via npx) e o Chromium do
 # Playwright já instalado na máquina.
 #
 # Domínio empresa.test, projeto compose tayet-local, portas 28008 (loopback do Synapse), 28080 e 28443.

@@ -17,7 +17,7 @@ nothing raw crosses it, and that is enforced by lint and negative tests, not by 
 
 ## Scripts
 
-Requires Node 22+. Install with `npm ci` (needs `../shared` in the same checkout).
+Requires Node 24+. Install with `npm ci` (needs `../shared` in the same checkout).
 
 | Script | What it does |
 |---|---|

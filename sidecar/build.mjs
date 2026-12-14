@@ -35,7 +35,7 @@ export function options(entry, outfile) {
     bundle: true,
     platform: 'node',
     format: 'esm',
-    target: 'node22',
+    target: 'node24',
     external: EXTERNAL,
     banner: { js: '#!/usr/bin/env node' },
     logLevel: 'warning',

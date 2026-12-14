@@ -415,9 +415,10 @@ function rateLimitWaitMs(err: unknown): number | undefined {
 // Read an attachment's bytes. Browsers implement Blob.arrayBuffer() (the normal path); jsdom
 // (the DOM-gate environment) does not, but DOES implement FileReader — environment shim only,
 // no behavior difference.
-async function fileBytes(file: File | Blob): Promise<Uint8Array> {
+// Both paths view the whole ArrayBuffer (offset 0, full length): `.buffer` is exactly the bytes read.
+async function fileBytes(file: File | Blob): Promise<Uint8Array<ArrayBuffer>> {
   if (typeof file.arrayBuffer === 'function') return new Uint8Array(await file.arrayBuffer())
-  return await new Promise<Uint8Array>((resolve, reject) => {
+  return await new Promise<Uint8Array<ArrayBuffer>>((resolve, reject) => {
     const reader = new FileReader()
     reader.onload = () => resolve(new Uint8Array(reader.result as ArrayBuffer))
     reader.onerror = () => reject(reader.error ?? new Error('could not read attachment bytes'))
@@ -6409,7 +6410,9 @@ export class MatrixGateway {
         rawResponseBody: true,
         ...(signal && { abortSignal: signal }),
       })
-      bytes = await blob.arrayBuffer()
+      // Read through fileBytes: under jsdom (the DOM gate), Node 24's fetch builds this Blob from the
+      // global Blob, which is jsdom's and has no arrayBuffer(); the browser takes the arrayBuffer() path.
+      bytes = (await fileBytes(blob)).buffer
     } catch (err) {
       failure = err
     }

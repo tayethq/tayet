@@ -6,7 +6,7 @@
   "description": "Tayet web client: the protocol-hiding chat UI over a domain-only ACL barrel.",
   "license": "BUSL-1.1",
   "engines": {
-    "node": ">=22.0.0",
+    "node": ">=24.0.0",
     "npm": ">=12.0.0"
   },
   "scripts": {

@@ -78,7 +78,7 @@ O passo a passo, do DNS e do OAuth client do Google até o backup e o restore, e
 
 ## Desenvolvimento
 
-Você precisa de Node 22+. Rode `npm ci` dentro de `client/`, `escrow/`, `agent/`, `shared/`,
+Você precisa de Node 24+. Rode `npm ci` dentro de `client/`, `escrow/`, `agent/`, `shared/`,
 `sidecar/`, `push/` ou `org/`. `escrow/`, `agent/`, `push/` e `org/` são independentes; `client/` e `sidecar/` ligam `shared/` do mesmo
 checkout (`file:../shared`), então clone a árvore inteira. `infra/dev-stack/` sobe o stack local
 para o trabalho de integração; sem ele, as suítes de integração são puladas.
