@@ -6,8 +6,12 @@ License text copyright © 2017 MariaDB Corporation Ab, All Rights Reserved.
 Parameters
 
 Licensor:             Marcel Viana
-Licensed Work:        Tayet (client, escrow, custody agent, agent sidecar, shared
-                      library and deploy artifacts)
+Licensed Work:        Tayet: the directories client/, escrow/, org/, push/,
+                      agent/, shared/, sidecar/, infra/deploy/,
+                      infra/dev-stack/, infra/mas/ and .github/ of this
+                      repository, and the files at its root, except the files
+                      under infra/mas/templates/, which are licensed
+                      separately (see infra/mas/NOTICE.md).
                       The Licensed Work is (c) 2026 Marcel Viana.
 Additional Use Grant: You may make production use of the Licensed Work, provided
                       that you do not offer the Licensed Work, or a service whose
@@ -15,6 +19,7 @@ Additional Use Grant: You may make production use of the Licensed Work, provided
                       hosted or managed service to third parties.
 Change Date:          Four years from the date the Licensed Work is published.
 Change License:       Apache License, Version 2.0
+Commercial licenses:  talk@tayet.app
 
 Terms
 

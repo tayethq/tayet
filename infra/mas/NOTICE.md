@@ -20,12 +20,12 @@ are licensed under AGPL-3.0-only.
 
 | File | First modified | Last modified |
 |---|---|---|
-| `templates/base.html` | 2026-11-03 | 2026-11-15 |
-| `templates/pages/login.html` | 2026-11-03 | 2026-11-15 |
+| `templates/base.html` | 2026-11-03 | 2026-11-20 |
+| `templates/pages/login.html` | 2026-11-03 | 2026-11-20 |
 | `templates/components/idp_brand.html` | 2026-11-03 | 2026-11-15 |
-| `templates/pages/consent.html` | 2026-11-04 | 2026-11-15 |
-| `templates/pages/error.html` | 2026-11-04 | 2026-11-15 |
-| `templates/pages/account/logged_out.html` | 2026-11-04 | 2026-11-15 |
+| `templates/pages/consent.html` | 2026-11-04 | 2026-11-20 |
+| `templates/pages/error.html` | 2026-11-04 | 2026-11-20 |
+| `templates/pages/account/logged_out.html` | 2026-11-04 | 2026-11-20 |
 
 ### Files that are not part of MAS
 

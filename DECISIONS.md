@@ -116,7 +116,7 @@ The documents themselves live in the private development repository.
 - ADR-121 — Cartão de aprovação com quem pode responder: o cartão declara a lista de pessoas (decorre da issue pública `tayethq/tayet#6`; altera ADR-091 dec. 3 e ADR-104 dec. 5 para o cartão com lista) (Aceito)
 - ADR-126 — Grupos de menção: um state da organização em #all, escrito pelo org e lido só do system (decorre do `PLANO-LOTE-BASICO.md` §1; forks do owner de 08/Dez/2026) (Aceito)
 - ADR-127 — Grupos de menção no conteúdo: a marca do grupo e o nó de menção no rich (decorre do F11, GM4, GM5 e DC4 a DC6 do `PLANO-LOTE-BASICO.md` §1 e dos forks CM1 a CM18 do owner de 08/Dez/2026; relaciona ADR-126, ADR-093, ADR-012, ADR-037 e ADR-117 dec. 3 e dec. 10) (Aceito)
-- ADR-130 — Pílula de menção a pessoa: cada chip ancorado num `span` com o índice da entrada na marca `io.tayet.mentions`, pessoa e grupo (decorre do PM-S, de PM-S1 a PM-S5, de A1 a A7 e do que o PM-S mantém de PM1 a PM24 do owner, 13/Dez/2026, e do abandono da lane `slack-person-token-with-group`; revê ADR-127 dec. 1, 3, 7 e 9 e, para mensagens com a chave nova, a dec. 2 no envio e a dec. 6; a checagem da dec. 5 ganha o handle do chip; o client só vai à produção depois do `tayet-agent` novo) (Proposto)
+- ADR-130 — Pílula de menção a pessoa: cada chip ancorado num `span` com o índice da entrada na marca `io.tayet.mentions`, pessoa e grupo (decorre do PM-S, de PM-S1 a PM-S5, de A1 a A7 e do que o PM-S mantém de PM1 a PM24 do owner, 13/Dez/2026, e do abandono da lane `slack-person-token-with-group`; revê ADR-127 dec. 1, 3, 7 e 9 e, para mensagens com a chave nova, a dec. 2 no envio e a dec. 6; a checagem da dec. 5 ganha o handle do chip; o client só vai à produção depois do `tayet-agent` novo) (Aceito)
 
 ## Plans
 
@@ -160,4 +160,4 @@ The documents themselves live in the private development repository.
 
 ---
 
-108 architecture decision records, 37 plans, tree e62063cad9763bc8c203db7eef5a44c5026a3b3d.
+108 architecture decision records, 37 plans, tree 4624540beb67731a5d65ef9c8b0fbf4a5bfdd074.
