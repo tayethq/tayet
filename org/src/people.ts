@@ -16,6 +16,7 @@ import type { AgentCascade } from './agents.ts'
 import { StepError } from './exits.ts'
 import { errorReason, type AuditLog } from './audit.ts'
 import { AGENT_LOCALPART, type MasUser, type PeopleAdmin, type RoleAdmin } from './mas-admin.ts'
+import type { NameClaims } from './names.ts'
 import type { OrgHomeserver } from './synapse.ts'
 
 export type PersonKind = 'member' | 'guest'
@@ -102,6 +103,17 @@ class KindRefused extends Error {
   }
 }
 
+class NameRefused extends Error {
+  readonly reason: 'in_use' | 'unavailable'
+  constructor(reason: 'in_use' | 'unavailable') {
+    super(reason)
+    this.reason = reason
+  }
+}
+
+// The same holder lock covers the nickname read and writes, member invites, and the tombstone.
+export type WithPerson = <T>(holderId: string, work: () => Promise<T>) => Promise<T>
+
 export type AsSystem = <T>(write: (token: string, roomId: string) => Promise<T>) => Promise<T>
 
 // O `system` escrevendo em #all: uma personal session de 60 s por operação, revogada ao fim
@@ -133,6 +145,8 @@ export function createPeople(deps: {
   masAdmin: PeopleAdmin & Pick<RoleAdmin, 'countActiveAdmins'>
   synapse: OrgHomeserver
   audit: AuditLog
+  names: NameClaims
+  withPerson: WithPerson
   randomId: () => string
   serverName: string
   providerId: string
@@ -143,7 +157,7 @@ export function createPeople(deps: {
   // The person's agents on removal (ADR-120 dec. 4).
   agents: AgentCascade
 }): People {
-  const { masAdmin, synapse, audit, randomId, serverName, providerId, custodyUsername } = deps
+  const { masAdmin, synapse, audit, names, withPerson, randomId, serverName, providerId, custodyUsername } = deps
   const mxidOf = (username: string): string => `@${username}:${serverName}`
   const asSystem = deps.asSystem ?? systemWriter(deps)
   const serialize = deps.serialize ?? adminLock()
@@ -162,6 +176,7 @@ export function createPeople(deps: {
   async function ensureOrg(
     mxid: string,
     { email, name, kind }: InviteRequest,
+    claim?: () => Promise<void>,
   ): Promise<{ kind: PersonKind; completed: CompletedStep[] }> {
     const completed = new Set<CompletedStep>()
     await asSystem(async (token, roomId) => {
@@ -176,6 +191,7 @@ export function createPeople(deps: {
           completed.add('email')
         }
       } else {
+        await claim?.()
         await synapse.putState(token, roomId, ORG_MEMBER_EVENT, key, { kind, name, email })
         completed.add('org')
       }
@@ -277,6 +293,7 @@ export function createPeople(deps: {
           const current = await synapse.getState(token, roomId, ORG_MEMBER_EVENT, key)
           await synapse.putState(token, roomId, ORG_MEMBER_EVENT, key, tombstoneOf(current))
         })
+        await names.leavePeople(target, [])
       } catch (err) {
         if (err instanceof KindRefused) return refused({ sub: actor.sub, actor: actor.username }, 'people.remove', target, err)
         const at = err instanceof StepError ? `agents.${err.step}` : step
@@ -315,42 +332,63 @@ export function createPeople(deps: {
       let step = 'user'
       try {
         const existing = await masAdmin.findUserByEmail(email)
-        if (existing !== null) {
-          target = mxidOf(existing.username)
-          // #all antes do vínculo: a recusa por `kind` gravado sai antes de qualquer escrita.
+        const username = existing?.username ?? `u-${randomId()}`
+        const mxid = mxidOf(username)
+        const claim = async () => {
+          if (kind === 'guest') return
+          step = 'names'
+          const result = await names.joinPeople(name, mxid)
+          if (result === 'in_use' || result === 'unavailable') throw new NameRefused(result)
           step = 'org'
-          const org = await ensureOrg(target, request)
-          step = 'link'
-          const linked = await ensureLink(existing, email)
-          const completed: CompletedStep[] = [...(linked ? (['link'] as const) : []), ...org.completed]
-          if (completed.length > 0) {
-            await audit.record({ ...entry, verb: 'people.invite', outcome: 'completed', target, kind: org.kind, completed })
-            return { status: 201, body: { userId: target, kind: org.kind, completed } }
+        }
+        return await withPerson(mxid, async () => {
+          if (existing !== null) {
+            target = mxid
+            // #all antes do vínculo: a recusa por `kind` gravado sai antes de qualquer escrita.
+            step = 'org'
+            const org = await ensureOrg(mxid, request, claim)
+            step = 'link'
+            const linked = await ensureLink(existing, email)
+            const completed: CompletedStep[] = [...(linked ? (['link'] as const) : []), ...org.completed]
+            if (completed.length > 0) {
+              await audit.record({ ...entry, verb: 'people.invite', outcome: 'completed', target, kind: org.kind, completed })
+              return { status: 201, body: { userId: target, kind: org.kind, completed } }
+            }
+            await audit.record({ ...entry, verb: 'people.invite', outcome: 'exists', target, kind: org.kind })
+            return { status: 409, body: { reason: 'exists', userId: target, kind: org.kind } }
           }
-          await audit.record({ ...entry, verb: 'people.invite', outcome: 'exists', target, kind: org.kind })
-          return { status: 409, body: { reason: 'exists', userId: target, kind: org.kind } }
-        }
 
-        const user = await masAdmin.createUser(`u-${randomId()}`, name)
-        target = mxidOf(user.username)
-        step = 'email'
-        try {
-          await masAdmin.addEmail(user.id, email)
-        } catch (err) {
-          // Sem email o reconvite não acharia esta conta e criaria outra: é o único passo a desfazer.
-          await masAdmin.deactivate(user.id, { skipErase: true }).then(
-            () => audit.record({ ...entry, verb: 'people.invite.compensated', outcome: 'removed', target }),
-            () => undefined,
-          )
-          throw err
-        }
-        step = 'link'
-        await masAdmin.addUpstreamLink(user.id, providerId, email)
-        step = 'org'
-        await ensureOrg(target, request)
-        await audit.record({ ...entry, verb: 'people.invite', outcome: 'created', target, kind })
-        return { status: 201, body: { userId: target, kind } }
+          await claim()
+          step = 'user'
+          const user = await masAdmin.createUser(username, name)
+          target = mxid
+          step = 'email'
+          try {
+            await masAdmin.addEmail(user.id, email)
+          } catch (err) {
+            // Sem email o reconvite não acharia esta conta e criaria outra: é o único passo a desfazer.
+            await masAdmin.deactivate(user.id, { skipErase: true }).then(
+              async () => {
+                if (kind === 'member') await names.leavePeople(mxid, [])
+                await audit.record({ ...entry, verb: 'people.invite.compensated', outcome: 'removed', target: mxid })
+              },
+              () => undefined,
+            )
+            throw err
+          }
+          step = 'link'
+          await masAdmin.addUpstreamLink(user.id, providerId, email)
+          step = 'org'
+          await ensureOrg(mxid, request)
+          await audit.record({ ...entry, verb: 'people.invite', outcome: 'created', target, kind })
+          return { status: 201, body: { userId: target, kind } }
+        })
       } catch (err) {
+        if (err instanceof NameRefused) {
+          if (err.reason === 'unavailable') return { status: 503, body: { reason: 'names_unavailable' } }
+          await audit.record({ ...entry, verb: 'people.invite', outcome: 'conflict', reason: 'name_in_use' })
+          return { status: 409, body: { reason: 'name_in_use' } }
+        }
         if (err instanceof KindRefused && target !== undefined) return refused(entry, 'people.invite', target, err)
         await audit.record({
           ...entry,
@@ -365,6 +403,6 @@ export function createPeople(deps: {
       }
     },
 
-    removePerson: (target, actor, choice) => serialize(() => unlocked.removePerson(target, actor, choice)),
+    removePerson: (target, actor, choice) => serialize(() => withPerson(target, () => unlocked.removePerson(target, actor, choice))),
   }
 }

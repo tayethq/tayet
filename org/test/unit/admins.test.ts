@@ -16,6 +16,7 @@ import { adminLock, createAdmins, type Admins } from '../../src/admins.ts'
 import { runCli } from '../../src/cli.ts'
 import { homeserver } from '../../src/synapse.ts'
 import { fakeFetch, fakeIntrospector, ME, PROVIDER, SERVER, seed, type Fake } from '../support/fake-org.ts'
+import { fakeNameClaims } from '../support/fake-names.ts'
 
 // The admin role: promote, demote, the access read, the last-admin guard and the operator command.
 
@@ -33,6 +34,7 @@ const member = (username: string, content: Record<string, unknown>): void => {
 
 async function start(): Promise<void> {
   const inner = fakeFetch(fake)
+  const claims = fakeNameClaims()
   const fetchFn = ((input: string, init?: RequestInit) => {
     calls.push(`${init?.method ?? 'GET'} ${decodeURIComponent(new URL(input).pathname)}`)
     return inner(input, init)
@@ -45,13 +47,13 @@ async function start(): Promise<void> {
   const common = { masAdmin: admin, synapse, audit, asSystem, serverName: SERVER, custodyUsername: 'cofre', serialize }
   admins = createAdmins(common)
   const exits = exitWorker({ dir: join(dir, 'exits'), masAdmin: admin, synapse, sleep: () => new Promise((r) => setImmediate(r)) })
-  const agents = createAgents({ ...common, exits, randomId: () => 'agentlocalaaa' })
+  const agents = createAgents({ names: claims, ...common, exits, randomId: () => 'agentlocalaaa' })
   server = createOrgServer({
-    groups: createGroups({ masAdmin: admin, synapse, audit, serverName: SERVER, asSystem }),
+    groups: createGroups({ names: claims, claimsReady: () => true, masAdmin: admin, synapse, audit, serverName: SERVER, asSystem }),
     profile: createProfile({ masAdmin: admin, synapse, audit, serverName: SERVER, storeDir: dir }),
     introspector: fakeIntrospector(fake),
     audit,
-    people: createPeople({ ...common, randomId: () => 'r1', providerId: PROVIDER, agents: agents.cascade }),
+    people: createPeople({ names: claims, withPerson: claims.withPerson, ...common, randomId: () => 'r1', providerId: PROVIDER, agents: agents.cascade }),
     agents,
     admins,
   })

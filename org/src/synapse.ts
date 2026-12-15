@@ -1,5 +1,6 @@
 // Cliente mínimo do Synapse para o provisionamento de pessoas (ADR-083): lê o alias e escreve o state
 // de #all com o token de `system`. Client-API, rede interna; nada de admin API (ADR-054).
+// The one exception is the read-only admin reader at the end of this file (the names seed): GET only.
 
 import { randomUUID } from 'node:crypto'
 
@@ -8,6 +9,9 @@ export interface OrgHomeserver {
   // null quando o evento não existe.
   getState(token: string, roomId: string, type: string, stateKey: string): Promise<Record<string, unknown> | null>
   putState(token: string, roomId: string, type: string, stateKey: string, content: object): Promise<void>
+  // A state read that keeps the HTTP status (the names confirm reads with the caller's own token).
+  // Throws only when no response arrives (network, timeout).
+  readStateAs(token: string, roomId: string, type: string, stateKey: string): Promise<{ status: number; content?: Record<string, unknown> }>
   // Todo state event do tipo na sala (a colisão de nome de agente varre io.tayet.member, ADR-086 dec. 6).
   stateOfType(token: string, roomId: string, type: string): Promise<Array<{ stateKey: string; content: Record<string, unknown> }>>
   invite(token: string, roomId: string, mxid: string): Promise<void>
@@ -93,6 +97,15 @@ export function homeserver(opts: {
       return (await res.json()) as Record<string, unknown>
     },
 
+    async readStateAs(token, roomId, type, stateKey) {
+      const res = await fetchFn(stateUrl(roomId, type, stateKey), {
+        headers: { authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(timeoutMs),
+      })
+      if (res.status !== 200) return { status: res.status }
+      return { status: 200, content: (await res.json()) as Record<string, unknown> }
+    },
+
     async stateOfType(token, roomId, type) {
       const res = await fetchFn(`${base}/rooms/${encodeURIComponent(roomId)}/state`, {
         headers: { authorization: `Bearer ${token}` },
@@ -152,6 +165,67 @@ export function homeserver(opts: {
       if (res.status !== 429) return { ok: false, status: res.status }
       const { retry_after_ms: retryAfter } = (await res.json().catch(() => ({}))) as { retry_after_ms?: unknown }
       return { ok: false, status: 429, retryAfterMs: typeof retryAfter === 'number' ? retryAfter : DEFAULT_RETRY_AFTER_MS }
+    },
+  }
+}
+
+// The Synapse admin API, read-only, for the names seed: the room list and one room's state, with the
+// seed's own short session. There is no write verb here.
+export interface StateEvent {
+  type: string
+  stateKey: string
+  content: Record<string, unknown>
+}
+
+export interface SynapseAdminReader {
+  // One page of the room list; `next` is the offset of the following page, absent on the last one.
+  rooms(token: string, from?: number): Promise<{ rooms: Array<{ roomId: string; roomType: string | null }>; next?: number }>
+  roomState(token: string, roomId: string): Promise<StateEvent[]>
+}
+
+// A refused or failed read, with the HTTP status (401: the session expired or was revoked).
+export class AdminReadError extends Error {
+  readonly status: number
+  constructor(what: string, status: number) {
+    super(`${what}: ${status}`)
+    this.name = 'AdminReadError'
+    this.status = status
+  }
+}
+
+const ROOMS_PAGE = 500
+
+export function synapseAdminReader(opts: { url: string; timeoutMs?: number; fetchFn?: typeof fetch }): SynapseAdminReader {
+  const fetchFn = opts.fetchFn ?? globalThis.fetch
+  const timeoutMs = opts.timeoutMs ?? 10_000
+  const base = `${opts.url.replace(/\/+$/, '')}/_synapse/admin/v1`
+
+  async function get<T>(token: string, url: string, what: string): Promise<T> {
+    const res = await fetchFn(url, { method: 'GET', headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(timeoutMs) })
+    if (!res.ok) throw new AdminReadError(what, res.status)
+    return (await res.json()) as T
+  }
+
+  return {
+    async rooms(token, from) {
+      const query = `limit=${ROOMS_PAGE}${from === undefined ? '' : `&from=${from}`}`
+      const body = await get<{ rooms?: unknown; next_batch?: unknown }>(token, `${base}/rooms?${query}`, 'admin rooms')
+      if (!Array.isArray(body.rooms)) throw new Error('admin rooms: malformed')
+      const rooms = (body.rooms as Array<{ room_id?: unknown; room_type?: unknown }>).map((r) => {
+        if (typeof r.room_id !== 'string') throw new Error('admin rooms: malformed')
+        return { roomId: r.room_id, roomType: typeof r.room_type === 'string' ? r.room_type : null }
+      })
+      return typeof body.next_batch === 'number' ? { rooms, next: body.next_batch } : { rooms }
+    },
+
+    async roomState(token, roomId) {
+      const body = await get<{ state?: unknown }>(token, `${base}/rooms/${encodeURIComponent(roomId)}/state`, 'admin room state')
+      if (!Array.isArray(body.state)) throw new Error('admin room state: malformed')
+      return (body.state as Array<{ type?: unknown; state_key?: unknown; content?: unknown }>).flatMap((e) =>
+        typeof e.type === 'string' && typeof e.state_key === 'string' && typeof e.content === 'object' && e.content !== null
+          ? [{ type: e.type, stateKey: e.state_key, content: e.content as Record<string, unknown> }]
+          : [],
+      )
     },
   }
 }

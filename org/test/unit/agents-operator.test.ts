@@ -15,6 +15,7 @@ import { createAgents } from '../../src/agents.ts'
 import { exitWorker } from '../../src/exits.ts'
 import { homeserver } from '../../src/synapse.ts'
 import { fakeFetch, fakeIntrospector, ME, PROVIDER, ROOM, SERVER, seed, type Fake } from '../support/fake-org.ts'
+import { fakeNameClaims } from '../support/fake-names.ts'
 
 // ADR-120 dec. 6, 10 and 15, subslice 2c-1: the current operator reads the agent's conversations, takes
 // it out of one (a single exit with `operator`), edits and removes it; against fake-org.ts.
@@ -41,6 +42,7 @@ let failAgentMint: boolean
 
 async function start(): Promise<void> {
   const inner = fakeFetch(fake)
+  const claims = fakeNameClaims()
   const fetchFn = (async (input: string, init?: RequestInit) => {
     const call = `${init?.method ?? 'GET'} ${decodeURIComponent(new URL(input).pathname)}`
     let body: Record<string, unknown> = {}
@@ -69,6 +71,7 @@ async function start(): Promise<void> {
   let d = 0
   const exits = exitWorker({ dir: join(dir, 'exits'), masAdmin: admin, synapse, sleep })
   const service = createAgents({
+    names: claims,
     masAdmin: admin,
     synapse,
     audit,
@@ -80,12 +83,14 @@ async function start(): Promise<void> {
     sleep,
   })
   server = createOrgServer({
-    groups: createGroups({ masAdmin: admin, synapse, audit, serverName: SERVER, asSystem }),
+    groups: createGroups({ names: claims, claimsReady: () => true, masAdmin: admin, synapse, audit, serverName: SERVER, asSystem }),
     profile: createProfile({ masAdmin: admin, synapse, audit, serverName: SERVER, storeDir: dir }),
     introspector: fakeIntrospector(fake),
     audit,
     admins: createAdmins({ masAdmin: admin, synapse, audit, asSystem, serverName: SERVER, custodyUsername: 'cofre' }),
     people: createPeople({
+      names: claims,
+      withPerson: claims.withPerson,
       masAdmin: admin,
       synapse,
       audit,

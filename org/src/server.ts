@@ -18,13 +18,14 @@ import { IdpUnavailableError, rfc7662Introspector, type Introspector } from './a
 import { errorReason, jsonlAudit, type AuditLog } from './audit.ts'
 import { masAdmin } from './mas-admin.ts'
 import { adminLock, createAdmins, type Admins } from './admins.ts'
-import { createAgents, DEFAULT_AGENT_COLOR, isAgentColor, type AgentColor, type AgentPatch, type Agents } from './agents.ts'
+import { createAgents, DEFAULT_AGENT_COLOR, isAgentColor, keyedMutex, type AgentColor, type AgentPatch, type Agents } from './agents.ts'
 import { exitWorker } from './exits.ts'
 import { createGroups, isGroupId, MAX_GROUP_BODY_BYTES, type GroupDraft, type Groups } from './groups.ts'
 import { isAgentPolicy, type AgentPolicy } from './policy.ts'
 import { createProfile, isLogoHash, MAX_LOGO_BYTES, normalizeName, type Profile } from './profile.ts'
 import { createPeople, randomLocalpart, systemWriter, type AgentChoice, type InviteRequest, type People } from './people.ts'
-import { homeserver } from './synapse.ts'
+import { homeserver, synapseAdminReader } from './synapse.ts'
+import { createNames, isValidName, isValidRoom, nameKeys, type Names } from './names.ts'
 
 export const MAX_BODY_BYTES = 1024
 
@@ -36,6 +37,8 @@ export interface OrgDeps {
   admins: Admins
   profile: Profile
   groups: Groups
+  // The name registry; absent (some tests), its routes answer 503.
+  names?: Names
 }
 
 function send(
@@ -206,13 +209,28 @@ function parseTransfer(raw: Buffer): string | null {
   return Object.keys(parsed).join(',') === 'to' && typeof to === 'string' && to.length > 0 ? to : null
 }
 
+// POST /v1/org/names/reservations: { name, room? }. POST .../confirm: { room }. null = malformed.
+function parseNamesBody(raw: Buffer, keys: 'reserve' | 'confirm' | 'nickname'): Record<string, unknown> | null {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw.toString('utf8'))
+  } catch {
+    return null
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null
+  const allowed = { reserve: ['name', 'room'], confirm: ['room'], nickname: ['name'] }[keys]
+  const present = Object.keys(parsed)
+  if (present.some((k) => !allowed.includes(k)) || !present.includes(allowed[0]!)) return null
+  return parsed as Record<string, unknown>
+}
+
 function bearerToken(req: IncomingMessage): string | null {
   const m = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization ?? '')
   return m ? m[1]! : null
 }
 
 export function createOrgServer(deps: OrgDeps): Server {
-  const { introspector, audit, people, agents, admins, profile, groups } = deps
+  const { introspector, audit, people, agents, admins, profile, groups, names } = deps
 
   // ── Pessoas (ADR-083): GET /v1/people/me, POST /v1/people, DELETE /v1/people/:userId ───
   // O chamador vem SÓ do token; ser admin da org quem decide é o people.ts. :userId é o mxid do alvo,
@@ -239,7 +257,11 @@ export function createOrgServer(deps: OrgDeps): Server {
       | 'org.logo'
       | 'org.groups.create'
       | 'org.groups.update'
-      | 'org.groups.active',
+      | 'org.groups.active'
+      | 'names.reserve'
+      | 'names.confirm'
+      | 'names.release'
+      | 'names.nickname',
     req: IncomingMessage,
     res: ServerResponse,
   ): Promise<{ sub: string; username: string } | null> {
@@ -261,6 +283,63 @@ export function createOrgServer(deps: OrgDeps): Server {
       fail(res, 401, 'unauthorized')
     }
     return identity
+  }
+
+  // ── Name registry: reserve, confirm and release a channel name ───
+  // Any account but the service ones; a refusal never says what holds the name.
+  async function handleNames(
+    route: { verb: 'names.reserve' } | { verb: 'names.nickname' } | { verb: 'names.confirm' | 'names.release'; ficha: string },
+    req: IncomingMessage,
+    res: ServerResponse,
+  ): Promise<void> {
+    const actor = await peopleActor(route.verb, req, res)
+    if (actor === null) return
+    if (names === undefined || (route.verb !== 'names.nickname' && !names.ready())) {
+      send(res, 503, { reason: 'names_unavailable' })
+      return
+    }
+    const reply = (result: { status: number; body: Record<string, unknown> }): void => {
+      if (result.status === 204) {
+        res.writeHead(204)
+        res.end()
+      } else send(res, result.status, result.body)
+    }
+    try {
+      if (route.verb === 'names.release') {
+        reply(await names.release(actor, route.ficha))
+        return
+      }
+      const raw = await readBody(req)
+      const body = raw === 'too_large' || req.headers['content-type']?.split(';')[0]?.trim() !== 'application/json'
+        ? null
+        : parseNamesBody(raw, route.verb === 'names.nickname' ? 'nickname' : route.verb === 'names.reserve' ? 'reserve' : 'confirm')
+      if (body === null) {
+        send(res, 400, { reason: 'bad_request' })
+        return
+      }
+      if (route.verb === 'names.nickname') {
+        if (typeof body.name !== 'string') return send(res, 400, { reason: 'bad_request' })
+        const name = body.name.trim()
+        if (name !== '' && !isValidName(name)) return send(res, 400, { reason: 'invalid_name' })
+        reply(await names.nickname(actor, name))
+        return
+      }
+      if (route.verb === 'names.reserve') {
+        if (!isValidName(body.name)) return send(res, 400, { reason: 'invalid_name' })
+        if (body.room !== undefined && !isValidRoom(body.room)) return send(res, 400, { reason: 'invalid_room' })
+        reply(await names.reserve(actor, body.name, body.room))
+        return
+      }
+      if (!isValidRoom(body.room)) return send(res, 400, { reason: 'invalid_room' })
+      // The caller's own token reads the room (never logged); introspection already accepted it.
+      reply(await names.confirm(actor, route.ficha, body.room, bearerToken(req) ?? ''))
+    } catch (err) {
+      await audit.record({
+        sub: actor.sub, verb: route.verb, outcome: 'error',
+        ...(route.verb !== 'names.nickname' ? { reason: errorReason(err) } : {}),
+      }).catch(() => undefined)
+      send(res, 502, { reason: 'names_unavailable' })
+    }
   }
 
   async function handlePeopleMe(service: People, req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -647,6 +726,19 @@ export function createOrgServer(deps: OrgDeps): Server {
       await handleGroup({ verb: group[2] ? 'org.groups.active' : 'org.groups.update', id: group[1]! }, req, res)
       return
     }
+    if (req.method === 'PUT' && url.pathname === '/v1/org/names/nickname') {
+      await handleNames({ verb: 'names.nickname' }, req, res)
+      return
+    }
+    if (req.method === 'POST' && url.pathname === '/v1/org/names/reservations') {
+      await handleNames({ verb: 'names.reserve' }, req, res)
+      return
+    }
+    const ficha = /^\/v1\/org\/names\/reservations\/([0-9a-f]{32})(\/confirm)?$/.exec(url.pathname)
+    if (ficha && ((req.method === 'POST' && ficha[2]) || (req.method === 'DELETE' && !ficha[2]))) {
+      await handleNames({ verb: ficha[2] ? 'names.confirm' : 'names.release', ficha: ficha[1]! }, req, res)
+      return
+    }
     if (req.method === 'GET' && url.pathname === '/v1/org/agents') {
       await handleAgentsAdmin({ verb: 'org.agents' }, req, res)
       return
@@ -711,7 +803,7 @@ export function createOrgServer(deps: OrgDeps): Server {
 // ORG_INTROSPECTION_URL, ORG_CLIENT_ID, ORG_CLIENT_SECRET, ORG_MAS_ADMIN_URL,
 // ORG_MAS_ADMIN_CLIENT_ID, ORG_MAS_ADMIN_CLIENT_SECRET (MAS internal listener and admin client),
 // ORG_HS_URL, ORG_SERVER_NAME, ORG_PEOPLE_PROVIDER_ID (homeserver on the internal network, server_name
-// and the id of the link's provider), ORG_CUSTODY_USERNAME (optional, default `cofre`). Without the
+// and the id of the link's provider), ORG_NAMES_KEY (the name registry's HMAC key, 64 hex), ORG_CUSTODY_USERNAME (optional, default `cofre`). Without the
 // admin API the service has no function: every other one is required. Ready = ONE JSON line
 // {"listening": port} on stdout.
 
@@ -752,9 +844,21 @@ if (isMain) {
   const serialize = adminLock()
   // The exits job (ADR-120 dec. 5): one file per agent under <store>/exits, resumed below.
   const exits = exitWorker({ dir: join(storeDir, 'exits'), masAdmin: admin, synapse: org.synapse })
-  const agents = createAgents({ masAdmin: admin, ...org, audit, exits, randomId: randomLocalpart })
+  const withPerson = keyedMutex()
+  const names = createNames({
+    withPerson,
+    keys: nameKeys(envOrThrow('ORG_NAMES_KEY')),
+    asSystem: org.asSystem,
+    synapse: org.synapse,
+    admin,
+    reader: synapseAdminReader({ url: envOrThrow('ORG_HS_URL') }),
+    audit,
+    serverName: org.serverName,
+    custodyUsername,
+  })
+  const agents = createAgents({ masAdmin: admin, ...org, audit, names, exits, randomId: randomLocalpart })
   const profile = createProfile({ masAdmin: admin, ...org, audit, storeDir })
-  const groups = createGroups({ masAdmin: admin, ...org, audit })
+  const groups = createGroups({ masAdmin: admin, ...org, audit, names, claimsReady: () => names.claimsReady() })
   const server = createOrgServer({
     introspector: rfc7662Introspector({
       url: introspectionUrl,
@@ -764,6 +868,8 @@ if (isMain) {
     audit,
     people: createPeople({
       masAdmin: admin,
+      names,
+      withPerson,
       ...org,
       audit,
       randomId: randomLocalpart,
@@ -776,7 +882,10 @@ if (isMain) {
     agents,
     profile,
     groups,
+    names,
   })
+  // Channel reservations wait for the index. The other name claims also wait for the seed.
+  void names.start()
   // Outside the listen path: until it lands, GET /v1/org/profile answers 503 and the read retries.
   void profile.start()
   agents.resumeExits().catch(() => {

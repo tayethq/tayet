@@ -16,6 +16,7 @@ import { createPeople, randomLocalpart, systemWriter } from '../../src/people.ts
 import { createProfile, MAX_LOGO_BYTES, MAX_PENDING_LOGOS, PROFILE_EVENT, profileOf, sniffFormat, type Profile } from '../../src/profile.ts'
 import { homeserver, type OrgHomeserver } from '../../src/synapse.ts'
 import { fakeFetch, fakeIntrospector, PROVIDER, ROOM, SERVER, seed, type Fake } from '../support/fake-org.ts'
+import { fakeNameClaims } from '../support/fake-names.ts'
 
 // The organization's name and logo: the two public reads, the upload, the save, the boot read and its
 // generation, against the fakes of fake-org.ts.
@@ -39,11 +40,12 @@ let waits: Array<() => void>
 
 async function start(opts: { boot?: boolean } = {}): Promise<{ booted: Promise<void> }> {
   const fetchFn = fakeFetch(fake)
+  const claims = fakeNameClaims()
   const admin = masAdmin({ url: 'http://mas:8081', tokenUrl: 'http://mas:8080/oauth2/token', clientId: 'id', clientSecret: 's', fetchFn })
   const synapse = homeserver({ url: 'http://synapse:8008', fetchFn, sleep: () => Promise.resolve() })
   const audit = jsonlAudit(join(dir, 'audit.jsonl'))
   const exits = exitWorker({ dir: join(dir, 'exits'), masAdmin: admin, synapse })
-  const agents = createAgents({ masAdmin: admin, synapse, audit, exits, randomId: randomLocalpart, serverName: SERVER })
+  const agents = createAgents({ names: claims, masAdmin: admin, synapse, audit, exits, randomId: randomLocalpart, serverName: SERVER })
   const service = createProfile({
     masAdmin: admin,
     synapse,
@@ -54,10 +56,10 @@ async function start(opts: { boot?: boolean } = {}): Promise<{ booted: Promise<v
   })
   profile = service
   const srv = createOrgServer({
-    groups: createGroups({ masAdmin: admin, synapse, audit, serverName: SERVER, asSystem: systemWriter({ masAdmin: admin, synapse, serverName: SERVER }) }),
+    groups: createGroups({ names: claims, claimsReady: () => true, masAdmin: admin, synapse, audit, serverName: SERVER, asSystem: systemWriter({ masAdmin: admin, synapse, serverName: SERVER }) }),
     introspector: fakeIntrospector(fake),
     audit,
-    people: createPeople({ masAdmin: admin, synapse, audit, randomId: randomLocalpart, serverName: SERVER, providerId: PROVIDER, custodyUsername: 'cofre', agents: agents.cascade }),
+    people: createPeople({ names: claims, withPerson: claims.withPerson, masAdmin: admin, synapse, audit, randomId: randomLocalpart, serverName: SERVER, providerId: PROVIDER, custodyUsername: 'cofre', agents: agents.cascade }),
     agents,
     admins: createAdmins({ masAdmin: admin, synapse, audit, serverName: SERVER, custodyUsername: 'cofre' }),
     profile: service,

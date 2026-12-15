@@ -13,6 +13,7 @@ import { createProfile, MAX_LOGO_BYTES } from '../../src/profile.ts'
 import { tmpdir } from 'node:os'
 import type { AuditEntry } from '../../src/audit.ts'
 import { fakeFetch, fakeIntrospector, ME, PROVIDER, ROOM, SERVER, seed } from '../support/fake-org.ts'
+import { fakeNameClaims } from '../support/fake-names.ts'
 
 const EVENT = 'io.tayet.group'
 const BOB = '@bob:tayet.local'
@@ -22,6 +23,8 @@ const gid = (n: number): string => `00000000-0000-4000-8000-${String(n).padStart
 const stateKey = (id: string): string => `${EVENT}|${id}`
 const groupKeys = (): string[] => [...fake.state.keys()].filter((key) => key.startsWith(`${EVENT}|`))
 
+let claims: ReturnType<typeof fakeNameClaims>
+let claimsReady: boolean
 let fake: ReturnType<typeof seed>
 let lines: AuditEntry[]
 let server: Server | undefined
@@ -39,6 +42,8 @@ beforeEach(async () => {
   recordMember(BOB)
   lines = []
   const fetchFn = fakeFetch(fake)
+  claims = fakeNameClaims()
+  claimsReady = true
   const admin = masAdmin({ url: 'http://mas:8081', tokenUrl: 'http://mas:8080/oauth2/token', clientId: 'id', clientSecret: 's', fetchFn })
   const synapse = homeserver({ url: 'http://synapse:8008', fetchFn, sleep: () => Promise.resolve() })
   const audit = {
@@ -52,15 +57,17 @@ beforeEach(async () => {
   let lastId = 0
   adminGate = (username) => admin.isAdmin(username)
   const groups = createGroups({
+    names: claims,
+    claimsReady: () => claimsReady,
     ...deps, masAdmin: { isAdmin: (username) => adminGate(username) }, asSystem, audit, randomId: () => gid(++lastId),
   })
   const exits = exitWorker({ dir: tmpdir(), masAdmin: admin, synapse })
-  const agents = createAgents({ ...deps, asSystem, audit, exits, randomId: randomLocalpart })
+  const agents = createAgents({ names: claims, ...deps, asSystem, audit, exits, randomId: randomLocalpart })
   const srv = createOrgServer({
     groups,
     audit,
     introspector: fakeIntrospector(fake),
-    people: createPeople({ ...deps, asSystem, audit, randomId: randomLocalpart, providerId: PROVIDER, custodyUsername: 'cofre', agents: agents.cascade }),
+    people: createPeople({ names: claims, withPerson: claims.withPerson, ...deps, asSystem, audit, randomId: randomLocalpart, providerId: PROVIDER, custodyUsername: 'cofre', agents: agents.cascade }),
     agents,
     admins: createAdmins({ ...deps, audit, custodyUsername: 'cofre' }),
     profile: createProfile({ ...deps, asSystem, audit, storeDir: tmpdir() }),
@@ -328,6 +335,64 @@ describe('organization mention group writes', () => {
     await check(await create({ ...DRAFT, description: 'x'.repeat(121) }), 400, { reason: 'description' })
     await check(await create({ ...DRAFT, members: ['@unknown:tayet.local'] }), 409, { reason: 'handle_taken' })
     await check(await create({ ...DRAFT, name: '' }, 'tok-bob'), 403, { error: 'forbidden' })
+  })
+
+  it.each(['agent', 'person'] as const)('refuses a handle held by an existing %s', async (kind) => {
+    if (kind === 'person') await claims.joinPeople('Backend', BOB)
+    else await claims.claimUnique('agent', 'Backend', '@agent:tayet.local')
+    await check(await create(), 409, { reason: 'handle_taken' })
+    expect(groupKeys()).toEqual([])
+  })
+
+  it('keeps the HTTP body for failed claims and writes and compensates a claimed group id', async () => {
+    claims.claimUnique.mockResolvedValueOnce('unavailable').mockRejectedValueOnce(new Error('claim write'))
+    await check(await create(), 503, { reason: 'names_unavailable' })
+    await check(await create(), 502, { error: 'admin_unavailable' })
+    claims.releaseName.mockClear()
+    fake.failing.add(`PUT /_matrix/client/v3/rooms/${ROOM}/state/${EVENT}/${gid(3)}`)
+    await check(await create(), 502, { error: 'admin_unavailable' })
+    expect(claims.releaseName.mock.calls).toEqual([['backend', gid(3)]])
+    expect(claims.entries.has('backend')).toBe(false)
+  })
+
+  it('compensates failed eligibility and frees the old handle after a successful edit', async () => {
+    await check(await create({ ...DRAFT, members: ['@unknown:tayet.local'] }), 409, { reason: 'not_member', userId: '@unknown:tayet.local' })
+    expect(claims.releaseName).toHaveBeenCalledWith('backend', gid(1))
+    await check(await create(), 200, { id: gid(2) })
+    await check(await write('PUT', `/${gid(2)}`, { ...DRAFT, handle: 'platform' }), 200, { id: gid(2) })
+    expect(claims.entries.has('backend')).toBe(false)
+    expect(claims.entries.get('platform')).toEqual({ kind: 'group', holder: gid(2) })
+    const before = [claims.claimUnique.mock.calls.length, claims.releaseOthers.mock.calls.length, claims.releaseName.mock.calls.length]
+    await check(await active(false, gid(2)), 200, { id: gid(2) })
+    expect([claims.claimUnique.mock.calls.length, claims.releaseOthers.mock.calls.length, claims.releaseName.mock.calls.length]).toEqual(before)
+  })
+
+  it('uses exact uniqueness for all-hyphen handles without checking the registry', async () => {
+    await check(await create({ ...DRAFT, handle: '--' }), 200, { id: gid(1) })
+    await check(await create({ ...DRAFT, handle: '---' }), 200, { id: gid(2) })
+    await check(await create({ ...DRAFT, handle: '--' }), 409, { reason: 'handle_taken' })
+    expect(claims.claimUnique).not.toHaveBeenCalled()
+    expect(claims.releaseOthers).not.toHaveBeenCalled()
+  })
+
+  it('waits for the seed before retiring an indexed handle in favor of an all-hyphen handle', async () => {
+    await check(await create(), 200, { id: gid(1) })
+    claimsReady = false
+    const changed = { ...DRAFT, handle: '--' }
+    await check(await write('PUT', `/${gid(1)}`, changed), 503, { reason: 'names_unavailable' })
+    expect(fake.state.get(stateKey(gid(1)))?.handle).toBe('backend')
+    claimsReady = true
+    await check(await write('PUT', `/${gid(1)}`, changed), 200, { id: gid(1) })
+    expect(claims.entries.has('backend')).toBe(false)
+  })
+
+  it('allows an unchanged normalized handle even when another holder owns its seeded entry', async () => {
+    await check(await create({ ...DRAFT, handle: 'back-end' }), 200, { id: gid(1) })
+    claims.entries.set('back end', { kind: 'channel', holder: '!channel' })
+    claims.claimUnique.mockClear()
+    await check(await write('PUT', `/${gid(1)}`, { ...DRAFT, handle: 'back--end' }), 200, { id: gid(1) })
+    expect(claims.claimUnique).not.toHaveBeenCalled()
+    expect(claims.releaseOthers).toHaveBeenLastCalledWith(gid(1), 'back--end')
   })
 
   it('keeps 403 and validation ahead of Synapse failure and audits a failed upstream write', async () => {

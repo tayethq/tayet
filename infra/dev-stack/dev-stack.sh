@@ -682,7 +682,7 @@ ORG_MEMBER_EVENT="io.tayet.member"
 
 # Mapa `events` inteiro no createRoom: power_level_content_override SUBSTITUI o default do Synapse,
 # então citar só a chave nova baixaria m.room.power_levels & cia. de 100 para o state_default (50).
-ORG_POWER_EVENTS='{"m.room.name":50,"m.call.invite":50,"m.room.power_levels":100,"m.room.history_visibility":100,"m.room.canonical_alias":50,"m.room.avatar":50,"m.room.tombstone":100,"m.room.server_acl":100,"m.room.encryption":100,"io.tayet.member":100,"io.tayet.policy":100,"io.tayet.organization":100,"io.tayet.group":100}'
+ORG_POWER_EVENTS='{"m.room.name":50,"m.call.invite":50,"m.room.power_levels":100,"m.room.history_visibility":100,"m.room.canonical_alias":50,"m.room.avatar":50,"m.room.tombstone":100,"m.room.server_acl":100,"m.room.encryption":100,"io.tayet.member":100,"io.tayet.policy":100,"io.tayet.organization":100,"io.tayet.group":100,"io.tayet.name":100}'
 
 # Uma chamada de escrita de #all, com 429 honrado; ecoa o HTTP final. /invite e PUT de state caem
 # no rc_message do EMISSOR (burst 10, depois 1 a cada 5 s no default, medido): espera o retry_after
@@ -717,7 +717,7 @@ org_state_summary() {
         my $events = $c->{events};
         print "gated\n" if ref $events eq "HASH" && !(grep {
           !exists $events->{$_} || encode_json($events->{$_}) ne "100"
-        } qw(io.tayet.member io.tayet.policy io.tayet.organization io.tayet.group));
+        } qw(io.tayet.member io.tayet.policy io.tayet.organization io.tayet.group io.tayet.name));
       }
       elsif ($t eq "m.room.member")      { print "member $k $c->{membership}\n" }
       elsif ($t eq "io.tayet.member" && %$c) {
@@ -729,11 +729,11 @@ org_state_summary() {
     }'
 }
 
-# Pin the four organization state types at 100 and preserve the other power levels.
+# Pin the five organization state types at 100 and preserve the other power levels.
 org_power_levels_gated() {
   perl -MJSON::PP -e '
     local $/; my $c = decode_json(<STDIN>);
-    $c->{events}{$_} = 100 for qw(io.tayet.member io.tayet.policy io.tayet.organization io.tayet.group);
+    $c->{events}{$_} = 100 for qw(io.tayet.member io.tayet.policy io.tayet.organization io.tayet.group io.tayet.name);
     print JSON::PP->new->canonical->encode($c)'
 }
 

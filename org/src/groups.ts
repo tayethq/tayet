@@ -3,12 +3,15 @@ import { keyedMutex } from './agents.ts'
 import type { AuditEntry, AuditLog } from './audit.ts'
 import { AGENT_LOCALPART, type PeopleAdmin } from './mas-admin.ts'
 import { isTombstone, memberKey, ORG_MEMBER_EVENT, recordedKindOf, type Actor, type AsSystem, type PeopleResult } from './people.ts'
+import type { NameClaims } from './names.ts'
 import type { OrgHomeserver } from './synapse.ts'
 
 const GROUP_EVENT = 'io.tayet.group'
 export const MAX_GROUP_BODY_BYTES = 65_536
 const MAX_GROUP_CONTENT_BYTES = 60_000
 const HANDLE = /^[a-z0-9-]{2,30}$/
+// For the validated ASCII handle alphabet, this is the registry's normalization.
+const handleKey = (handle: string): string => handle.replace(/-+/g, ' ').trim()
 
 export function isGroupId(id: string): boolean {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)
@@ -51,13 +54,15 @@ function groupOf(content: unknown): Group | null {
 }
 
 export function createGroups({
-  masAdmin, synapse, serverName, asSystem, audit, randomId = randomUUID,
+  masAdmin, synapse, serverName, asSystem, audit, names, claimsReady, randomId = randomUUID,
 }: {
   masAdmin: Pick<PeopleAdmin, 'isAdmin'>
   synapse: OrgHomeserver
   serverName: string
   asSystem: AsSystem
   audit: AuditLog
+  names: NameClaims
+  claimsReady: () => boolean
   randomId?: () => string
 }): Groups {
   const exclusive = keyedMutex()
@@ -96,36 +101,55 @@ export function createGroups({
       if (field !== undefined) return result(entry, 400, { reason: field }, 'error', field)
 
       return asSystem(async (token, roomId) => {
-        const groups = await synapse.stateOfType(token, roomId, GROUP_EVENT)
-        const current = groupOf(groups.find((event) => event.stateKey === id)?.content)
+        const current = id === undefined ? null : groupOf(await synapse.getState(token, roomId, GROUP_EVENT, id))
         if (id !== undefined && current === null) return result(entry, 404, { error: 'not_found' }, 'not_found')
 
-        if (groups.some((event) => event.stateKey !== id && groupOf(event.content)?.handle === handle)) {
-          return result(entry, 409, { reason: 'handle_taken' }, 'conflict', 'handle_taken')
-        }
-
-        const [records, joined] = await Promise.all([
-          synapse.stateOfType(token, roomId, ORG_MEMBER_EVENT),
-          synapse.joinedMembers(token, roomId),
-        ])
-        const memberRecords = new Map(records.map(({ stateKey, content }) => [stateKey, content]))
-        const joinedSet = new Set(joined)
-        for (const userId of members) {
-          const match = /^@([^:]+):(.+)$/.exec(userId)
-          const record = memberRecords.get(memberKey(userId))
-          if (match === null || match[2] !== serverName || AGENT_LOCALPART.test(match[1]!) ||
-              recordedKindOf(record) !== 'member' || isTombstone(record) || !joinedSet.has(userId)) {
-            return result(entry, 409, { reason: 'not_member', userId }, 'conflict', 'not_member')
-          }
-        }
-
-        const content: Group = { name, handle, description, members, active: false }
-        if (Buffer.byteLength(JSON.stringify(content)) > MAX_GROUP_CONTENT_BYTES) {
-          return result(entry, 413, { reason: 'too_large' }, 'error', 'too_large')
-        }
-        content.active = current?.active ?? true
         const group = id ?? randomId()
-        await synapse.putState(token, roomId, GROUP_EVENT, group, content)
+        const wanted = handleKey(handle)
+        const previous = handleKey(current?.handle ?? '')
+        const handleTaken = () => result(entry, 409, { reason: 'handle_taken' }, 'conflict', 'handle_taken')
+        const unavailable = () => result(entry, 503, { reason: 'names_unavailable' }, 'error', 'names_unavailable')
+        let claimed = false
+        if (wanted === '') {
+          const groups = await synapse.stateOfType(token, roomId, GROUP_EVENT)
+          if (groups.some((event) => event.stateKey !== id && groupOf(event.content)?.handle === handle)) return handleTaken()
+          // An in-flight seed must finish indexing the old handle before we retire it.
+          if (previous !== '' && !claimsReady()) return unavailable()
+        } else if (wanted !== previous) {
+          const claim = await names.claimUnique('group', handle, group)
+          if (claim === 'in_use') return handleTaken()
+          if (claim === 'unavailable') return unavailable()
+          claimed = claim === 'claimed'
+        }
+
+        let saved = false
+        try {
+          const [records, joined] = await Promise.all([
+            synapse.stateOfType(token, roomId, ORG_MEMBER_EVENT),
+            synapse.joinedMembers(token, roomId),
+          ])
+          const memberRecords = new Map(records.map(({ stateKey, content }) => [stateKey, content]))
+          const joinedSet = new Set(joined)
+          for (const userId of members) {
+            const match = /^@([^:]+):(.+)$/.exec(userId)
+            const record = memberRecords.get(memberKey(userId))
+            if (match === null || match[2] !== serverName || AGENT_LOCALPART.test(match[1]!) ||
+                recordedKindOf(record) !== 'member' || isTombstone(record) || !joinedSet.has(userId)) {
+              return await result(entry, 409, { reason: 'not_member', userId }, 'conflict', 'not_member')
+            }
+          }
+
+          const content: Group = { name, handle, description, members, active: false }
+          if (Buffer.byteLength(JSON.stringify(content)) > MAX_GROUP_CONTENT_BYTES) {
+            return await result(entry, 413, { reason: 'too_large' }, 'error', 'too_large')
+          }
+          content.active = current?.active ?? true
+          await synapse.putState(token, roomId, GROUP_EVENT, group, content)
+          saved = true
+        } finally {
+          if (claimed && !saved) await names.releaseName(handle, group)
+        }
+        if (wanted !== '' || previous !== '') await names.releaseOthers(group, handle)
         return result(isGroupId(group) ? { ...entry, group } : entry, 200, { id: group }, id === undefined ? 'created' : 'updated')
       })
     })

@@ -16,6 +16,7 @@ import { exitWorker } from '../../src/exits.ts'
 import { policyOf, POLICY_EVENT } from '../../src/policy.ts'
 import { homeserver } from '../../src/synapse.ts'
 import { fakeFetch, fakeIntrospector, ME, PROVIDER, ROOM, SERVER, seed, type Fake } from '../support/fake-org.ts'
+import { fakeNameClaims } from '../support/fake-names.ts'
 
 // ADR-120 dec. 1, 2 and 14 (Proposto): the creation policy in #all, creation by a member, the optional
 // `operator` of POST /v1/agents and PUT /v1/org/policy, against the fakes of fake-org.ts.
@@ -33,8 +34,9 @@ let server: Server | undefined
 let base: string
 let fake: Fake
 
-async function start(): Promise<void> {
+async function start() {
   const fetchFn = fakeFetch(fake)
+  const claims = fakeNameClaims()
   const admin = masAdmin({ url: 'http://mas:8081', tokenUrl: 'http://mas:8080/oauth2/token', clientId: 'id', clientSecret: 's', fetchFn })
   const synapse = homeserver({ url: 'http://synapse:8008', fetchFn, sleep: () => Promise.resolve() })
   const audit = jsonlAudit(join(dir, 'audit.jsonl'))
@@ -43,6 +45,7 @@ async function start(): Promise<void> {
   let n = 0
   let d = 0
   const service = createAgents({
+    names: claims,
     masAdmin: admin,
     synapse,
     audit,
@@ -53,12 +56,14 @@ async function start(): Promise<void> {
     asSystem,
   })
   server = createOrgServer({
-    groups: createGroups({ masAdmin: admin, synapse, audit, serverName: SERVER, asSystem }),
+    groups: createGroups({ names: claims, claimsReady: () => true, masAdmin: admin, synapse, audit, serverName: SERVER, asSystem }),
     profile: createProfile({ masAdmin: admin, synapse, audit, serverName: SERVER, storeDir: dir }),
     introspector: fakeIntrospector(fake),
     audit,
     admins: createAdmins({ masAdmin: admin, synapse, audit, asSystem, serverName: SERVER, custodyUsername: 'cofre' }),
     people: createPeople({
+      names: claims,
+      withPerson: claims.withPerson,
       masAdmin: admin,
       synapse,
       audit,
@@ -74,6 +79,7 @@ async function start(): Promise<void> {
   const listening = server
   await new Promise<void>((r) => listening.listen(0, '127.0.0.1', r))
   base = `http://127.0.0.1:${(listening.address() as AddressInfo).port}`
+  return claims
 }
 
 const send = (token: string | undefined, method: string, path: string, body?: unknown, contentType = 'application/json'): Promise<Response> =>
@@ -290,10 +296,18 @@ describe('POST /v1/agents: who creates, for whom', () => {
   })
 
   it('name collision keeps answering 409 name_taken, after the policy', async () => {
-    await start()
-    expect((await create('tok-bob', { name: 'Bob' })).status).toBe(409)
+    const claims = await start()
+    await claims.joinPeople('Bob', mxid('bob'))
+    const collision = await create('tok-bob', { name: 'Bob' })
+    expect(collision.status).toBe(409)
+    expect(await collision.json()).toEqual({ reason: 'name_taken' })
+    expect(claims.claimUnique).toHaveBeenCalledTimes(1)
     fake.state.set(POLICY_KEY, { agents: 'admins' })
-    expect(await (await create('tok-bob', { name: 'Bob' })).json()).toEqual({ error: 'forbidden', reason: 'policy' })
+    const forbidden = await create('tok-bob', { name: 'Bob' })
+    expect(forbidden.status).toBe(403)
+    expect(await forbidden.json()).toEqual({ error: 'forbidden', reason: 'policy' })
+    expect(claims.claimUnique).toHaveBeenCalledTimes(1)
+    expect(agentAccounts()).toEqual([])
   })
 
   it('creating for another person: a failure writing #all is compensated as before', async () => {

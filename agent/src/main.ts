@@ -34,6 +34,7 @@ import {
 } from './custody-loop.ts'
 import { joinTick, newJoinQueueState, type JoinOutcome, type JoinPorts } from './join-queue.ts'
 import { escrowDepositor } from './escrow-client.ts'
+import { installIdbPrune, readInstalledIdbVersion } from './idb-prune.ts'
 
 const TICK_MS = 3_000
 const CHECKPOINT_MS = 10_000
@@ -206,6 +207,13 @@ try {
   await haltForRemediation('store-unusable', String(err))
 }
 await import('node-indexeddb/auto')
+try {
+  const { IDBDatabase } = (await import('node-indexeddb')) as { IDBDatabase: unknown }
+  const prune = installIdbPrune({ IDBDatabase, installedVersion: readInstalledIdbVersion(), log })
+  if (!prune.ok) fatal({ stage: 'idb-version', installed: prune.installed, expected: prune.expected })
+} catch (err) {
+  fatal({ stage: 'idb-version', message: String(err) })
+}
 const sdk = await import('matrix-js-sdk')
 
 const client: MatrixClient = sdk.createClient({

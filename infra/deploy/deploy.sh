@@ -1382,7 +1382,7 @@ ORG_MEMBER_EVENT="io.tayet.member"
 
 # Mapa `events` inteiro no createRoom: power_level_content_override SUBSTITUI o default do Synapse,
 # então citar só a chave nova baixaria m.room.power_levels & cia. de 100 para o state_default (50).
-ORG_POWER_EVENTS='{"m.room.name":50,"m.call.invite":50,"m.room.power_levels":100,"m.room.history_visibility":100,"m.room.canonical_alias":50,"m.room.avatar":50,"m.room.tombstone":100,"m.room.server_acl":100,"m.room.encryption":100,"io.tayet.member":100,"io.tayet.policy":100,"io.tayet.organization":100,"io.tayet.group":100}'
+ORG_POWER_EVENTS='{"m.room.name":50,"m.call.invite":50,"m.room.power_levels":100,"m.room.history_visibility":100,"m.room.canonical_alias":50,"m.room.avatar":50,"m.room.tombstone":100,"m.room.server_acl":100,"m.room.encryption":100,"io.tayet.member":100,"io.tayet.policy":100,"io.tayet.organization":100,"io.tayet.group":100,"io.tayet.name":100}'
 
 # Uma chamada de escrita de #all, com 429 honrado; ecoa o HTTP final. /invite e PUT de state caem
 # no rc_message do EMISSOR (burst 10, depois 1 a cada 5 s no default, medido): espera o retry_after
@@ -1417,7 +1417,7 @@ org_state_summary() {
         my $events = $c->{events};
         print "gated\n" if ref $events eq "HASH" && !(grep {
           !exists $events->{$_} || encode_json($events->{$_}) ne "100"
-        } qw(io.tayet.member io.tayet.policy io.tayet.organization io.tayet.group));
+        } qw(io.tayet.member io.tayet.policy io.tayet.organization io.tayet.group io.tayet.name));
       }
       elsif ($t eq "m.room.member")      { print "member $k $c->{membership}\n" }
       elsif ($t eq "io.tayet.member" && %$c) {
@@ -1429,11 +1429,11 @@ org_state_summary() {
     }'
 }
 
-# Pin the four organization state types at 100 and preserve the other power levels.
+# Pin the five organization state types at 100 and preserve the other power levels.
 org_power_levels_gated() {
   perl -MJSON::PP -e '
     local $/; my $c = decode_json(<STDIN>);
-    $c->{events}{$_} = 100 for qw(io.tayet.member io.tayet.policy io.tayet.organization io.tayet.group);
+    $c->{events}{$_} = 100 for qw(io.tayet.member io.tayet.policy io.tayet.organization io.tayet.group io.tayet.name);
     print JSON::PP->new->canonical->encode($c)'
 }
 
@@ -1830,17 +1830,30 @@ ensure_push_secrets() {
 }
 
 # Generates the org service's two MAS client secrets once (hex, sed-delimiter-safe). Idempotent: a file
-# with both is never touched; the MAS gets the same values from the render.
+# with both is never touched; the MAS gets the same values from the render. A rewrite keeps the name
+# registry key, which `up` ensures on its own (ensure_org_names_key).
 ensure_org_secrets() {
   if [[ -f "$ORG_ENV" ]] && grep -q '^ORG_CLIENT_SECRET=' "$ORG_ENV" && grep -q '^ORG_MAS_ADMIN_CLIENT_SECRET=' "$ORG_ENV"; then
     return 0
   fi
   echo "Generating the org service's client secrets (once) in $ORG_ENV…"
+  local names_key=""
+  if [[ -f "$ORG_ENV" ]]; then names_key="$(grep '^ORG_NAMES_KEY=' "$ORG_ENV" | head -n 1 || true)"; fi
   ( umask 077
     printf 'ORG_CLIENT_SECRET=%s\n' "$(openssl rand -hex 32)"
-    printf 'ORG_MAS_ADMIN_CLIENT_SECRET=%s\n' "$(openssl rand -hex 32)" ) > "$ORG_ENV.tmp"
+    printf 'ORG_MAS_ADMIN_CLIENT_SECRET=%s\n' "$(openssl rand -hex 32)"
+    if [[ -n "$names_key" ]]; then printf '%s\n' "$names_key"; fi ) > "$ORG_ENV.tmp"
   chmod 600 "$ORG_ENV.tmp"
   mv "$ORG_ENV.tmp" "$ORG_ENV"
+}
+
+# The org name registry's HMAC key, appended once by `up` when missing; the file's other lines are never
+# rewritten. Never rotated: a new key orphans the registry's entries until the next seed rebuilds them.
+ensure_org_names_key() {
+  if grep -q '^ORG_NAMES_KEY=' "$ORG_ENV"; then return 0; fi
+  echo "Adding the org name registry key (once) to $ORG_ENV…"
+  if [[ -s "$ORG_ENV" && -n "$(tail -c 1 "$ORG_ENV")" ]]; then printf '\n' >> "$ORG_ENV"; fi
+  ( umask 077; printf 'ORG_NAMES_KEY=%s\n' "$(openssl rand -hex 32)" >> "$ORG_ENV" )
 }
 
 agent_volume_exists() { docker volume inspect "$AGENT_VOLUME" >/dev/null 2>&1; }
@@ -2109,6 +2122,7 @@ cmd_up() {
   ensure_agent_secrets
   ensure_push_secrets
   ensure_org_secrets
+  ensure_org_names_key
   warn_stale_client_dist
   # Revoga a credencial de serviço em TODA saída do up — sucesso, exit 1 e SIGINT/TERM.
   # Por que trap e não última linha de cmd_up: sob `set -e`, o exit 1 de um pré-check anômalo ou

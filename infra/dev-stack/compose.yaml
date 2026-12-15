@@ -164,6 +164,8 @@ services:
       ORG_HS_URL: http://synapse:8008
       ORG_SERVER_NAME: tayet.local
       ORG_PEOPLE_PROVIDER_ID: 01HFS6S2SVAR7Y7QYMZJ53ZG00
+      # The name registry's HMAC key: a throwaway pattern, never a production value (the tests use it).
+      ORG_NAMES_KEY: abababababababababababababababababababababababababababababababab
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://localhost:8091/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 5s

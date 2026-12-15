@@ -79,12 +79,15 @@ describe('boot — happy path', () => {
   it('discovers, whoami, lock, key, crypto, marker, sync; SIGTERM → 0', async () => {
     const p = await bootToSync()
     const evts = p.lines.map((l) => l.evt)
-    expect(evts.slice(0, 7)).toEqual(['discovered', 'whoami', 'operator-known', 'store', 'storage-key-created', 'local-token-created', 'identity'])
+    expect(evts.slice(0, 8)).toEqual([
+      'discovered', 'whoami', 'operator-known', 'store', 'storage-key-created', 'local-token-created', 'idb-prune installed', 'identity',
+    ])
     const marker = JSON.parse(await readFile(join(store, 'identity.json'), 'utf8')) as Record<string, unknown>
     expect(marker).toMatchObject({ deviceId: 'FAKEDEV001', userId: USER, server: fake.url })
     expect(((await stat(join(store, 'storage.key'))).mode & 0o777).toString(8)).toBe('600')
     expect(existsSync(join(store, 'indexeddb'))).toBe(true)
     expect(await p.stop()).toBe(0)
+    expect(p.lines.filter(evt('idb-prune installed'))).toEqual([{ evt: 'idb-prune installed', version: '6.0.3' }])
     expect(p.lines.find(evt('shutdown'))).toMatchObject({ signal: 'SIGTERM' })
   })
 
@@ -435,6 +438,54 @@ async function seeded(): Promise<void> {
 }
 const ready = (l: Record<string, unknown>): boolean => l.evt === 'api-listening'
 const idx = (p: { lines: Array<Record<string, unknown>> }, name: string): number => p.lines.findIndex(evt(name))
+
+describe('IndexedDB version at boot', () => {
+  it.each(['mismatched', 'unreadable'])('exits before SDK startup with a %s manifest', async (mode) => {
+    await seeded()
+    const storedToken = 'mpt_storedCredential_DoNotLog_0123456789'
+    const credentialFile = join(store, 'credential')
+    const credential = Buffer.from(JSON.stringify({ token: storedToken, seededFrom: sha256(TOKEN), rotatedAt: new Date(0).toISOString() }))
+    await writeFile(credentialFile, credential, { mode: 0o600 })
+    fake.kill(TOKEN)
+
+    const identityFile = join(store, 'identity.json')
+    const keyFile = join(store, 'storage.key')
+    const indexeddb = join(store, 'indexeddb')
+    const [identity, key, indexStat] = await Promise.all([readFile(identityFile), readFile(keyFile), stat(indexeddb)])
+    const manifest = join(store, `${storedToken}.json`)
+    if (mode === 'mismatched') await writeFile(manifest, JSON.stringify({ version: '6.0.4' }))
+    const diagnostic = mode === 'mismatched'
+      ? { installed: '6.0.4', expected: '6.0.3' }
+      : { message: `ENOENT: no such file or directory, open '${join(store, '[redacted].json')}'` }
+    const requestsBeforeBoot = fake.requests.length
+
+    const p = startSidecar(args(), {
+      nodeArgs: ['--import', join(SIDECAR_ROOT, 'test', 'support', 'idb-manifest-hook.mjs')],
+      env: { TAYET_TEST_IDB_MANIFEST: manifest },
+    })
+    try {
+      await p.waitFor((line) => line.evt === 'fatal' || line.evt === 'started')
+      expect(p.lines.filter(evt('fatal'))).toEqual([{ evt: 'fatal', stage: 'idb-version', ...diagnostic }])
+      expect(await p.exited).toBe(1)
+    } finally {
+      await p.stop()
+    }
+    expect(p.lines.some(evt('credential-from-store'))).toBe(true)
+    for (const event of ['idb-prune installed', 'identity-reset', 'identity', 'started', 'sync-state']) {
+      expect(p.lines.some(evt(event))).toBe(false)
+    }
+    for (const stream of [p.stdout(), p.stderr()]) {
+      for (const secret of [TOKEN, storedToken, key.toString('utf8').trim()]) expect(stream).not.toContain(secret)
+    }
+    expect(fake.reissues).toEqual([])
+    expect(fake.requests.slice(requestsBeforeBoot).some((request) => /\/(reissue|sync|keys\/upload)$/.test(request))).toBe(false)
+    expect(await readFile(credentialFile)).toEqual(credential)
+    expect(await readFile(identityFile)).toEqual(identity)
+    expect(await readFile(keyFile)).toEqual(key)
+    expect((await stat(indexeddb)).ino).toBe(indexStat.ino)
+    for (const sentinel of ['REMEDIATION_NEEDED', 'REVOKED']) expect(existsSync(join(store, sentinel))).toBe(false)
+  })
+})
 
 describe('self-reissue — 201: credential, wipe, relaunch (S-h)', () => {
   it('sentinel of the same device → POST once, credential written 0600 before the wipe, relaunch by execve (same PID) before the API listens', async () => {

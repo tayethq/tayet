@@ -32,6 +32,7 @@
 
 import { randomInt } from 'node:crypto'
 import { errorReason, type AuditLog } from './audit.ts'
+import { normalizeName, type NameClaims } from './names.ts'
 import { StepError, type ExitJob, type ExitWorker } from './exits.ts'
 import { readPolicy, writePolicy, type AgentPolicy } from './policy.ts'
 import { AGENT_LOCALPART, type AgentAdmin, type MasUser, type PeopleAdmin, type RoleAdmin, type SystemSession } from './mas-admin.ts'
@@ -103,10 +104,8 @@ export function randomDeviceId(): string {
   return Array.from({ length: DEVICE_LENGTH }, () => DEVICE_ALPHABET[randomInt(DEVICE_ALPHABET.length)]).join('')
 }
 
-// Colisão de nome (dec. 6): caixa, acento e espaço não distinguem.
-export function normalizeName(name: string): string {
-  return name.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase().replace(/\s+/g, ' ').trim()
-}
+// Name collision (dec. 6): the registry's rule (names.ts); case, accent, hyphen and white space do not tell apart.
+export { normalizeName }
 
 const FORBIDDEN: PeopleResult = { status: 403, body: { error: 'forbidden' } }
 const NOT_AGENT: PeopleResult = { status: 400, body: { error: 'not_agent' } }
@@ -181,6 +180,7 @@ export function createAgents(deps: {
   masAdmin: PeopleAdmin & AgentAdmin & Pick<RoleAdmin, 'listActiveUsers'>
   synapse: OrgHomeserver
   audit: AuditLog
+  names: NameClaims
   exits: ExitWorker
   randomId: () => string
   randomDevice?: () => string
@@ -189,7 +189,7 @@ export function createAgents(deps: {
   now?: () => number
   sleep?: (ms: number) => Promise<void>
 }): Agents {
-  const { masAdmin, synapse, audit, randomId, serverName, exits } = deps
+  const { masAdmin, synapse, audit, names, randomId, serverName, exits } = deps
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)))
   const now = deps.now ?? Date.now
   const exclusive = keyedMutex()
@@ -454,24 +454,21 @@ export function createAgents(deps: {
         return { status: 403, body: { error: 'forbidden', reason: 'policy' } }
       }
 
-      // O nome não pode colidir com nenhum `name` gravado em #all, vivo ou em lápide (dec. 6).
-      const wanted = normalizeName(name)
-      const taken = await asSystem(async (token, roomId) =>
-        (await synapse.stateOfType(token, roomId, ORG_MEMBER_EVENT)).some(
-          (m) => typeof m.content.name === 'string' && normalizeName(m.content.name) === wanted,
-        ),
-      )
-      if (taken) {
-        await audit.record({ ...entry, ...forOther, outcome: 'conflict', reason: 'name_taken' })
-        return { status: 409, body: { reason: 'name_taken' } }
-      }
-
-      let target: string | undefined
+      const username = `a-${randomId()}`
+      const target = mxidOf(username)
+      let claimed = false
       let userId: string | undefined
-      let step = 'user'
+      let step = 'names'
       try {
-        const user = await masAdmin.createUser(`a-${randomId()}`, name)
-        target = mxidOf(user.username)
+        const claim = await names.claimUnique('agent', name, target)
+        if (claim === 'in_use') {
+          await audit.record({ ...entry, ...forOther, outcome: 'conflict', reason: 'name_taken' })
+          return { status: 409, body: { reason: 'name_taken' } }
+        }
+        if (claim === 'unavailable') return { status: 503, body: { reason: 'names_unavailable' } }
+        claimed = claim === 'claimed'
+        step = 'user'
+        const user = await masAdmin.createUser(username, name)
         userId = user.id
         step = 'org'
         const key = memberKey(target)
@@ -491,19 +488,22 @@ export function createAgents(deps: {
       } catch (err) {
         // Conta sem credencial não serve a ninguém e um retry criaria outra: desfaz (como o P2 no
         // email). Best-effort, uma tentativa; a lápide guarda o `kind` mesmo que o evento não exista.
-        if (userId !== undefined && target !== undefined) {
-          const created = { id: userId, mxid: target }
-          await masAdmin
-            .deactivate(created.id, { skipErase: true })
-            .then(() =>
-              asSystem((token, roomId) =>
-                synapse.putState(token, roomId, ORG_MEMBER_EVENT, memberKey(created.mxid), { removed: true, kind: 'agent' }),
-              ),
-            )
-            .then(
-              () => audit.record({ ...entry, ...forOther, verb: 'agents.create.compensated', outcome: 'removed', target: created.mxid }),
-              () => undefined,
-            )
+        try {
+          if (userId !== undefined) {
+            await masAdmin
+              .deactivate(userId, { skipErase: true })
+              .then(() =>
+                asSystem((token, roomId) =>
+                  synapse.putState(token, roomId, ORG_MEMBER_EVENT, memberKey(target), { removed: true, kind: 'agent' }),
+                ),
+              )
+              .then(
+                () => audit.record({ ...entry, ...forOther, verb: 'agents.create.compensated', outcome: 'removed', target }),
+                () => undefined,
+              )
+          }
+        } finally {
+          if (claimed) await names.releaseName(name, target)
         }
         await audit.record({
           ...entry,
@@ -511,7 +511,7 @@ export function createAgents(deps: {
           outcome: 'error',
           step,
           reason: errorReason(err),
-          ...(target !== undefined ? { target } : {}),
+          ...(userId !== undefined ? { target } : {}),
         })
         return { status: 502, body: { error: 'partial', step } }
       }
@@ -761,18 +761,17 @@ export function createAgents(deps: {
 
     const key = memberKey(target)
     let step = 'org'
+    let claimed = false
     try {
-      // Uma leitura de #all: o evento do agente (vivo) e a colisão do nome novo, excluindo o próprio.
       const verdict = await asSystem(async (token, roomId) => {
-        const members = await synapse.stateOfType(token, roomId, ORG_MEMBER_EVENT)
-        const own = members.find((m) => m.stateKey === key)?.content
-        if (own === undefined || isTombstone(own) || recordedKindOf(own) !== 'agent') return 'not_found' as const
-        if (patch.name !== undefined) {
-          const wanted = normalizeName(patch.name)
-          const taken = members.some(
-            (m) => m.stateKey !== key && typeof m.content.name === 'string' && normalizeName(m.content.name) === wanted,
-          )
-          if (taken) return 'name_taken' as const
+        const own = await synapse.getState(token, roomId, ORG_MEMBER_EVENT, key)
+        if (own === null || isTombstone(own) || recordedKindOf(own) !== 'agent') return 'not_found'
+        if (patch.name !== undefined && (typeof own.name !== 'string' || normalizeName(patch.name) !== normalizeName(own.name))) {
+          step = 'names'
+          const claim = await names.claimUnique('agent', patch.name, target)
+          if (claim === 'in_use' || claim === 'unavailable') return claim
+          claimed = claim === 'claimed'
+          step = 'org'
         }
         // `kind` e `operator` vêm do gravado: o PATCH só alcança nome e cor.
         const next = {
@@ -788,15 +787,17 @@ export function createAgents(deps: {
         await audit.record({ ...entry, outcome: 'not_found' })
         return NOT_FOUND
       }
-      if (verdict === 'name_taken') {
+      if (verdict === 'in_use') {
         await audit.record({ ...entry, outcome: 'conflict', reason: 'name_taken' })
         return { status: 409, body: { reason: 'name_taken' } }
       }
+      if (verdict === 'unavailable') return { status: 503, body: { reason: 'names_unavailable' } }
       if (patch.name !== undefined) {
         // O displayname é da conta do agente: só uma sessão dele o escreve. Sessão curta, revogada
         // pelo id; nunca revokeAgentSessions, que derrubaria a credencial em uso. Sempre escreve (mesmo
         // nome igual ao gravado): um PATCH que parou aqui (502 displayname) conclui ao repetir.
         step = 'displayname'
+        await names.releaseOthers(target, patch.name)
         const session = await masAdmin.mintAgentProfileSession(user.id, PROFILE_SESSION_TTL_S)
         try {
           await synapse.setDisplayName(session.token, target, patch.name)
@@ -805,6 +806,7 @@ export function createAgents(deps: {
         }
       }
     } catch (err) {
+      if (claimed && step === 'org' && patch.name !== undefined) await names.releaseName(patch.name, target)
       await audit.record({ ...entry, outcome: 'error', step, reason: errorReason(err) })
       return { status: 502, body: { error: 'partial', step } }
     }

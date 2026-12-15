@@ -33,6 +33,12 @@ export interface AuditEntry {
     | 'org.groups.create'
     | 'org.groups.update'
     | 'org.groups.active'
+    | 'names.reserve' // the name registry; never the name, the ficha or the room
+    | 'names.confirm'
+    | 'names.release'
+    | 'names.nickname'
+    | 'names.load' // boot: the index read from the organization room, with `count`
+    | 'names.seed' // boot: the seed, with `seed` (numbers only)
   outcome:
     | 'created'
     | 'conflict'
@@ -68,6 +74,8 @@ export interface AuditEntry {
   count?: number // people.remove: how many agents the choice reached
   concurrent?: true // agents.reissue/transfer: a chamada esperou a trava do agente (ADR-087 dec. 9, K4)
   fields?: string[] // agents.update and org.profile: which fields changed (never the values)
+  failed?: number // Name registry entries that could not be released.
+  seed?: { rooms: number; written: number; failed: number; duplicates: Record<string, number>; sessions: number }
   reason?: string // por que falhou (errorReason); nunca email, token ou corpo de resposta
 }
 

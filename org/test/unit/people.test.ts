@@ -15,7 +15,9 @@ import { exitWorker } from '../../src/exits.ts'
 import { createPeople, randomLocalpart, systemWriter } from '../../src/people.ts'
 import { homeserver } from '../../src/synapse.ts'
 import { fakeFetch, fakeIntrospector, ME, PROVIDER, ROOM, SERVER, seed, type Fake } from '../support/fake-org.ts'
+import { fakeNameClaims } from '../support/fake-names.ts'
 
+let claims: ReturnType<typeof fakeNameClaims>
 let dir: string
 let server: Server
 let base: string
@@ -23,6 +25,7 @@ let fake: Fake
 
 async function start(): Promise<void> {
   const fetchFn = fakeFetch(fake)
+  claims = fakeNameClaims()
   const admin = masAdmin({ url: 'http://mas:8081', tokenUrl: 'http://mas:8080/oauth2/token', clientId: 'id', clientSecret: 's', fetchFn })
   const audit = jsonlAudit(join(dir, 'audit.jsonl'))
   const synapse = homeserver({
@@ -35,13 +38,15 @@ async function start(): Promise<void> {
   })
   let n = 0
   const exits = exitWorker({ dir: join(dir, 'exits'), masAdmin: admin, synapse, sleep: () => new Promise((r) => setImmediate(r)) })
-  const agents = createAgents({ masAdmin: admin, synapse, audit, exits, randomId: randomLocalpart, serverName: SERVER })
+  const agents = createAgents({ names: claims, masAdmin: admin, synapse, audit, exits, randomId: randomLocalpart, serverName: SERVER })
   server = createOrgServer({
-    groups: createGroups({ masAdmin: admin, synapse, audit, serverName: SERVER, asSystem: systemWriter({ masAdmin: admin, synapse, serverName: SERVER }) }),
+    groups: createGroups({ names: claims, claimsReady: () => true, masAdmin: admin, synapse, audit, serverName: SERVER, asSystem: systemWriter({ masAdmin: admin, synapse, serverName: SERVER }) }),
     profile: createProfile({ masAdmin: admin, synapse, audit, serverName: SERVER, storeDir: dir }),
     introspector: fakeIntrospector(),
     audit,
     people: createPeople({
+      names: claims,
+      withPerson: claims.withPerson,
       masAdmin: admin,
       synapse,
       audit,
@@ -133,6 +138,44 @@ describe('POST /v1/people', () => {
     expect(fake.sessions[0]!.revoked).toBe(true)
   })
 
+  it.each([
+    ['in_use', 409, { reason: 'name_in_use' }],
+    ['unavailable', 503, { reason: 'names_unavailable' }],
+    ['throw', 502, { error: 'partial', step: 'names' }],
+  ] as const)('refuses a new account before MAS and member writes when the claim is %s', async (answer, status, body) => {
+    await start()
+    if (answer === 'throw') claims.joinPeople.mockRejectedValueOnce(new Error('claim write'))
+    else if (answer === 'in_use') await claims.claimUnique('channel', 'Ana Lima', '!channel')
+    else claims.joinPeople.mockResolvedValueOnce(answer)
+    const res = await invite('tok-alice')
+    expect(res.status).toBe(status)
+    expect(await res.json()).toEqual(body)
+    expect(claims.joinPeople).toHaveBeenCalledWith('Ana Lima', MXID)
+    expect(fake.users).toHaveLength(4)
+    expect(fake.state.size).toBe(0)
+  })
+
+  it('rejoins the full name on a same-kind tombstone after checking the recorded kind', async () => {
+    await start()
+    await invite('tok-alice')
+    claims.joinPeople.mockClear()
+    fake.state.set(KEY, { removed: true, kind: 'guest' })
+    expect((await invite('tok-alice')).status).toBe(409)
+    expect(claims.joinPeople).not.toHaveBeenCalled()
+    fake.state.set(KEY, { removed: true, kind: 'member' })
+    expect((await invite('tok-alice')).status).toBe(201)
+    expect(claims.joinPeople.mock.calls).toEqual([['Ana Lima', MXID]])
+  })
+
+  it('does not contact the registry when compensating a guest invite', async () => {
+    await start()
+    fake.failing.add('POST /api/admin/v1/user-emails')
+    const res = await invite('tok-alice', { kind: 'guest', name: 'Guest', email: 'guest@example.com' })
+    expect(res.status).toBe(502)
+    expect(claims.joinPeople).not.toHaveBeenCalled()
+    expect(claims.leavePeople).not.toHaveBeenCalled()
+  })
+
   it('não-admin → 403 sem efeito nenhum, com o actor no audit', async () => {
     await start()
     const res = await invite('tok-bob')
@@ -220,6 +263,7 @@ describe('POST /v1/people', () => {
     expect(again.status).toBe(201)
     expect(await again.json()).toEqual({ userId: MXID, kind: 'member', completed: ['email'] })
     expect(fake.state.get(KEY)).toEqual({ kind: 'member', name: 'Nome Antigo', email: 'ana@fora.com' })
+    expect(claims.joinPeople).toHaveBeenCalledTimes(1)
   })
 
   it('falha no email → conta desativada e audit compensated; reexecutar cria conta nova', async () => {
@@ -229,6 +273,7 @@ describe('POST /v1/people', () => {
     expect(res.status).toBe(502)
     expect(await res.json()).toEqual({ error: 'partial', step: 'email' })
     expect(fake.users.at(-1)).toMatchObject({ username: 'u-r1', deactivated: true })
+    expect(claims.leavePeople).toHaveBeenCalledWith(MXID, [])
     const entries = await audit()
     expect(entries.at(-2)).toMatchObject({ verb: 'people.invite.compensated', actor: 'alice', target: MXID })
     expect(entries.at(-1)).toMatchObject({ verb: 'people.invite.partial', step: 'email', target: MXID })
@@ -244,6 +289,7 @@ describe('POST /v1/people', () => {
     fake.failing.add('POST /api/admin/v1/users/U-u-r1/deactivate')
     expect((await invite('tok-alice')).status).toBe(502)
     expect(fake.users.at(-1)?.deactivated).toBeUndefined()
+    expect(claims.leavePeople).not.toHaveBeenCalled()
     const verbs = (await audit()).map((e) => e.verb)
     expect(verbs).not.toContain('people.invite.compensated')
     expect(verbs.at(-1)).toBe('people.invite.partial')
@@ -447,8 +493,13 @@ describe('DELETE /v1/people/:userId', () => {
   it('deactivate com skip_erase, vínculo removido, lápide com o kind, audit com actor e target', async () => {
     await start()
     await invite('tok-alice')
+    claims.leavePeople.mockImplementationOnce(() => {
+      expect(fake.state.get(KEY)).toEqual({ removed: true, kind: 'member' })
+      return Promise.resolve()
+    })
     const res = await remove('tok-alice', MXID)
     expect(res.status).toBe(200)
+    expect(claims.leavePeople).toHaveBeenCalledWith(MXID, [])
     expect(fake.users.at(-1)?.deactivated).toBe(true)
     expect(fake.links).toEqual([])
     expect(fake.state.get(KEY)).toEqual({ removed: true, kind: 'member' })

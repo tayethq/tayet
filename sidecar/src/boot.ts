@@ -61,6 +61,7 @@ import { declareAtBoot, readSlackManifest, type SlackManifest } from './slack-ma
 import { discover, DiscoveryError, type Discovery } from './discovery'
 import { EXIT, ExitError, RelaunchError, type ExitCode } from './exit-codes'
 import { UnavailableError } from './http'
+import { installIdbPrune, readInstalledIdbVersion } from './idb-prune'
 import { log, registerSecret, routeConsole } from './log'
 import { lookupOperator } from './operator'
 import {
@@ -501,6 +502,17 @@ async function run(cli: CliOptions, manifest?: SlackManifest): Promise<Core> {
     return rotate('store-unusable', String(err))
   }
   await import('node-indexeddb/auto')
+  const { IDBDatabase } = (await import('node-indexeddb')) as { IDBDatabase: unknown }
+  let installedVersion: string
+  try {
+    installedVersion = readInstalledIdbVersion()
+  } catch (err) {
+    exit(EXIT.unexpected, { evt: 'fatal', stage: 'idb-version', message: err instanceof Error ? err.message : String(err) })
+  }
+  const prune = installIdbPrune({ IDBDatabase, installedVersion, log })
+  if (!prune.ok) {
+    exit(EXIT.unexpected, { evt: 'fatal', stage: 'idb-version', installed: prune.installed, expected: prune.expected })
+  }
   const sdk = await import('matrix-js-sdk')
 
   const client: MatrixClient = sdk.createClient({

@@ -44,6 +44,14 @@ export interface PeopleAdmin {
   reapExpiredSystemSessions(): Promise<number>
 }
 
+// The names seed's read at boot: a short personal session of `system` that also carries the Synapse
+// admin scope, used only for GETs of the admin room list and room state, and revoked by the caller.
+// Neither the actor nor the scope is a parameter. Synapse refuses a token with the admin scope alone
+// (401 on the admin API), so the client API scope goes with it.
+export interface SeedAdmin {
+  mintSystemSeedSession(expiresIn: number): Promise<SystemSession>
+}
+
 // The organization admin role: the MAS admin flag, written and read in bulk. Every list is
 // active-only and walks every page.
 export interface RoleAdmin {
@@ -96,7 +104,11 @@ const ADMIN_TOKEN_SCOPE = 'urn:mas:admin'
 const SYSTEM_USERNAME = 'system'
 // O mínimo com que o Synapse aceita o token; escopo vazio é 400 no MAS (medido em 02/Nov). Jamais
 // urn:synapse:admin:*: o MAS não valida o escopo pedido pelo client admin (ADR-083, addendum).
+// This session never carries the admin scope; the names seed mints its own (SYSTEM_SEED_SESSION_SCOPE).
 const SYSTEM_SESSION_SCOPE = 'urn:matrix:client:api:*'
+// The only mint with the admin scope: the names seed, read-only (names.ts).
+const SYSTEM_SEED_SESSION_SCOPE = 'urn:matrix:client:api:* urn:synapse:admin:*'
+const SYSTEM_SEED_SESSION_NAME = 'org names seed'
 const AGENT_SESSION_NAME = 'tayet-agent'
 const AGENT_PROFILE_SESSION_NAME = 'escrow agent profile'
 const PAGE_SIZE = 100
@@ -133,7 +145,7 @@ export function masAdmin(opts: {
   timeoutMs?: number
   fetchFn?: typeof fetch
   now?: () => Date
-}): PeopleAdmin & AgentAdmin & RoleAdmin {
+}): PeopleAdmin & AgentAdmin & RoleAdmin & SeedAdmin {
   const fetchFn = opts.fetchFn ?? globalThis.fetch
   const timeoutMs = opts.timeoutMs ?? 5000
   const now = opts.now ?? (() => new Date())
@@ -313,6 +325,20 @@ export function masAdmin(opts: {
     },
 
     revokeSession,
+
+    async mintSystemSeedSession(expiresIn) {
+      const system = await findUserByUsername(SYSTEM_USERNAME)
+      if (system === null) throw new Error('system account missing')
+      const res = await call('POST', '/api/admin/v1/personal-sessions', {
+        actor_user_id: system.id,
+        human_name: SYSTEM_SEED_SESSION_NAME,
+        scope: SYSTEM_SEED_SESSION_SCOPE,
+        expires_in: expiresIn,
+      })
+      if (!res.ok) throw new Error(`mint seed session: ${res.status}`)
+      const { data } = (await res.json()) as { data: { id: string; attributes: { access_token: string } } }
+      return { id: data.id, token: data.attributes.access_token }
+    },
 
     // O sweep do `up` não alcança personal session (ADR-083, addendum): a revogação best-effort que
     // falhou fica "ativa" no MAS depois de expirar, e é aqui que ela sai.

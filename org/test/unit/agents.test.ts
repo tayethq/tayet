@@ -15,6 +15,7 @@ import { createAgents, keyedMutex, normalizeName, randomDeviceId } from '../../s
 import { exitWorker } from '../../src/exits.ts'
 import { homeserver } from '../../src/synapse.ts'
 import { fakeFetch, fakeIntrospector, ME, PROVIDER, ROOM, SERVER, seed, type Fake } from '../support/fake-org.ts'
+import { fakeNameClaims } from '../support/fake-names.ts'
 
 // POST/DELETE /v1/agents e /reissue (ADR-086) contra o MAS e o Synapse falsos de fake-org.ts.
 
@@ -24,6 +25,7 @@ const AGENT_MXID = `@${AGENT}:${SERVER}`
 const AGENT_KEY = `${ME}|${AGENT}:${SERVER}`
 const ALICE_KEY = `${ME}|alice:${SERVER}`
 
+let claims: ReturnType<typeof fakeNameClaims>
 let dir: string
 let server: Server
 let base: string
@@ -39,6 +41,7 @@ let onSleep: ((ms: number) => void) | undefined
 
 async function start(): Promise<void> {
   const inner = fakeFetch(fake)
+  claims = fakeNameClaims()
   // Ordem das chamadas à admin API, para provar kill→mint.
   const fetchFn = ((input: string, init?: RequestInit) => {
     calls.push(`${init?.method ?? 'GET'} ${decodeURIComponent(new URL(input).pathname)}`)
@@ -59,6 +62,7 @@ async function start(): Promise<void> {
   }
   const exits = exitWorker({ dir: join(dir, 'exits'), masAdmin: admin, synapse, sleep })
   service = createAgents({
+    names: claims,
     masAdmin: admin,
     synapse,
     audit,
@@ -71,12 +75,14 @@ async function start(): Promise<void> {
     sleep,
   })
   server = createOrgServer({
-    groups: createGroups({ masAdmin: admin, synapse, audit, serverName: SERVER, asSystem }),
+    groups: createGroups({ names: claims, claimsReady: () => true, masAdmin: admin, synapse, audit, serverName: SERVER, asSystem }),
     profile: createProfile({ masAdmin: admin, synapse, audit, serverName: SERVER, storeDir: dir }),
     introspector: fakeIntrospector(fake),
     audit,
     admins: createAdmins({ masAdmin: admin, synapse, audit, asSystem, serverName: SERVER, custodyUsername: 'cofre' }),
     people: createPeople({
+      names: claims,
+      withPerson: claims.withPerson,
       masAdmin: admin,
       synapse,
       audit,
@@ -201,10 +207,10 @@ describe('POST /v1/agents', () => {
   })
 
   it.each(['Ana Souza', 'ana  souza', 'Ána Souza', ' ANA\tSOUZA '])(
-    'nome que colide (caixa, acento, espaço) com um name de #all → 409 name_taken: %j',
+    'nome que colide (caixa, acento, espaço) com uma pessoa → 409 name_taken: %j',
     async (name) => {
       await start()
-      fake.state.set(`${ME}|u-x:${SERVER}`, { kind: 'member', name: 'Ana Souza' })
+      await claims.joinPeople('Ana Souza', `@u-x:${SERVER}`)
       const res = await create('tok-alice', { name })
       expect(res.status).toBe(409)
       expect(await res.json()).toEqual({ reason: 'name_taken' })
@@ -213,12 +219,45 @@ describe('POST /v1/agents', () => {
     },
   )
 
-  it('colide também com o nome de outro agente e com lápide que carregue nome', async () => {
+  it('colide com o nome de outro agente e permite o nome de uma pessoa removida', async () => {
     await start()
     expect((await create('tok-alice', { name: 'Relatórios' })).status).toBe(201)
     expect((await create('tok-alice', { name: 'relatorios' })).status).toBe(409)
     fake.state.set(`${ME}|u-y:${SERVER}`, { removed: true, kind: 'guest', name: 'Bia' })
-    expect((await create('tok-alice', { name: 'bia' })).status).toBe(409)
+    expect((await create('tok-alice', { name: 'bia' })).status).toBe(201)
+  })
+
+  it.each(['channel', 'group'] as const)('refuses a name held by a %s before creating the account', async (kind) => {
+    await start()
+    await claims.claimUnique(kind, 'Relatórios', 'another-holder')
+    const res = await create('tok-alice')
+    expect(res.status).toBe(409)
+    expect(await res.json()).toEqual({ reason: 'name_taken' })
+    expect(calls).not.toContain('POST /api/admin/v1/users')
+  })
+
+  it('reports unavailable and failed claims before any MAS creation', async () => {
+    await start()
+    claims.claimUnique.mockResolvedValueOnce('unavailable').mockRejectedValueOnce(new Error('claim write'))
+    const unavailable = await create('tok-alice')
+    expect(unavailable.status).toBe(503)
+    expect(await unavailable.json()).toEqual({ reason: 'names_unavailable' })
+    const failed = await create('tok-alice')
+    expect(failed.status).toBe(502)
+    expect(await failed.json()).toEqual({ error: 'partial', step: 'names' })
+    expect(calls).not.toContain('POST /api/admin/v1/users')
+  })
+
+  it.each(['claimed', 'held'] as const)('compensates a failed MAS creation only after %s', async (claim) => {
+    await start()
+    if (claim === 'held') await claims.claimUnique('agent', 'Relatórios', AGENT_MXID)
+    fake.failing.add('POST /api/admin/v1/users')
+    const res = await create('tok-alice')
+    expect(res.status).toBe(502)
+    expect(await res.json()).toEqual({ error: 'partial', step: 'user' })
+    expect(claims.claimUnique).toHaveBeenLastCalledWith('agent', 'Relatórios', AGENT_MXID)
+    if (claim === 'claimed') expect(claims.releaseName).toHaveBeenCalledWith('Relatórios', AGENT_MXID)
+    else expect(claims.releaseName).not.toHaveBeenCalled()
   })
 
   it('membro sem o flag, sem política gravada → 201 com a credencial, operado por ele (ADR-120 dec. 1)', async () => {
@@ -324,6 +363,8 @@ describe('PATCH /v1/agents/:userId', () => {
     expect(res.status).toBe(200)
     expect(fake.state.get(AGENT_KEY)).toEqual({ kind: 'agent', name: 'Relatórios', operator: 'alice', color: 'ardosia' })
     expect(fake.displaynames).toEqual([])
+    expect(claims.claimUnique).toHaveBeenCalledTimes(1)
+    expect(claims.releaseOthers).not.toHaveBeenCalled()
     expect((await audit()).at(-1)).toMatchObject({ verb: 'agents.update', outcome: 'updated', target: AGENT_MXID, fields: ['color'] })
   })
 
@@ -355,13 +396,18 @@ describe('PATCH /v1/agents/:userId', () => {
 
   it('colisão no rename (normalizada) → 409, sem efeito; o próprio nome não colide', async () => {
     await withAgent()
+    await claims.joinPeople('Alice', `@alice:${SERVER}`)
     expect((await patch('tok-alice', AGENT_MXID, { name: 'ALICE' })).status).toBe(409)
     expect(fake.state.get(AGENT_KEY)?.name).toBe('Relatórios')
     expect(fake.displaynames).toEqual([])
     expect((await audit()).at(-1)).toMatchObject({ verb: 'agents.update', outcome: 'conflict', reason: 'name_taken' })
-    // Mesmo nome com outra caixa/acento: é o próprio agente, não colide.
+    // The saved name can be a seeded duplicate of someone else's entry.
+    claims.entries.set('relatorios', { kind: 'channel', holder: '!other' })
+    claims.claimUnique.mockClear()
     expect((await patch('tok-alice', AGENT_MXID, { name: 'relatorios' })).status).toBe(200)
     expect(fake.state.get(AGENT_KEY)?.name).toBe('relatorios')
+    expect(claims.claimUnique).not.toHaveBeenCalled()
+    expect(claims.releaseOthers).toHaveBeenCalledWith(AGENT_MXID, 'relatorios')
   })
 
   it('não-admin → 403 sem efeito', async () => {
@@ -385,6 +431,9 @@ describe('PATCH /v1/agents/:userId', () => {
     expect((await remove('tok-alice', AGENT_MXID)).status).toBe(200)
     expect((await patch('tok-alice', AGENT_MXID, { color: 'malva' })).status).toBe(404)
     expect(fake.state.get(AGENT_KEY)).toEqual({ removed: true, kind: 'agent' })
+    expect(claims.claimUnique).toHaveBeenCalledTimes(1)
+    expect(claims.releaseOthers).not.toHaveBeenCalled()
+    expect(claims.releaseName).not.toHaveBeenCalled()
   })
 
   it('falha no displayname → 502 displayname; a sessão curta é revogada; repetir conclui', async () => {
@@ -397,6 +446,23 @@ describe('PATCH /v1/agents/:userId', () => {
     fake.failing.clear()
     expect((await patch('tok-alice', AGENT_MXID, { name: 'Resumos' })).status).toBe(200)
     expect(fake.displaynames.map((d) => d.displayname)).toEqual(['Resumos'])
+    expect(claims.claimUnique.mock.calls.map(([, name]) => name)).toEqual(['Relatórios', 'Resumos'])
+    expect(claims.releaseOthers.mock.calls).toEqual([[AGENT_MXID, 'Resumos'], [AGENT_MXID, 'Resumos']])
+    expect(claims.entries.get('resumos')).toEqual({ kind: 'agent', holder: AGENT_MXID })
+    expect(claims.entries.has('relatorios')).toBe(false)
+    expect(claims.releaseName).not.toHaveBeenCalled()
+  })
+
+  it('releases a newly claimed name if writing the member record fails', async () => {
+    await withAgent()
+    fake.failing.add(`PUT /_matrix/client/v3/rooms/${ROOM}/state/${ME}/${AGENT_MXID.slice(1)}`)
+    const res = await patch('tok-alice', AGENT_MXID, { name: 'Resumos' })
+    expect(res.status).toBe(502)
+    expect(await res.json()).toEqual({ error: 'partial', step: 'org' })
+    expect(claims.releaseName).toHaveBeenCalledWith('Resumos', AGENT_MXID)
+    expect(claims.entries.has('resumos')).toBe(false)
+    expect(claims.entries.has('relatorios')).toBe(true)
+    expect(fake.displaynames).toEqual([])
   })
 
   it('mintAgentProfileSession recusa conta que não é a-', async () => {
