@@ -63,6 +63,7 @@ import {
   type OwnAnchored,
   type SetTimer,
 } from './anchored'
+import type { FetchedEvents } from './fetched-events'
 import type { SendResult } from './queue'
 import { ReadError, type Resolver } from './read'
 import type { WriteJob } from './send'
@@ -89,8 +90,8 @@ export type { SetTimer }
 export type OwnPanel = OwnAnchored
 export type PanelReader = AnchoredReader
 
-export function createPanelReader(client: PanelClient, me: () => string): PanelReader {
-  return createAnchoredReader(client, me, PANEL_REL_TYPE)
+export function createPanelReader(client: PanelClient, me: () => string, fetched?: FetchedEvents): PanelReader {
+  return createAnchoredReader(client, me, PANEL_REL_TYPE, fetched)
 }
 
 // ── The scheduler (the panel's lane of the anchored scheduler) ───────────────────────────────────────
@@ -153,6 +154,7 @@ export interface PanelOptions {
 
 export interface PanelDeps extends PanelOptions {
   client: PanelClient
+  fetched?: FetchedEvents
   resolver: Pick<Resolver, 'roomAnyOf' | 'tokenOfRoom'>
   enqueue(job: WriteJob): Promise<SendResult>
   queueIdle(): boolean
@@ -196,7 +198,7 @@ export function createPanelCore(deps: PanelDeps): PanelCore {
     if (id === null) throw new Error('no user id')
     return id
   }
-  const reader = createPanelReader(client, me)
+  const reader = createPanelReader(client, me, deps.fetched)
   let stopped = false
 
   const write = async (roomId: string, version: PanelVersion): Promise<PanelOutcome> => {

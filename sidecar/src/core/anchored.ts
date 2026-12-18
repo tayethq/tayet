@@ -22,6 +22,7 @@
 import type { MatrixClient, MatrixEvent, Room } from 'matrix-js-sdk'
 import { EventType, RelationType } from 'matrix-js-sdk'
 import { relationPage } from './approvals'
+import { createFetchedEvents, fetchedRow } from './fetched-events'
 
 type Log = (line: Record<string, unknown>) => void
 
@@ -54,19 +55,19 @@ export interface AnchoredReader {
   remember(roomId: string, eventId: string): void
 }
 
-export function createAnchoredReader(client: AnchoredClient, me: () => string, relType: string): AnchoredReader {
+export function createAnchoredReader(client: AnchoredClient, me: () => string, relType: string, fetched = createFetchedEvents(client)): AnchoredReader {
   // Conversation → the message's id. Memory only: never a file of the store.
   const ids = new Map<string, string>()
 
   // The agent's own latest edit of the message, read forward to the end (by server instant).
-  const latestEdit = async (roomId: string, messageId: string): Promise<MatrixEvent | undefined> => {
+  const latestEdit = async (roomId: string, messageId: string): Promise<{ ev: MatrixEvent; content: Record<string, unknown> } | undefined> => {
     let from: string | undefined
-    let latest: MatrixEvent | undefined
+    let latest: { ev: MatrixEvent; content: Record<string, unknown> } | undefined
     for (;;) {
-      const page = await relationPage(client, roomId, messageId, RelationType.Replace, from)
-      for (const e of page.events) {
-        if (e.getSender() !== me() || e.isRedacted()) continue
-        if (latest === undefined || e.getTs() >= latest.getTs()) latest = e
+      const page = await relationPage(client, roomId, messageId, RelationType.Replace, from, fetched)
+      for (const row of page.events) {
+        if (row.ev.getSender() !== me() || row.ev.isRedacted()) continue
+        if (latest === undefined || row.ev.getTs() >= latest.ev.getTs()) latest = row
       }
       if (page.next === undefined) return latest
       from = page.next
@@ -76,8 +77,8 @@ export function createAnchoredReader(client: AnchoredClient, me: () => string, r
   const factOf = async (roomId: string, original: MatrixEvent, eventId: string): Promise<OwnAnchored> => {
     const edit = await latestEdit(roomId, eventId)
     if (edit !== undefined) {
-      const next: unknown = decrypted(edit) ? edit.getContent()['m.new_content'] : undefined
-      return { eventId, writtenAt: edit.getTs(), ...(isRecord(next) && { shown: { content: next, at: edit.getTs() } }) }
+      const next: unknown = decrypted(edit.ev) ? edit.content['m.new_content'] : undefined
+      return { eventId, writtenAt: edit.ev.getTs(), ...(isRecord(next) && { shown: { content: next, at: edit.ev.getTs() } }) }
     }
     return {
       eventId,
@@ -88,9 +89,7 @@ export function createAnchoredReader(client: AnchoredClient, me: () => string, r
 
   const load = async (roomId: string, eventId: string): Promise<MatrixEvent | null> => {
     try {
-      const ev = client.getEventMapper({ preventReEmit: true })(await client.fetchRoomEvent(roomId, eventId))
-      await client.decryptEventIfNeeded(ev).catch(() => undefined)
-      return ev
+      return (await fetchedRow(fetched, await client.fetchRoomEvent(roomId, eventId), true)).ev
     } catch {
       return null
     }
@@ -110,8 +109,8 @@ export function createAnchoredReader(client: AnchoredClient, me: () => string, r
       let best: OwnAnchored | null = null
       let from: string | undefined
       for (;;) {
-        const page = await relationPage(client, roomId, anchor, relType, from)
-        for (const ev of page.events) {
+        const page = await relationPage(client, roomId, anchor, relType, from, fetched)
+        for (const { ev } of page.events) {
           const eventId = ev.getId()
           if (eventId === undefined || ev.getSender() !== me() || ev.isRedacted()) continue
           const fact = await factOf(roomId, ev, eventId)

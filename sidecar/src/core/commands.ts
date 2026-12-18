@@ -42,6 +42,7 @@ import {
 } from '@tayet/shared/internal'
 import type { ApiCommandsAccepted, ApiCommandsStatus } from '../api/contract'
 import { anchorOf, createAnchoredReader, type AnchoredClient, type AnchoredLane, type AnchoredOutcome, type AnchoredScheduler, type OwnAnchored } from './anchored'
+import type { FetchedEvents } from './fetched-events'
 import type { SendResult } from './queue'
 import type { Resolver } from './read'
 import type { WriteJob } from './send'
@@ -87,6 +88,7 @@ export interface CommandsFacade {
 
 export interface CommandsDeps {
   client: AnchoredClient & { getRooms(): Room[] }
+  fetched?: FetchedEvents
   resolver: Pick<Resolver, 'tokenOfRoom'>
   enqueue(job: WriteJob): Promise<SendResult>
   scheduler: AnchoredScheduler
@@ -120,7 +122,7 @@ export function createCommandsCore(deps: CommandsDeps): CommandsCore {
     if (id === null) throw new Error('no user id')
     return id
   }
-  const reader = createAnchoredReader(client, me, COMMANDS_REL_TYPE)
+  const reader = createAnchoredReader(client, me, COMMANDS_REL_TYPE, deps.fetched)
   let declared: CommandEntry[] = []
   let declaredHash = hashOf([])
   // Conversation token → the hash of the version written there.

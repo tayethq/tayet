@@ -104,6 +104,7 @@ import { createAnchoredScheduler } from './core/anchored'
 import { createCommandsCore } from './core/commands'
 import { createFormCore } from './core/forms'
 import { createReadSide, infraAccounts } from './core/read'
+import { createFetchedEvents } from './core/fetched-events'
 import { personToken as personTokenOf } from './api/ids'
 import { createWriteGateway } from './core/send'
 import { createWriteQueue } from './core/write-queue'
@@ -525,6 +526,7 @@ async function run(cli: CliOptions, manifest?: SlackManifest): Promise<Core> {
     // the promise rejects): the send queue is the only owner of the retry.
     scheduler: new sdk.MatrixScheduler(() => -1),
   })
+  const fetched = createFetchedEvents(client)
 
   // ── Writes: gateway (one attempt) + queue (ADR-087 dec. 7; §0.3.7 item 4) ──
   // A new transaction id per attempt (queue.ts header); `cancel` targets the last one.
@@ -614,12 +616,12 @@ async function run(cli: CliOptions, manifest?: SlackManifest): Promise<Core> {
   const joins = createJoinLoop(createJoinPorts(client, log, operator), () => ({ healthy: syncHealthy, state: syncState }))
   // Read path (S-c1): created before startClient so it sees the first healthy sync. The write path
   // (S-c2) shares its resolver: one set of reverse lookups, one ts index, one file map.
-  const { facade: read, resolver, announce, bindApprovals, bindCommands, commandAt } = createReadSide(client, log)
+  const { facade: read, resolver, announce, bindApprovals, bindCommands, commandAt } = createReadSide(client, log, { fetched })
   // ADR-091 (A3-3): the approval cards — one reader of card state (the same rule and order as the client),
   // the watch of the agent's open cards (kept in the store) and the facade of the routes.
   const infra = infraAccounts(identity.userId)
   const [custodian, systemAccount] = [...infra]
-  const cards = createCardReader(client, () => ({ custodian, systemAccount }), () => identity.userId)
+  const cards = createCardReader(client, () => ({ custodian, systemAccount }), () => identity.userId, undefined, fetched)
   let sealCard: (roomId: string, eventId: string) => Promise<void> = () => Promise.reject(new Error('not ready'))
   let cardAnswerers: (roomId: string, eventId: string) => Promise<string[]> = () => Promise.reject(new Error('not ready'))
   const watch = new ApprovalWatch({
@@ -633,7 +635,7 @@ async function run(cli: CliOptions, manifest?: SlackManifest): Promise<Core> {
     log,
   })
   await watch.load()
-  const writeDeps = { client, resolver, enqueue: (job: Parameters<typeof queue.enqueue>[0]) => queue.enqueue(job), onRevoked: () => void revoke(), log }
+  const writeDeps = { client, fetched, resolver, enqueue: (job: Parameters<typeof queue.enqueue>[0]) => queue.enqueue(job), onRevoked: () => void revoke(), log }
   const approvals = createApprovalCore({ ...writeDeps, reader: cards, watch })
   sealCard = approvals.seal
   cardAnswerers = approvals.answerersOf
@@ -649,6 +651,7 @@ async function run(cli: CliOptions, manifest?: SlackManifest): Promise<Core> {
   const anchored = createAnchoredScheduler(['panel', 'commands'], { queueIdle: () => queue.size === 0, log })
   const panels = createPanelCore({
     client,
+    fetched,
     resolver,
     enqueue: writeDeps.enqueue,
     queueIdle: () => queue.size === 0,
@@ -658,7 +661,7 @@ async function run(cli: CliOptions, manifest?: SlackManifest): Promise<Core> {
     // A person's entry re-edits the manifest after the panel (§0.3.22 item 7).
     afterEntry: (roomId) => commands.entry(roomId),
   })
-  const commands = createCommandsCore({ client, resolver, enqueue: writeDeps.enqueue, scheduler: anchored, file: join(storeDir, FILES.commands), log })
+  const commands = createCommandsCore({ client, fetched, resolver, enqueue: writeDeps.enqueue, scheduler: anchored, file: join(storeDir, FILES.commands), log })
   await commands.load()
   // ADR-093 (A4-2b): a message carries `command` only for a name in the set declared now.
   bindCommands((name) => commands.declares(name))

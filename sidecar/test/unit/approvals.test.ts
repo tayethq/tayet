@@ -118,6 +118,7 @@ function encryptedRelations(answers: Raw[], edits: Raw[] = []) {
         chunk: page.map((raw) => ({
           ...raw,
           event_id: raw.id,
+          room_id: ROOM,
           type: 'm.room.encrypted',
           ...(raw.redacted && { unsigned: { redacted_because: {} } }),
         })),
@@ -204,18 +205,23 @@ describe('card reader (ADR-091 decs. 4, 5, 7, 9)', () => {
     const raw = { id: '$edit', sender: ME, ts: 42, edit: true, utd: true }
     const r = encryptedRelations([], [raw])
     const decrypt = requestGate()
-    r.client.decryptEventIfNeeded.mockImplementationOnce(() => decrypt.promise)
+    const attempt = r.client.decryptEventIfNeeded.getMockImplementation()!
+    r.client.decryptEventIfNeeded.mockImplementationOnce(async (ev) => {
+      await decrypt.promise
+      await attempt(ev)
+    })
     const first = r.reader.read(ROOM, CARD, OPTIONS)
     await flush()
     const kept = r.mapped.get(raw.id)![0]!
-    await r.reader.read(ROOM, CARD, OPTIONS)
+    const overlap = r.reader.read(ROOM, CARD, OPTIONS)
+    await flush()
+    expect(r.client.decryptEventIfNeeded).toHaveBeenCalledTimes(1)
     decrypt.release()
-    await first
+    await Promise.all([first, overlap])
     expect(r.mapped.get(raw.id)).toEqual([kept])
 
-    raw.utd = kept.raw.utd = false
-    await r.reader.read(ROOM, CARD, OPTIONS)
-    expect(r.mapped.get(raw.id)).toEqual([kept])
+    raw.utd = kept.raw.utd = kept.decrypting = false
+    kept.emit(MatrixEventEvent.Decrypted, kept)
     await r.reader.read(ROOM, CARD, OPTIONS)
     expect(r.mapped.get(raw.id)).toHaveLength(2)
   })
@@ -237,7 +243,7 @@ describe('card reader (ADR-091 decs. 4, 5, 7, 9)', () => {
     expect((await r.reader.read(ROOM, CARD, OPTIONS)).pending).toBe(r.mapped.get(raw.id)![2])
   })
 
-  it.each([undefined, 2])('releases the card’s pending edit when its closed reading is settled (needed: %s)', async (needed) => {
+  it.each([undefined, 2])('reuses the card’s pending edit after a closed reading settles (needed: %s)', async (needed) => {
     const raw = { id: '$edit', sender: ME, ts: 42, edit: true, utd: true }
     const r = encryptedRelations([], [raw])
     const opts = needed === undefined ? {} : { needed }
@@ -245,7 +251,7 @@ describe('card reader (ADR-091 decs. 4, 5, 7, 9)', () => {
     await r.reader.read(ROOM, CARD, OPTIONS, { ...opts, closedAt: 50 })
     expect(r.mapped.get(raw.id)).toHaveLength(1)
     await r.reader.read(ROOM, CARD, OPTIONS, { ...opts, fresh: true })
-    expect(r.mapped.get(raw.id)).toHaveLength(2)
+    expect(r.mapped.get(raw.id)).toHaveLength(1)
   })
 
   it('keeps the newer pending object when an overlapping older read settles', async () => {
@@ -411,7 +417,7 @@ describe('approval watch', () => {
       await vi.advanceTimersByTimeAsync(DECRYPT_RECHECK_MS - 1)
       const beforeRechecks = relations.answerStarts()
       expect(beforeRechecks, 'answer-page starts before 60 seconds').toBeLessThanOrEqual(2)
-      expect(relations.client.getEventMapper).toHaveBeenCalledWith({ preventReEmit: true })
+      expect(relations.client.getEventMapper).toHaveBeenCalledWith({ preventReEmit: true, decrypt: false })
       for (let n = 1; n <= 5; n++) {
         await vi.advanceTimersByTimeAsync(n === 1 ? 1 : DECRYPT_RECHECK_MS)
         expect(relations.answerStarts()).toBe(beforeRechecks + n)
@@ -423,7 +429,7 @@ describe('approval watch', () => {
     }
   })
 
-  it.each([false, true])('keeps one answer object and one late-key subscription (closed: %s)', async (closed) => {
+  it.each([false, true])('keeps one answer object with a registry and a watch subscription (closed: %s)', async (closed) => {
     const raw = { id: '$u', sender: ALICE, ts: 42, utd: true, option: 'approve' }
     const relations = encryptedRelations([raw], closed ? [{ id: '$close', sender: ME, ts: 50, edit: true, closed }] : [])
     // Run the identity check independently of client-level feedback.
@@ -436,7 +442,7 @@ describe('approval watch', () => {
       const objects = new Set(relations.mapped.get(raw.id))
       expect(objects.size, 'distinct answer objects after five rechecks').toBe(1)
       const [kept] = objects
-      expect(kept!.listenerCount(MatrixEventEvent.Decrypted)).toBe(1)
+      expect(kept!.listenerCount(MatrixEventEvent.Decrypted)).toBe(2)
       raw.utd = kept!.raw.utd = false
       kept!.emit(MatrixEventEvent.Decrypted, kept)
       await flush()
@@ -461,14 +467,14 @@ describe('approval watch', () => {
       const first = relations.mapped.get(redacted.id)![0]!
       const second = relations.mapped.get(other.id)![0]!
       await w.fire()
-      expect(first.listenerCount(MatrixEventEvent.Decrypted)).toBe(1)
-      expect(second.listenerCount(MatrixEventEvent.Decrypted)).toBe(1)
+      expect(first.listenerCount(MatrixEventEvent.Decrypted)).toBe(2)
+      expect(second.listenerCount(MatrixEventEvent.Decrypted)).toBe(2)
       redacted.redacted = true
       await w.fire()
       expect(first.listenerCount(MatrixEventEvent.Decrypted)).toBe(0)
-      expect(second.listenerCount(MatrixEventEvent.Decrypted)).toBe(1)
+      expect(second.listenerCount(MatrixEventEvent.Decrypted)).toBe(2)
       await w.watch.stop()
-      expect(second.listenerCount(MatrixEventEvent.Decrypted)).toBe(0)
+      expect(second.listenerCount(MatrixEventEvent.Decrypted)).toBe(1)
     } finally {
       await w.watch.stop()
       await w.cleanup()

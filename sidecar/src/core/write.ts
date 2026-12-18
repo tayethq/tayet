@@ -23,14 +23,15 @@
 //   remote echo, otherwise the raw `/event` — `origin_server_ts` needs no decryption) and the
 //   ApiMessage built from the request (`mentionsMe: false`, `reactions: []`).
 // - The message text and the file bytes never reach a log line; a refusal logs errcode/status only.
-import type { MatrixClient, MatrixEvent, Room } from 'matrix-js-sdk'
-import { ClientPrefix, EventType, MatrixEvent as SdkEvent, Method, RelationType } from 'matrix-js-sdk'
+import type { IEvent, MatrixClient, MatrixEvent, Room } from 'matrix-js-sdk'
+import { ClientPrefix, EventType, Method, RelationType } from 'matrix-js-sdk'
 import { aggregateReactions, APPROVAL_MSGTYPE, buildAttachmentContent, mimetypeToMsgtype, type AttachmentMedia } from '@tayet/shared/internal'
 import { decryptAttachment, encryptAttachment, type EncryptedFileInfo } from '@tayet/shared/internal/attachment-crypto'
 import type { RichDoc } from '@tayet/shared'
 import type { ApiMessage, ApiRich } from '../api/contract'
 import { classifySendError, type SendFailure, type SendResult } from './queue'
 import { ReadError, type Resolver } from './read'
+import { createFetchedEvents, fetchedRow, type FetchedEvents } from './fetched-events'
 import type { WriteJob } from './send'
 
 type Log = (line: Record<string, unknown>) => void
@@ -110,12 +111,13 @@ export interface WriteFacade {
   download(file: string): Promise<Download>
 }
 
-export type WriteClient = Pick<MatrixClient, 'getUserId' | 'fetchRoomEvent' | 'decryptEventIfNeeded' | 'relations' | 'uploadContent' | 'getMediaConfig'> & {
+export type WriteClient = Pick<MatrixClient, 'getUserId' | 'fetchRoomEvent' | 'decryptEventIfNeeded' | 'fetchRelations' | 'uploadContent' | 'getMediaConfig'> & {
   http: Pick<MatrixClient['http'], 'authedRequest'>
 }
 
 export interface WriteDeps {
   client: WriteClient
+  fetched?: FetchedEvents
   resolver: Resolver
   enqueue(job: WriteJob): Promise<SendResult>
   // ADR-087 dec. 8: M_UNKNOWN_TOKEN on a request OUTSIDE the queue (upload, download) revokes the
@@ -126,7 +128,7 @@ export interface WriteDeps {
   log: Log
   // ADR-091 (A3-3): the PATCH of one of the agent's own approval cards (core/approvals.ts). Absent → a
   // card is `not_editable`, as before.
-  editCard?: (room: Room, eventId: string, ev: MatrixEvent, text: string, rich: RichDoc | undefined) => Promise<ApiMessage>
+  editCard?: (room: Room, eventId: string, ev: MatrixEvent, text: string, rich: RichDoc | undefined, raw?: Partial<IEvent>) => Promise<ApiMessage>
 }
 
 // A failure of the queue → the error of the API (the errcode/status of `failed` go to the log only).
@@ -173,6 +175,7 @@ const relatesOf = (ev: MatrixEvent): Relates => {
 // (core/approvals.ts): the same membership rule, the same message lookup, the same accepted `ts`.
 export function writeHelpers(deps: WriteDeps) {
   const { client, resolver, log } = deps
+  const fetched = deps.fetched ?? createFetchedEvents(client)
   const enqueue = (job: WriteJob): Promise<SendResult> => deps.enqueue(job)
 
   const me = (): string => {
@@ -189,25 +192,27 @@ export function writeHelpers(deps: WriteDeps) {
 
   // The event, from the local timeline, the agent's own accepted sends not yet back in the sync (the
   // detached pending list: it carries a local removal too), or the server (decrypted when it can be).
-  const loadEvent = async (room: Room, eventId: string): Promise<MatrixEvent | null> => {
+  const loadWithRaw = async (room: Room, eventId: string): Promise<{ ev: MatrixEvent; raw?: Partial<IEvent> } | null> => {
     const local = room.findEventById(eventId) ?? room.getPendingEvents().find((e) => e.getId() === eventId)
-    if (local !== undefined) return local
+    if (local !== undefined) return { ev: local }
     try {
-      const ev = new SdkEvent(await client.fetchRoomEvent(room.roomId, eventId))
-      await client.decryptEventIfNeeded(ev).catch(() => undefined)
-      return ev
+      const raw = await client.fetchRoomEvent(room.roomId, eventId)
+      return { ev: await fetched.settle(raw), raw }
     } catch {
       return null
     }
   }
+  const loadEvent = async (room: Room, eventId: string): Promise<MatrixEvent | null> =>
+    (await loadWithRaw(room, eventId))?.ev ?? null
 
   // A message row of the conversation by its ts: not redacted (nor being redacted by this agent — a
   // removal accepted but not yet back in the sync), not an edit.
-  const messageAt = async (room: Room, ts: string): Promise<{ eventId: string; ev: MatrixEvent }> => {
+  const messageAt = async (room: Room, ts: string): Promise<{ eventId: string; ev: MatrixEvent; raw?: Partial<IEvent> }> => {
     const eventId = await resolver.eventOf(room, ts)
-    const ev = await loadEvent(room, eventId)
+    const loaded = await loadWithRaw(room, eventId)
+    const ev = loaded?.ev
     if (
-      ev === null ||
+      ev === undefined ||
       ev.isRedacted() ||
       ev.localRedactionEvent() !== null ||
       ev.getType() !== T_MESSAGE ||
@@ -215,7 +220,7 @@ export function writeHelpers(deps: WriteDeps) {
     ) {
       throw new ReadError('message_not_found')
     }
-    return { eventId, ev }
+    return { eventId, ev, raw: loaded?.raw }
   }
 
   // §0.3.7 item 5: a thread named by one of its replies → the thread's root.
@@ -264,8 +269,12 @@ export function writeHelpers(deps: WriteDeps) {
     }
     // A message outside the loaded timeline: the server's relations (reactions are never encrypted).
     try {
-      const res = await client.relations(room.roomId, target, RelationType.Annotation, EventType.Reaction, { limit: 100 })
-      const hit = res.events.find((e) => e.getSender() === mine && e.getRelation()?.key === key && !e.isRedacted())
+      const [raw, res] = await Promise.all([
+        client.fetchRoomEvent(room.roomId, target),
+        client.fetchRelations(room.roomId, target, RelationType.Annotation, EventType.Reaction, { limit: 100 }),
+      ])
+      const [, events] = await Promise.all([fetchedRow(fetched, raw), Promise.all(res.chunk.map((reaction) => fetched.settle(reaction)))])
+      const hit = events.find((e) => e.getSender() === mine && e.getRelation()?.key === key && !e.isRedacted())
       return hit?.getId() ?? null
     } catch {
       return null
@@ -287,7 +296,7 @@ export function writeHelpers(deps: WriteDeps) {
     return out
   }
 
-  return { me, joined, loadEvent, messageAt, threadRoot, instantOf, acceptedTs, run, owned, ownReaction, tsOfRelation, enqueue }
+  return { me, joined, fetched, loadEvent, loadWithRaw, messageAt, threadRoot, instantOf, acceptedTs, run, owned, ownReaction, tsOfRelation, enqueue }
 }
 
 export function createWriteFacade(deps: WriteDeps): WriteFacade {
@@ -341,11 +350,11 @@ export function createWriteFacade(deps: WriteDeps): WriteFacade {
 
     async edit(conversation, ts, text, rich) {
       const room = joined(conversation)
-      const { eventId, ev } = await messageAt(room, ts)
+      const { eventId, ev, raw } = await messageAt(room, ts)
       owned(ev)
       // ADR-091 (A3-3): the agent's own approval card — only the request changes (core/approvals.ts).
       if (!ev.isDecryptionFailure() && ev.getContent().msgtype === APPROVAL_MSGTYPE && deps.editCard !== undefined) {
-        return deps.editCard(room, eventId, ev, text, rich)
+        return deps.editCard(room, eventId, ev, text, rich, raw)
       }
       // An attachment (or what cannot be read) is not edited: the client edits text only.
       if (ev.isDecryptionFailure() || !EDITABLE.has(ev.getContent().msgtype)) throw new WriteError('not_editable')

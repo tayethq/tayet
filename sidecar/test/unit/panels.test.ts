@@ -296,7 +296,7 @@ describe('panel reader: the anchor’s relations, nothing at rest (fork 1)', () 
     expect(await reader.find(ROOM)).toEqual({ eventId: '$p', writtenAt: 10, shown: { content: panelContent('oi', 'Status'), at: 10 } })
     expect(calls.anchor).toBe(2)
     expect(calls.event).toBe(1)
-    expect(mapper).toHaveBeenNthCalledWith(1, { preventReEmit: true })
+    expect(mapper).toHaveBeenNthCalledWith(1, { preventReEmit: true, decrypt: false })
   })
 
   it('the agent’s own latest edit is what it shows; another account’s edit never counts', async () => {

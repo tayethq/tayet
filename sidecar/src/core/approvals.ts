@@ -24,8 +24,8 @@
 //   What went out is kept per card as person token + instant (in memory and in the file, written AFTER the
 //   event): the boot emits only what is missing, and a stop between the event and the write repeats it.
 // - Nothing of the protocol reaches a log line: reasons and counts only.
-import type { MatrixClient, MatrixEvent, Room } from 'matrix-js-sdk'
-import { Direction, MatrixEvent as SdkEvent, MatrixEventEvent, RelationType } from 'matrix-js-sdk'
+import type { IEvent, MatrixClient, MatrixEvent, Room } from 'matrix-js-sdk'
+import { Direction, MatrixEventEvent, RelationType } from 'matrix-js-sdk'
 import { readFile } from 'node:fs/promises'
 import {
   APPROVAL_ANSWERERS_MAX,
@@ -43,7 +43,6 @@ import {
   buildApprovalContent,
   buildApprovalEditContent,
   displayedEdit,
-  editAppliesTo,
   isAgentSender,
   mayAnswer,
   readApprovalAnswerers,
@@ -62,6 +61,7 @@ import { PERSON_TOKEN, personToken } from '../api/ids'
 import { writeJsonAtomic } from '../store'
 import { infraAccounts, ReadError, type Resolver } from './read'
 import { MENTIONS_MAX, WriteError, writeHelpers, type WriteDeps } from './write'
+import { createFetchedEvents, eligibleReplacement, fetchedEdit, fetchedRow, withFreshReplacement } from './fetched-events'
 
 type Log = (line: Record<string, unknown>) => void
 
@@ -164,39 +164,23 @@ export async function relationPage(
   cardId: string,
   relType: string,
   from: string | undefined,
-  pending?: Map<string, MatrixEvent>,
-): Promise<{ events: MatrixEvent[]; next?: string }> {
+  fetched = createFetchedEvents(client),
+): Promise<{ events: { ev: MatrixEvent; content: Record<string, unknown> }[]; next?: string }> {
   const res = await client.fetchRelations(roomId, cardId, relType, null, { dir: Direction.Forward, ...(from !== undefined && { from }) })
-  const mapper = client.getEventMapper({ preventReEmit: true })
-  const events = res.chunk.map((raw) => {
-    const id = raw.event_id
-    if (pending === undefined || id === undefined) return mapper(raw)
-    if (raw.unsigned?.redacted_because) {
-      pending.delete(id)
-      return mapper(raw)
-    }
-    const kept = pending.get(id)
-    if (kept !== undefined) return kept
-    const ev = mapper(raw)
-    // Share the object while its first decrypt is still in flight.
-    if (ev.isEncrypted() && !ev.isRedacted() && unreadable(ev)) pending.set(id, ev)
-    return ev
-  })
-  await Promise.all(events.map(async (ev) => {
-    // The SDK retries a failed object when its session key arrives.
-    await client.decryptEventIfNeeded(ev).catch(() => undefined)
-    const id = ev.getId()
-    if (pending !== undefined && id !== undefined && pending.get(id) === ev && (ev.isRedacted() || !unreadable(ev))) pending.delete(id)
+  const events = await Promise.all(res.chunk.map(async (raw) => {
+    const { ev, edit } = await fetchedRow(fetched, raw, true)
+    const content = eligibleReplacement(ev, edit) ? (edit.getContent()['m.new_content'] ?? {}) as Record<string, unknown> : ev.getContent()
+    return { ev, content }
   }))
   return { events, ...(res.next_batch ? { next: res.next_batch } : {}) }
 }
 
-function answerFactOf(event: MatrixEvent): AnswerFact | undefined {
+function answerFactOf(event: MatrixEvent, content: Record<string, unknown>): AnswerFact | undefined {
   const eventId = event.getId()
   const sender = event.getSender()
   if (!eventId || !sender) return undefined
   const decrypted = !unreadable(event)
-  const option = decrypted ? responseOption(event.getContent()) : undefined
+  const option = decrypted ? responseOption(content) : undefined
   return { eventId, event, sender, ts: event.getTs(), decrypted, ...(option !== undefined && { option }), ...(event.isRedacted() && { redacted: true }) }
 }
 
@@ -247,28 +231,26 @@ function multiReading(
   return { state, closedAt, ignored, answerIds: answers.map((a) => a.eventId), counted, pendings }
 }
 
-export function createCardReader(client: RelationsClient, accounts: () => ApprovalAccounts, author: () => string, max = SETTLED_MAX): CardReader {
-  const settled = new Map<string, CardReading>()
-  const pending = new Map<string, { events: Map<string, MatrixEvent>; readers: number; latest: symbol }>()
+export function createCardReader(client: RelationsClient, accounts: () => ApprovalAccounts, author: () => string, max = SETTLED_MAX, fetched = createFetchedEvents(client)): CardReader {
+  const settled = new Map<string, { reading?: CardReading }>()
   const readCard = async (
     roomId: string,
     cardId: string,
     options: readonly ApprovalOption[],
     opts: NonNullable<Parameters<CardReader['read']>[3]>,
-    relations: Map<string, MatrixEvent>,
   ): Promise<CardReading> => {
     // The close: the author's first edit carrying the mark (an edit that does not decrypt never closes).
     let closedAt: number | undefined = opts.closedAt
     let from: string | undefined
     while (closedAt === undefined) {
-      const page = await relationPage(client, roomId, cardId, RelationType.Replace, from, relations)
-      const first = page.events.find((ev) => {
+      const page = await relationPage(client, roomId, cardId, RelationType.Replace, from, fetched)
+      const first = page.events.find(({ ev, content }) => {
         if (ev.getSender() !== author() || unreadable(ev) || ev.isRedacted()) return false
-        const next = ((ev.getContent())['m.new_content'] ?? {}) as Record<string, unknown>
+        const next = (content['m.new_content'] ?? {}) as Record<string, unknown>
         return approvalClosed(next)
       })
       if (first !== undefined) {
-        closedAt = first.getTs()
+        closedAt = first.ev.getTs()
         break
       }
       if (page.next === undefined) break
@@ -283,10 +265,10 @@ export function createCardReader(client: RelationsClient, accounts: () => Approv
     const { needed } = opts
     from = undefined
     for (;;) {
-      const page = await relationPage(client, roomId, cardId, RESPONSE_REL_TYPE, from, relations)
-      for (const ev of page.events) {
+      const page = await relationPage(client, roomId, cardId, RESPONSE_REL_TYPE, from, fetched)
+      for (const { ev, content } of page.events) {
         if (ev.getType() !== 'm.room.message' && !ev.isDecryptionFailure()) continue
-        const fact = answerFactOf(ev)
+        const fact = answerFactOf(ev, content)
         if (fact !== undefined) answers.push(fact)
       }
       state =
@@ -322,24 +304,25 @@ export function createCardReader(client: RelationsClient, accounts: () => Approv
     async read(roomId, cardId, options, opts = {}) {
       const key = `${roomId} ${cardId}`
       const kept = settled.get(key)
-      if (kept !== undefined && opts.fresh !== true) return kept
-      const latest = Symbol()
-      const card = pending.get(key) ?? { events: new Map<string, MatrixEvent>(), readers: 0, latest }
-      pending.set(key, card)
-      card.latest = latest
-      card.readers++
+      if (kept?.reading !== undefined && opts.fresh !== true) return kept.reading
+      // Only the current read can populate the settled cache.
+      const slot: { reading?: CardReading } = { reading: kept?.reading }
+      settled.set(key, slot)
       try {
-        const reading = await readCard(roomId, cardId, options, opts, card.events)
-        if (card.latest === latest && reading.closedAt !== undefined && reading.pending === undefined && !reading.pendings?.length) {
-          pending.delete(key)
+        const reading = await readCard(roomId, cardId, options, opts)
+        if (settled.get(key) === slot && reading.closedAt !== undefined && reading.pending === undefined && !reading.pendings?.length) {
+          slot.reading = reading
           settled.delete(key)
-          settled.set(key, reading)
-          if (settled.size > max) settled.delete(settled.keys().next().value as string)
+          settled.set(key, slot)
+          if (settled.size > max) {
+            const cached = Array.from(settled).filter(([, entry]) => entry.reading !== undefined)
+            const first = cached[0]
+            if (cached.length > max && first !== undefined) settled.delete(first[0])
+          }
         }
         return reading
       } finally {
-        card.readers--
-        if (card.readers === 0 && card.events.size === 0 && pending.get(key) === card) pending.delete(key)
+        if (settled.get(key) === slot && slot.reading === undefined) settled.delete(key)
       }
     },
   }
@@ -437,7 +420,7 @@ export function createApprovalCore(deps: ApprovalDeps): ApprovalCore {
 
   // The agent's own card at a ts: own (not_own_message), a readable card (not_approval). An event read
   // from the server gets its latest edit applied — the author's only — as a listing page does.
-  const cardOf = async (room: Room, eventId: string, ev: MatrixEvent): Promise<Card> => {
+  const cardOf = async (eventId: string, ev: MatrixEvent, raw?: Partial<IEvent>): Promise<Card> => {
     h.owned(ev)
     if (ev.isDecryptionFailure()) throw new WriteError('not_approval')
     const original = ev.getOriginalContent()
@@ -449,20 +432,14 @@ export function createApprovalCore(deps: ApprovalDeps): ApprovalCore {
     // A list of who may answer that breaks the rule makes the card malformed the same way.
     const answerers = readApprovalAnswerers(original)
     if (answerers === null) throw new WriteError('not_approval')
-    if (room.findEventById(eventId) === undefined && ev.replacingEvent() === null) {
-      const bundled = ev.getServerAggregatedRelation<Record<string, unknown>>(RelationType.Replace)
-      if (bundled) {
-        const edit = new SdkEvent(bundled)
-        await client.decryptEventIfNeeded(edit).catch(() => undefined)
-        if (!edit.isDecryptionFailure() && editAppliesTo(edit.getSender(), ev.getSender())) ev.makeReplaced(edit)
-      }
-    }
-    return { eventId, ev, options, ...(needed !== undefined && { needed }), ...(answerers !== undefined && { answerers }), shown: displayedEdit(ev).content }
+    const show = () => displayedEdit(ev).content
+    const shown = raw === undefined ? show() : withFreshReplacement(ev, raw, await fetchedEdit(h.fetched, raw), show)
+    return { eventId, ev, options, ...(needed !== undefined && { needed }), ...(answerers !== undefined && { answerers }), shown }
   }
 
   const cardAt = async (room: Room, ts: string): Promise<Card> => {
-    const { eventId, ev } = await h.messageAt(room, ts)
-    return cardOf(room, eventId, ev)
+    const { eventId, ev, raw } = await h.messageAt(room, ts)
+    return cardOf(eventId, ev, raw)
   }
 
   const approvalOf = async (
@@ -657,8 +634,8 @@ export function createApprovalCore(deps: ApprovalDeps): ApprovalCore {
       if (!Array.isArray(list)) throw new CardListGoneError()
       return list
     },
-    async editCard(room, eventId, ev, text, rich) {
-      const card = await cardOf(room, eventId, ev)
+    async editCard(room, eventId, ev, text, rich, raw) {
+      const card = await cardOf(eventId, ev, raw)
       // Only the request changes: the original options and `needed`, and the close as it is.
       const content = buildApprovalEditContent(text, rich, card.options, approvalClosed(card.shown), eventId, card.needed, card.answerers?.map(brandUserId))
       const editId = await h.run({ kind: 'content', channel: room.roomId, content }, 'approval-edit')
@@ -667,9 +644,9 @@ export function createApprovalCore(deps: ApprovalDeps): ApprovalCore {
     async seal(roomId, eventId) {
       const room = client.getRoom(roomId)
       if (room === null || room.getMyMembership() !== 'join') throw new WriteError('not_member')
-      const ev = await h.loadEvent(room, eventId)
-      if (ev === null || ev.isRedacted()) throw new ReadError('message_not_found')
-      const card = await cardOf(room, eventId, ev)
+      const loaded = await h.loadWithRaw(room, eventId)
+      if (loaded === null || loaded.ev.isRedacted()) throw new ReadError('message_not_found')
+      const card = await cardOf(eventId, loaded.ev, loaded.raw)
       if (!approvalClosed(card.shown)) await writeClose(room, card)
     },
     approvalOf,

@@ -14,8 +14,8 @@
 // Reverse lookups (adj. 3): conversations and people in memory, rebuilt from the sync on a miss; a
 // message `ts` through an LRU fed by every message this module emits, then, on a miss, the server's
 // timestamp→event lookup + the neighbours of the same millisecond + the hash suffix. Nothing persists.
-import type { MatrixClient, MatrixEvent, Room } from 'matrix-js-sdk'
-import { ClientEvent, Direction, EventType, MatrixEvent as SdkEvent, MatrixEventEvent, Method, RelationType, RoomEvent } from 'matrix-js-sdk'
+import type { IEvent, MatrixClient, MatrixEvent, Room } from 'matrix-js-sdk'
+import { ClientEvent, Direction, EventType, MatrixEventEvent, Method, RelationType, RoomEvent } from 'matrix-js-sdk'
 import {
   aggregateReactions,
   cleanDisplayName,
@@ -63,6 +63,7 @@ import type {
 import type { MarkedMessage } from '../api/internal'
 import { AGENT_LOCALPART } from '../whoami'
 import { CursorStore } from './cursors'
+import { createFetchedEvents, fetchedRow, withFreshReplacement, type FetchedEvents } from './fetched-events'
 
 // ── Errors the API layer maps to its codes ───────────────────────────────────────────────────────
 export class ReadError extends Error {
@@ -132,7 +133,7 @@ export type ReadClient = Pick<
   | 'getProfileInfo'
   | 'decryptEventIfNeeded'
   | 'createMessagesRequest'
-  | 'relations'
+  | 'fetchRelations'
   | 'fetchRoomEvent'
   | 'timestampToEvent'
   | 'on'
@@ -440,7 +441,7 @@ export interface Resolver {
   noteFile(ref: FileRef): string
 }
 
-export function createReadFacade(client: ReadClient, log: Log, opts: { now?: () => number } = {}): ReadFacade {
+export function createReadFacade(client: ReadClient, log: Log, opts: { now?: () => number; fetched?: FetchedEvents } = {}): ReadFacade {
   return createReadSide(client, log, opts).facade
 }
 
@@ -485,7 +486,8 @@ export function commandFor(m: Message, me: string, declares: ((name: string) => 
   return { name, args: m.body.text.slice(name.length + 1).trimStart() }
 }
 
-export function createReadSide(client: ReadClient, log: Log, opts: { now?: () => number } = {}): ReadSide {
+export function createReadSide(client: ReadClient, log: Log, opts: { now?: () => number; fetched?: FetchedEvents } = {}): ReadSide {
+  const fetched = opts.fetched ?? createFetchedEvents(client)
   const files = new Map<string, FileRef>()
   const roomsByToken = new Map<string, string>()
   const peopleByToken = new Map<string, string>()
@@ -617,13 +619,16 @@ export function createReadSide(client: ReadClient, log: Log, opts: { now?: () =>
   }
 
   // An event of a page/stream → ApiMessage, or null (not a message row).
-  const messageOf = async (room: Room, ev: MatrixEvent, ctx: Ctx): Promise<ApiMessage | null> => {
-    const m = eventToMessage(ev, ctx)
-    if (m === null) return null
+  const messageOf = async (room: Room, ev: MatrixEvent, ctx: Ctx, raw?: Partial<IEvent>, edit?: MatrixEvent): Promise<ApiMessage | null> => {
+    const capture = () => ({
+      message: eventToMessage(ev, ctx),
+      content: displayedEdit(ev).content,
+      original: ev.getOriginalContent(),
+    })
+    const { message, content, original } = raw === undefined ? capture() : withFreshReplacement(ev, raw, edit, capture)
+    if (message === null) return null
     const ts = tsOfEvent(room.roomId, ev)
-    if (ts === null) return null
-    // The displayed content: the projection reads the files off it, past an edit by someone else.
-    return project(room, m, ts, displayedEdit(ev).content, ev.getOriginalContent())
+    return ts === null ? null : project(room, message, ts, content, original)
   }
 
   const settle = (events: MatrixEvent[]): Promise<unknown> =>
@@ -632,41 +637,46 @@ export function createReadSide(client: ReadClient, log: Log, opts: { now?: () =>
   // One server page of a listing, newest first.
   const fetchPage = async (room: Room, cur: MessageCursor): Promise<void> => {
     const ctx = sidecarCtx(client, room, files, log)
-    let events: MatrixEvent[]
+    let rows: { ev: MatrixEvent; raw?: Partial<IEvent>; edit?: MatrixEvent }[]
     let next: string | null
     if (cur.thread !== undefined) {
-      const res = await client.relations(room.roomId, cur.thread, RelationType.Thread, EventType.RoomMessage, {
-        dir: Direction.Backward,
-        from: cur.from ?? undefined,
-        limit: SERVER_PAGE,
-      })
-      events = res.events // newest first
-      next = res.nextBatch ?? null
+      const encrypted = room.hasEncryptionStateEvent()
+      const [root, res] = await Promise.all([
+        client.fetchRoomEvent(room.roomId, cur.thread),
+        client.fetchRelations(room.roomId, cur.thread, RelationType.Thread, encrypted ? EventType.RoomMessageEncrypted : EventType.RoomMessage, {
+          dir: Direction.Backward,
+          from: cur.from ?? undefined,
+          limit: SERVER_PAGE,
+        }),
+      ])
+      const [replies] = await Promise.all([
+        Promise.all(res.chunk.map((raw) => fetchedRow(fetched, raw, true))),
+        fetchedRow(fetched, root, true),
+      ])
+      rows = encrypted ? replies.filter(({ ev }) => ev.getType() === T_MESSAGE) : replies
+      next = res.next_batch ?? null
     } else if (cur.from === null) {
       const timeline = room.getLiveTimeline()
-      events = [...timeline.getEvents()].reverse()
+      const events = [...timeline.getEvents()].reverse()
+      await settle(events)
+      rows = events.map((ev) => ({ ev }))
       next = timeline.getPaginationToken(Direction.Backward)
     } else {
       const res = await client.createMessagesRequest(room.roomId, cur.from, SERVER_PAGE, Direction.Backward)
-      events = res.chunk.map((raw) => new SdkEvent(raw))
+      rows = await Promise.all(res.chunk.map((raw) => fetchedRow(fetched, raw)))
       next = res.end ?? null
-      // A raw event carries its latest edit bundled; the SDK applies it only inside a timeline.
-      const replaced = events.flatMap((ev) => {
-        const edit = ev.getServerAggregatedRelation<Record<string, unknown>>(RelationType.Replace)
-        return edit ? [{ ev, edit: new SdkEvent(edit) }] : []
-      })
-      await settle([...events, ...replaced.map((r) => r.edit)])
-      // Only the author's edit applies (PLANO-AGENTES §8.30), even if the server already filtered.
-      for (const { ev, edit } of replaced) {
-        if (!edit.isDecryptionFailure() && editAppliesTo(edit.getSender(), ev.getSender())) ev.makeReplaced(edit)
-      }
     }
-    await settle(events)
-    const reachedStart = events.some((ev) => ev.getType() === T_CREATE)
-    for (const ev of events) {
+    const reachedStart = rows.some(({ ev }) => ev.getType() === T_CREATE)
+    for (const { ev, raw, edit } of rows) {
       // The main listing has neither edits (they replace their target) nor thread replies.
       if (ev.isRelation(RelationType.Replace)) continue
-      const msg = await messageOf(room, ev, ctx)
+      let displayed = ev
+      if (cur.thread !== undefined && room.findEventById(ev.getId() ?? '') === ev) {
+        // Snapshot shares the SDK's listeners; projection must not notify them.
+        displayed = ev.toSnapshot()
+        displayed.emit = () => false
+      }
+      const msg = await messageOf(room, displayed, ctx, raw, edit)
       if (msg === null) continue
       if (cur.thread === undefined && msg.thread !== undefined) continue
       cur.pending.push(msg)
@@ -748,9 +758,9 @@ export function createReadSide(client: ReadClient, log: Log, opts: { now?: () =>
   const MEMBER_STATE: Record<string, ApiMemberState | undefined> = { join: 'joined', invite: 'invited', leave: 'left', ban: 'left' }
 
   // Fetch an edit target that sync did not cache. The sender is available before decryption.
-  const fetchedOf = async (room: Room, eventId: string): Promise<MatrixEvent | undefined> => {
+  const fetchedOf = async (room: Room, eventId: string, guard: (event: MatrixEvent) => boolean): Promise<MatrixEvent | undefined> => {
     try {
-      return new SdkEvent(await client.fetchRoomEvent(room.roomId, eventId))
+      return await fetched.settle(await client.fetchRoomEvent(room.roomId, eventId), { guard })
     } catch {
       return undefined
     }
@@ -767,7 +777,9 @@ export function createReadSide(client: ReadClient, log: Log, opts: { now?: () =>
       // Only the author edits (PLANO-AGENTES §8.30): the target's sender from the room, else from a read
       // of the event; another sender, or one that cannot be read, drops the edit with a log line.
       const original = room.findEventById(targetId)
-      const target = original ?? (await fetchedOf(room, targetId))
+      const target = original ?? (await fetchedOf(room, targetId, (candidate) =>
+        foldedKind(ev) === undefined && foldedKind(candidate) === undefined && editAppliesTo(ev.getSender(), candidate.getSender()),
+      ))
       // PLANO-AGENTES §0.3.23 item 9: the edit of a folded message (a panel, a manifest, an answer), by the
       // agent itself or by another, is never `message.edited` — the edit's new content says so when it
       // decrypts, the target's relation type in clear always does.
@@ -778,7 +790,7 @@ export function createReadSide(client: ReadClient, log: Log, opts: { now?: () =>
         return
       }
       if (!target) return
-      await client.decryptEventIfNeeded(target).catch(() => undefined)
+      if (original !== undefined) await settle([original])
       if (foldedKind(target) !== undefined) return
       const ts = await tsOfRelated(room, targetId)
       if (ts === undefined) return
@@ -941,27 +953,21 @@ export function createReadSide(client: ReadClient, log: Log, opts: { now?: () =>
     async message(id, ts) {
       const room = roomOf(id)
       const eventId = await eventOfTs(room, ts)
-      let ev = room.findEventById(eventId)
-      if (ev === undefined) {
-        let fetched: MatrixEvent
+      const local = room.findEventById(eventId)
+      let row: { ev: MatrixEvent; raw?: Partial<IEvent>; edit?: MatrixEvent }
+      if (local === undefined) {
         try {
-          fetched = new SdkEvent(await client.fetchRoomEvent(room.roomId, eventId))
+          row = await fetchedRow(fetched, await client.fetchRoomEvent(room.roomId, eventId))
         } catch {
           throw new ReadError('message_not_found')
         }
-        // As a listing page does (fetchPage): the latest edit comes bundled; the SDK applies it only
-        // inside a timeline.
-        const bundled = fetched.getServerAggregatedRelation<Record<string, unknown>>(RelationType.Replace)
-        const edit = bundled ? new SdkEvent(bundled) : undefined
-        await settle(edit !== undefined ? [fetched, edit] : [fetched])
-        // Only the author's edit applies (PLANO-AGENTES §8.30), even if the server already filtered.
-        if (edit !== undefined && !edit.isDecryptionFailure() && editAppliesTo(edit.getSender(), fetched.getSender())) fetched.makeReplaced(edit)
-        ev = fetched
       } else {
-        await settle([ev])
+        await settle([local])
+        row = { ev: local }
       }
+      const { ev, raw, edit } = row
       if (ev.isRedacted() || ev.isRelation(RelationType.Replace)) throw new ReadError('message_not_found')
-      const msg = await messageOf(room, ev, sidecarCtx(client, room, files, log))
+      const msg = await messageOf(room, ev, sidecarCtx(client, room, files, log), raw, edit)
       if (msg?.id !== ts) throw new ReadError('message_not_found')
       return msg
     },

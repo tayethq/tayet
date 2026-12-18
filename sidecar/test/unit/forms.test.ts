@@ -121,7 +121,7 @@ function world(opts: { events?: FakeEvent[]; reading?: CardReading; commandFor?:
       return id.startsWith('$sent') ? Promise.resolve({ event_id: id, origin_server_ts: 2_000 }) : Promise.reject(new Error('not found'))
     },
     decryptEventIfNeeded: () => Promise.resolve(),
-    relations: () => Promise.resolve({ events: [] }),
+    fetchRelations: () => Promise.resolve({ chunk: [] }),
     uploadContent: () => Promise.reject(new Error('no')),
     getMediaConfig: () => Promise.resolve({}),
     http: { authedRequest: () => Promise.reject(new Error('no')) },

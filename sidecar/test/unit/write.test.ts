@@ -107,7 +107,7 @@ function setup(s: Setup = {}) {
       return raw !== undefined ? Promise.resolve({ event_id: id, ...raw }) : Promise.reject(new Error('404'))
     }),
     decryptEventIfNeeded: () => Promise.resolve(),
-    relations: vi.fn(() => Promise.resolve({ events: [] })),
+    fetchRelations: vi.fn(() => Promise.resolve({ chunk: [] })),
     uploadContent: vi.fn((bytes: Uint8Array, opts: unknown) => {
       uploads.push({ bytes, opts })
       return Promise.resolve({ content_uri: 'mxc://test.local/up1' })
@@ -294,7 +294,7 @@ describe('write facade: idempotent reactions (§0.3.7 item 1)', () => {
     // The raw fetch yields an event of type m.room.message only if the raw carries it; give it one.
     t.client.fetchRoomEvent = vi.fn(() => Promise.resolve({ event_id: '$old', type: 'm.room.message', sender: ALICE, content: { msgtype: 'm.text', body: 'x' } }))
     await t.facade.react(CONV, 'ts-$old', '👍')
-    expect(t.client.relations).toHaveBeenCalledWith(ROOM, '$old', 'm.annotation', 'm.reaction', { limit: 100 })
+    expect(t.client.fetchRelations).toHaveBeenCalledWith(ROOM, '$old', 'm.annotation', 'm.reaction', { limit: 100 })
     expect(t.jobs).toHaveLength(1)
   })
 })
