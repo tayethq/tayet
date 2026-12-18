@@ -167,11 +167,26 @@ describe('POST /v1/people', () => {
     expect(claims.joinPeople.mock.calls).toEqual([['Ana Lima', MXID]])
   })
 
-  it('does not contact the registry when compensating a guest invite', async () => {
+  it('releases the people entry when account creation fails for a member invite', async () => {
     await start()
-    fake.failing.add('POST /api/admin/v1/user-emails')
+    fake.failing.add('POST /api/admin/v1/users')
+    const res = await invite('tok-alice')
+    expect(res.status).toBe(502)
+    expect(await res.json()).toEqual({ error: 'partial', step: 'user' })
+    expect(claims.joinPeople).toHaveBeenCalledWith('Ana Lima', MXID)
+    expect(claims.leavePeople.mock.calls).toEqual([[MXID, []]])
+    expect((await audit()).at(-1)).toMatchObject({ verb: 'people.invite.partial', outcome: 'error', kind: 'member', step: 'user' })
+  })
+
+  it.each([
+    ['users', 'user'],
+    ['user-emails', 'email'],
+  ])('does not contact the registry when a guest invite fails at %s', async (endpoint, step) => {
+    await start()
+    fake.failing.add(`POST /api/admin/v1/${endpoint}`)
     const res = await invite('tok-alice', { kind: 'guest', name: 'Guest', email: 'guest@example.com' })
     expect(res.status).toBe(502)
+    expect(await res.json()).toEqual({ error: 'partial', step })
     expect(claims.joinPeople).not.toHaveBeenCalled()
     expect(claims.leavePeople).not.toHaveBeenCalled()
   })
@@ -268,6 +283,10 @@ describe('POST /v1/people', () => {
 
   it('falha no email → conta desativada e audit compensated; reexecutar cria conta nova', async () => {
     await start()
+    claims.leavePeople.mockImplementationOnce(() => {
+      expect(fake.users.at(-1)).toMatchObject({ username: 'u-r1', deactivated: true })
+      return Promise.resolve()
+    })
     fake.failing.add('POST /api/admin/v1/user-emails')
     const res = await invite('tok-alice')
     expect(res.status).toBe(502)

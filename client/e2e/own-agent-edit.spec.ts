@@ -1,6 +1,6 @@
 import { test, expect, type Locator, type Page } from '@playwright/test'
 import { mintOidcSession } from '../test/support/mint-oidc'
-import { ESCROW_URL } from '../test/support/stack-env'
+import { APP_URL, ESCROW_URL, escapeRegExp } from '../test/support/stack-env'
 import { HOMESERVER, whoami } from '../test/support/synapse'
 import { NARA, OTTO } from './fixtures/users'
 import { accountSettings, closeAccount } from './support/account'
@@ -96,6 +96,24 @@ async function openOwnAgents(page: Page): Promise<void> {
   await expect(page.getByRole('dialog', { name: OWN_AGENTS.entry })).toBeVisible()
 }
 
+async function confirmTakeOut(confirm: Locator): Promise<void> {
+  const button = confirm.getByRole('button', { name: OWN_AGENT_EDIT.takeOutConfirm, exact: true })
+  const alert = confirm.getByRole('alert')
+
+  for (const retry of [false, true]) {
+    await button.click()
+    let showedError = false
+    await expect(async () => {
+      showedError = await alert.isVisible()
+      if (!showedError) expect(await confirm.count(), 'take-out confirm closes or shows an error').toBe(0)
+    }).toPass({ timeout: 30_000 })
+    if (!showedError) return
+
+    await expect(alert).toHaveText(OWN_AGENT_EDIT.failed)
+    expect(retry, 'take-out confirm failed after retry').toBe(false)
+  }
+}
+
 async function addAgentTo(page: Page, agent: Agent, channel: string): Promise<void> {
   await openManage(page, channel, 'public')
   await page.getByRole('button', { name: MANAGE.addMember }).click()
@@ -118,6 +136,14 @@ test("own agent edit: the operator lists the agent's conversations, takes it out
   const ctxB = await browser.newContext()
   const consoleA = new ConsoleLedger('nara', [...FIRST_LOGIN_404, ...recognizedSet404(1)])
   const consoleB = new ConsoleLedger('otto', [...FIRST_LOGIN_404, ...recognizedSet404(1)])
+  consoleA.allow([{
+    url: `${APP_URL}/escrow/v1/agents/*/conversations/*`,
+    pattern: new RegExp(`^${escapeRegExp(APP_URL)}/escrow/v1/agents/[^/?]+/conversations/[^/?]+$`),
+    status: 502,
+    max: 2,
+    per: 'page',
+    why: 'one recoverable leave failure per take-out confirm',
+  }])
   try {
     const pageA = await ctxA.newPage()
     const pageB = await ctxB.newPage()
@@ -187,8 +213,7 @@ test("own agent edit: the operator lists the agent's conversations, takes it out
       const dialog = editDialog(pageA)
       await conversationRow(dialog, SOLO).getByRole('button', { name: OWN_AGENT_EDIT.takeOut }).click()
       const confirm = pageA.getByRole('alertdialog', { name: OWN_AGENT_EDIT.takeOutTitle(AGENT, SOLO) })
-      await confirm.getByRole('button', { name: OWN_AGENT_EDIT.takeOutConfirm, exact: true }).click()
-      await expect(confirm).toHaveCount(0, { timeout: 30_000 })
+      await confirmTakeOut(confirm)
       await expect(conversationRow(dialog, SOLO)).toHaveCount(0)
       await expect(conversationRow(dialog, SHARED)).toBeVisible()
       await dialog.getByRole('button', { name: OWN_AGENT_EDIT.cancel, exact: true }).click()
@@ -200,8 +225,7 @@ test("own agent edit: the operator lists the agent's conversations, takes it out
       const dialog = editDialog(pageA)
       await conversationRow(dialog, SHARED).getByRole('button', { name: OWN_AGENT_EDIT.takeOut }).click()
       const confirm = pageA.getByRole('alertdialog', { name: OWN_AGENT_EDIT.takeOutTitle(AGENT, SHARED) })
-      await confirm.getByRole('button', { name: OWN_AGENT_EDIT.takeOutConfirm, exact: true }).click()
-      await expect(confirm).toHaveCount(0, { timeout: 30_000 })
+      await confirmTakeOut(confirm)
       await expect(dialog.getByText(OWN_AGENT_EDIT.empty, { exact: true })).toBeVisible({ timeout: 30_000 })
       await expect(dialog.getByLabel(AGENTS.fieldName)).toBeFocused()
       await dialog.getByRole('button', { name: OWN_AGENT_EDIT.cancel, exact: true }).click()

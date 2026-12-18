@@ -260,6 +260,35 @@ describe('POST /v1/agents', () => {
     else expect(claims.releaseName).not.toHaveBeenCalled()
   })
 
+  it.each(['none', 'deactivate', 'tombstone'] as const)('compensates a failed member write with compensation failure at %s', async (failure) => {
+    await start()
+    const set = fake.state.set.bind(fake.state)
+    fake.state.set = (key, content) => {
+      if (key === AGENT_KEY && (content.removed !== true || failure === 'tombstone')) throw new Error('state write')
+      return set(key, content)
+    }
+    if (failure === 'deactivate') fake.failing.add(`POST /api/admin/v1/users/U-${AGENT}/deactivate`)
+    claims.releaseName.mockImplementationOnce(() => {
+      expect(fake.users.at(-1)).toMatchObject({ username: AGENT, deactivated: true })
+      expect(fake.state.get(AGENT_KEY)).toEqual({ removed: true, kind: 'agent' })
+      return Promise.resolve()
+    })
+    const res = await create('tok-alice')
+    expect(res.status).toBe(502)
+    expect(await res.json()).toEqual({ error: 'partial', step: 'org' })
+    expect(fake.users.at(-1)?.deactivated).toBe(failure === 'deactivate' ? undefined : true)
+    const entries = await audit()
+    expect(entries.at(-1)).toMatchObject({ verb: 'agents.create', outcome: 'error', step: 'org', target: AGENT_MXID })
+    if (failure === 'none') {
+      expect(claims.releaseName.mock.calls).toEqual([['Relatórios', AGENT_MXID]])
+      expect(entries.at(-2)).toMatchObject({ verb: 'agents.create.compensated', outcome: 'removed', target: AGENT_MXID })
+    } else {
+      expect(fake.state.has(AGENT_KEY)).toBe(false)
+      expect(claims.releaseName).not.toHaveBeenCalled()
+      expect(entries.map((e) => e.verb)).not.toContain('agents.create.compensated')
+    }
+  })
+
   it('membro sem o flag, sem política gravada → 201 com a credencial, operado por ele (ADR-120 dec. 1)', async () => {
     await start()
     const res = await create('tok-bob')

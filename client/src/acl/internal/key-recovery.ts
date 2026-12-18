@@ -53,7 +53,9 @@ export interface RecoveryCrypto {
     setupNewKeyBackup: boolean
   }): Promise<void>
   loadSessionBackupPrivateKeyFromSecretStorage(): Promise<void>
-  restoreKeyBackup(): Promise<unknown>
+  // `progressCallback` is the SDK's only way into the restore loop: it runs between chunks, outside the
+  // chunk's own catch, so a throw from it stops the restore before the next chunk is imported.
+  restoreKeyBackup(opts?: { progressCallback?: (progress: unknown) => void }): Promise<unknown>
   // ADR-061 D2: cria uma versão de backup nova e guarda a chave dela no 4S EXISTENTE (sem UIA,
   // sem tocar a chave do 4S). Apaga TODAS as versões existentes antes — só roda com ausência
   // provada (probeBackup) e depois do teto do claim.
@@ -119,36 +121,65 @@ export interface RecoveryPorts {
 // With the runner's backoff (1s base, ×2) the claim fires after ~15s of orphan state.
 export const CLAIM_AFTER_ATTEMPTS = 4
 
-export async function ensureKeyRecovery(ports: RecoveryPorts, attempt = 0): Promise<RecoveryOutcome> {
+// Cancellation of a pass (the session is being torn down): checked between steps, so the pass stops at the
+// next one and nothing it would report after that — custody outcome, failed-step signal — goes out. The
+// crypto machine closes right after the teardown's drain; a step that started after it would fail anyway.
+export type Cancelled = () => boolean
+const notCancelled: Cancelled = () => false
+
+class PassCancelled extends Error {
+  constructor() {
+    super('recovery pass cancelled')
+  }
+}
+
+function checkpoint(cancelled: Cancelled): void {
+  if (cancelled()) throw new PassCancelled()
+}
+
+export async function ensureKeyRecovery(
+  ports: RecoveryPorts,
+  attempt = 0,
+  cancelled: Cancelled = notCancelled,
+): Promise<RecoveryOutcome> {
   try {
     // Warm branch — local store reads only (PF-2 item 2). A device that already completed a
     // pass has the cross-signing private keys and the backup decryption key cached.
+    checkpoint(cancelled)
     const cs = await ports.crypto.getCrossSigningStatus()
     const cached = cs.privateKeysCachedLocally
     if (cached.masterKey && cached.selfSigningKey && cached.userSigningKey) {
+      checkpoint(cancelled)
       if ((await ports.crypto.getSessionBackupPrivateKey()) !== null) {
         // "Garantir backup ativo" (§3.2): idempotent re-check the SDK already knows how to do.
+        checkpoint(cancelled)
         await ports.crypto.checkKeyBackupAndEnable()
         return 'noop'
       }
     }
 
+    checkpoint(cancelled)
     const retrieved = await ports.escrow.retrieve()
+    checkpoint(cancelled)
     if (retrieved.kind === 'unavailable') return 'retry'
-    if (retrieved.kind === 'secret') return await recover(ports, retrieved.secret, attempt)
+    if (retrieved.kind === 'secret') return await recover(ports, retrieved.secret, attempt, cancelled)
 
     // 404 — first login. Generate and DEPOSIT before any server-mutating bootstrap (PF-2
     // item 3): the write-once decides who bootstraps; everyone else adopts.
     const generated = crypto.getRandomValues(new Uint8Array(32))
     const deposited = await ports.escrow.deposit(generated)
-    if (deposited.kind === 'deposited') return await bootstrapWorld(ports, generated)
+    checkpoint(cancelled)
+    if (deposited.kind === 'deposited') return await bootstrapWorld(ports, generated, cancelled)
     if (deposited.kind === 'exists') {
       // Lost the race (§0.2 item 2): discard the own, never-used secret and adopt the winner's.
       const winner = await ports.escrow.retrieve()
-      if (winner.kind === 'secret') return await recover(ports, winner.secret, attempt)
+      checkpoint(cancelled)
+      if (winner.kind === 'secret') return await recover(ports, winner.secret, attempt, cancelled)
     }
     return 'retry'
   } catch (e) {
+    // A cancelled pass settles quietly: its runner already ignores the outcome.
+    if (e instanceof PassCancelled || cancelled()) return 'retry'
     // Total by construction: an SDK throw (transient HTTP, mid-flight disconnect freeing the
     // wasm machine…) is a retry, never an exception loose on a fire-and-forget path. The ONE
     // exception is the MSC3967 UIA wall (PF-2): replacing an existing identity needs interactive
@@ -165,16 +196,22 @@ export async function ensureKeyRecovery(ports: RecoveryPorts, attempt = 0): Prom
 // bootstrapCrossSigning first (creates + uploads identity — initial upload is non-interactive,
 // MSC3967/PF-1 item 3), then bootstrapSecretStorage exports those keys into the 4S it creates
 // from the given bytes and sets up the key backup in the same call (PF-1 item 1).
-async function bootstrapWorld(ports: RecoveryPorts, secret: Uint8Array<ArrayBuffer>): Promise<RecoveryOutcome> {
+async function bootstrapWorld(
+  ports: RecoveryPorts,
+  secret: Uint8Array<ArrayBuffer>,
+  cancelled: Cancelled,
+): Promise<RecoveryOutcome> {
   ports.setSecret(secret)
   await ports.crypto.bootstrapCrossSigning({})
+  checkpoint(cancelled)
   await ports.crypto.bootstrapSecretStorage({
     createSecretStorageKey: () => Promise.resolve({ privateKey: secret }),
     setupNewKeyBackup: true,
   })
+  checkpoint(cancelled)
   // ADR-061 D1: o vencedor e o claim também consultam a custódia — um vencedor morto pode ter
   // deixado sessões endereçadas ao usuário que só o cofre recebeu.
-  await consultCustody(ports)
+  await consultCustody(ports, cancelled)
   return 'done'
 }
 
@@ -189,34 +226,44 @@ async function recover(
   ports: RecoveryPorts,
   secret: Uint8Array<ArrayBuffer>,
   attempt: number,
+  cancelled: Cancelled,
 ): Promise<RecoveryOutcome> {
-  if ((await ports.getDefaultKeyId()) === null) {
+  const keyId = await ports.getDefaultKeyId()
+  checkpoint(cancelled)
+  if (keyId === null) {
     if (attempt < CLAIM_AFTER_ATTEMPTS) return 'retry'
-    return await bootstrapWorld(ports, secret)
+    return await bootstrapWorld(ports, secret, cancelled)
   }
   ports.setSecret(secret)
   // Import cross-signing private keys from 4S + self-sign this device (no UIA on this path —
   // PF-1 item 2). Idempotent if already imported. The import needs the PUBLIC identity in the
   // local store first — force the /keys/query ingest (see ensureOwnIdentity).
   await ports.ensureOwnIdentity()
+  checkpoint(cancelled)
   // ADR-082 dec. 2: half-state (identity in 4S ≠ server, or unreadable). Importing would fail forever
   // ("public key … doesn't match"); only the reset converges. Below the claim ceiling it may still
   // be a device in the middle of materializing the world, so it waits like the claim above.
-  if ((await ports.storedIdentity()) !== 'same') {
+  const identity = await ports.storedIdentity()
+  checkpoint(cancelled)
+  if (identity !== 'same') {
     return attempt < CLAIM_AFTER_ATTEMPTS ? 'retry' : 'needs-user'
   }
   await ports.crypto.bootstrapCrossSigning({})
+  checkpoint(cancelled)
   // ADR-061 D2 — terceira janela de vencedor morto: 4S presente, backup ausente (o device morreu
   // entre o 4S e o resetKeyBackup do SDK). Abaixo do teto, espera como o claim existente — mas
   // consulta a custódia já (D1: o histórico decifra antes do backup existir). No teto, este
   // device cria o backup a partir do 4S custodiado (o holder tem o segredo depositado).
-  if ((await ports.probeBackup()) === 'absent') {
+  const backup = await ports.probeBackup()
+  checkpoint(cancelled)
+  if (backup === 'absent') {
     if (attempt < CLAIM_AFTER_ATTEMPTS) {
-      await consultCustody(ports)
+      await consultCustody(ports, cancelled)
       return 'retry'
     }
     await ports.crypto.resetKeyBackup()
-    await consultCustody(ports)
+    checkpoint(cancelled)
+    await consultCustody(ports, cancelled)
     return 'done'
   }
   // Backup: cache the decryption key from 4S, enable the engine for future uploads, then
@@ -224,23 +271,34 @@ async function recover(
   // visible upgrade of `unavailable` placeholders flows through the EXISTING Decrypted →
   // message.edited machine (ADR-015 item 1) — zero new mechanism. ADR-061 D1: each step is
   // best-effort (failure goes out through the port) and none of them gates the custody consult.
-  await bestEffort(ports, 'load', () => ports.crypto.loadSessionBackupPrivateKeyFromSecretStorage())
-  await bestEffort(ports, 'enable', () => ports.crypto.checkKeyBackupAndEnable())
-  await bestEffort(ports, 'restore', () => ports.crypto.restoreKeyBackup())
+  await bestEffort(ports, 'load', cancelled, () => ports.crypto.loadSessionBackupPrivateKeyFromSecretStorage())
+  await bestEffort(ports, 'enable', cancelled, () => ports.crypto.checkKeyBackupAndEnable())
+  await bestEffort(ports, 'restore', cancelled, () =>
+    ports.crypto.restoreKeyBackup({ progressCallback: () => checkpoint(cancelled) }),
+  )
   // ADR-057 dec. 6 — recovery estendida: depois do restore (ordem de custo, não pré-condição —
   // ADR-061 D1), consultar a custódia de sessão e importar o delta (as sessões cujo device são do
   // usuário nunca recebeu — a janela que o backup não alcança). Falha da consulta NÃO falha a
   // recovery; o desfecho vai pela porta (telemetria + veredito indisponível nesta sessão de uso).
-  await consultCustody(ports)
+  await consultCustody(ports, cancelled)
   return 'done'
 }
 
-async function bestEffort(ports: RecoveryPorts, step: BackupStep, run: () => Promise<unknown>): Promise<void> {
+async function bestEffort(
+  ports: RecoveryPorts,
+  step: BackupStep,
+  cancelled: Cancelled,
+  run: () => Promise<unknown>,
+): Promise<void> {
+  checkpoint(cancelled)
   try {
     await run()
   } catch {
+    // A step that failed because the pass was cancelled is not a failed step: no signal.
+    checkpoint(cancelled)
     ports.onBackupStepFailed(step)
   }
+  checkpoint(cancelled)
 }
 
 // O que a consulta à custódia lê das portas — o recorte que a re-consulta (ADR-077) usa sem o pass.
@@ -250,10 +308,15 @@ export type CustodyConsultPorts = Pick<RecoveryPorts, 'crypto' | 'escrow' | 'onC
 // roda — um erro aqui não pode regredi-la a 'retry'). 'consulted' SÓ com GET + import completos.
 // Exportada para a re-consulta do ADR-077: "consulta só", sem atravessar o pass (nem o ramo warm
 // com o seu checkKeyBackupAndEnable, nem um cold ainda em retry no runner).
-export async function consultCustody(ports: CustodyConsultPorts): Promise<void> {
+export async function consultCustody(
+  ports: CustodyConsultPorts,
+  cancelled: Cancelled = notCancelled,
+): Promise<void> {
   let outcome: CustodyConsult = { kind: 'unavailable' }
   try {
     const res = await ports.escrow.retrieveSessions()
+    // Cancelled between the GET and the import: no import into a machine about to close.
+    if (cancelled()) return
     if (res.kind === 'sessions') {
       await ports.crypto.importRoomKeysAsJson(JSON.stringify(res.sessions))
       outcome = { kind: 'consulted', sessionIds: sessionIdsOf(res.sessions) }
@@ -261,6 +324,8 @@ export async function consultCustody(ports: CustodyConsultPorts): Promise<void> 
   } catch {
     // import lançou (payload que o SDK rejeitou, wasm liberado no disconnect…) → sem veredito.
   }
+  // Cancelled between the import and the report: the session is gone, nothing goes out.
+  if (cancelled()) return
   ports.onCustodySessions(outcome)
 }
 
@@ -290,10 +355,13 @@ export const NEEDS_USER_BACKSTOP_ATTEMPTS = 12
 export class RecoveryRunner {
   private gen = 0
   private timer: ReturnType<typeof setTimeout> | undefined
+  // The attempt whose pass is running now (settles, never rejects); undefined between attempts.
+  private current: Promise<void> | undefined
 
   constructor(
-    // Receives the attempt ordinal (0-based) — ensureKeyRecovery uses it for claim-after-timeout.
-    private readonly run: (attempt: number) => Promise<RecoveryOutcome>,
+    // Receives the attempt ordinal (0-based) — ensureKeyRecovery uses it for claim-after-timeout —
+    // and the attempt's cancellation, true once cancel() (or a new start()) supersedes it.
+    private readonly run: (attempt: number, cancelled: Cancelled) => Promise<RecoveryOutcome>,
     private readonly baseDelayMs = 1_000,
     private readonly maxDelayMs = 30_000,
     // Raised once when the recovery hits the UIA wall (deterministic 'needs-user' or the backstop).
@@ -315,13 +383,31 @@ export class RecoveryRunner {
     }
   }
 
+  // The pass running now, for a teardown that must wait for it to stop before the crypto closes.
+  inFlight(): Promise<void> | undefined {
+    return this.current
+  }
+
   private async attempt(gen: number, n: number): Promise<void> {
     if (gen !== this.gen) return
     let outcome: RecoveryOutcome
+    let pass: Promise<RecoveryOutcome>
     try {
-      outcome = await this.run(n)
+      pass = this.run(n, () => gen !== this.gen)
+    } catch {
+      pass = Promise.resolve('retry')
+    }
+    const settled = pass.then(
+      () => undefined,
+      () => undefined,
+    )
+    this.current = settled
+    try {
+      outcome = await pass
     } catch {
       outcome = 'retry' // ensureKeyRecovery is total; belt-and-braces for the fire-and-forget path
+    } finally {
+      if (this.current === settled) this.current = undefined
     }
     if (gen !== this.gen) return
     // Deterministic wall: stop the loop and raise the actionable signal (ADR-019 §1).

@@ -274,10 +274,10 @@ function world(init: Partial<World> = {}) {
       const e = w.events[id] ?? w.anchor.flat().find((x) => x.id === id)
       return e === undefined ? Promise.reject(new Error('404')) : Promise.resolve(e)
     }),
-    getEventMapper: () => (raw: Ev) => fakeEvent(raw),
+    getEventMapper: vi.fn<(opts?: { preventReEmit?: boolean }) => (raw: Ev) => ReturnType<typeof fakeEvent>>(() => fakeEvent),
     decryptEventIfNeeded: () => Promise.resolve(),
   }
-  return { w, room, client: client as never, calls }
+  return { w, room, client: client as never, calls, mapper: client.getEventMapper }
 }
 
 describe('panel reader: the anchor’s relations, nothing at rest (fork 1)', () => {
@@ -288,12 +288,15 @@ describe('panel reader: the anchor’s relations, nothing at rest (fork 1)', () 
 
   it('one panel, paged: the original shown when it has no edit; the id is kept in memory', async () => {
     const p = { id: '$p', sender: ME, ts: 10, content: panelContent('oi', 'Status') }
-    const { client, calls } = world({ anchor: [[{ id: '$x', sender: ALICE, ts: 1 }], [p]] })
+    const { client, calls, mapper } = world({ anchor: [[{ id: '$x', sender: ALICE, ts: 1 }], [p]] })
     const reader = createPanelReader(client, () => ME)
     expect(await reader.find(ROOM)).toEqual({ eventId: '$p', writtenAt: 10, shown: { content: panelContent('oi', 'Status'), at: 10 } })
     expect(calls.anchor).toBe(2)
-    await reader.find(ROOM)
+    mapper.mockClear()
+    expect(await reader.find(ROOM)).toEqual({ eventId: '$p', writtenAt: 10, shown: { content: panelContent('oi', 'Status'), at: 10 } })
     expect(calls.anchor).toBe(2)
+    expect(calls.event).toBe(1)
+    expect(mapper).toHaveBeenNthCalledWith(1, { preventReEmit: true })
   })
 
   it('the agent’s own latest edit is what it shows; another account’s edit never counts', async () => {

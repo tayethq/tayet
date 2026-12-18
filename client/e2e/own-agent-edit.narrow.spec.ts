@@ -1,4 +1,5 @@
 import { test, expect, type Locator, type Page } from '@playwright/test'
+import { APP_URL, escapeRegExp } from '../test/support/stack-env'
 import { HOMESERVER } from '../test/support/synapse'
 import { DORA, EGON } from './fixtures/users'
 import { expectNoProtocolLeak } from './support/assertions'
@@ -110,6 +111,28 @@ async function backToList(page: Page): Promise<void> {
   await expect(page.getByRole('button', { name: APP.account, exact: true })).toBeVisible()
 }
 
+async function confirmTakeOut(touch: Page, sheet: Locator): Promise<void> {
+  const button = sheet.getByRole('button', { name: OWN_AGENT_NARROW.takeOut, exact: true })
+  const alert = sheet.getByRole('alert')
+
+  for (const retry of [false, true]) {
+    if (retry) await expect(button).not.toHaveAttribute('aria-disabled', { timeout: 30_000 })
+    await button.click()
+    let showedError = false
+    await expect(async () => {
+      showedError = await alert.isVisible()
+      if (showedError) return
+
+      expect(await sheet.count(), 'take-out sheet closes or shows an error').toBe(0)
+      expect(await depth(touch)).toBe(3)
+    }).toPass({ timeout: 30_000 })
+    if (!showedError) return
+
+    await expect(alert).toHaveText(OWN_AGENT_EDIT.failed)
+    expect(retry, 'take-out sheet failed after retry').toBe(false)
+  }
+}
+
 async function addAgentTo(page: Page, agent: Agent, channel: string): Promise<void> {
   await openManage(page, channel, 'public')
   await page.getByRole('button', { name: MANAGE.addMember }).click()
@@ -134,6 +157,14 @@ test("own agent on the narrow window: the fine pointer opens the wide dialogs, t
   const consoleFine = new ConsoleLedger('dora-fine', [...FIRST_LOGIN_404, ...recognizedSet404(1)])
   const consoleCoarse = new ConsoleLedger('dora-coarse', [...FIRST_LOGIN_404, ...recognizedSet404(1)])
   const consoleEgon = new ConsoleLedger('egon', [...FIRST_LOGIN_404, ...recognizedSet404(1)])
+  consoleCoarse.allow([{
+    url: `${APP_URL}/escrow/v1/agents/*/conversations/*`,
+    pattern: new RegExp(`^${escapeRegExp(APP_URL)}/escrow/v1/agents/[^/?]+/conversations/[^/?]+$`),
+    status: 502,
+    max: 1,
+    per: 'page',
+    why: 'one recoverable leave failure per take-out sheet',
+  }])
   try {
     const fine = await ctxFine.newPage()
     const touch = await ctxCoarse.newPage()
@@ -246,11 +277,7 @@ test("own agent on the narrow window: the fine pointer opens the wide dialogs, t
         expect(await depth(touch)).toBe(4)
       }).toPass({ timeout: 10_000 })
       await expect(sheet.getByRole('button', { name: OWN_AGENT_EDIT.cancel, exact: true })).toBeFocused()
-      await sheet.getByRole('button', { name: OWN_AGENT_NARROW.takeOut, exact: true }).click()
-      await expect(async () => {
-        await expect(sheet).toHaveCount(0)
-        expect(await depth(touch)).toBe(3)
-      }).toPass({ timeout: 30_000 })
+      await confirmTakeOut(touch, sheet)
       await expect(conversations.getByRole('listitem')).toHaveCount(1)
       await expect(conversations.getByRole('listitem').filter({ hasText: SOLO })).toBeVisible()
       await channelRow(egon, SHARED).click()

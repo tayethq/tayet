@@ -488,22 +488,23 @@ export function createAgents(deps: {
       } catch (err) {
         // Conta sem credencial não serve a ninguém e um retry criaria outra: desfaz (como o P2 no
         // email). Best-effort, uma tentativa; a lápide guarda o `kind` mesmo que o evento não exista.
-        try {
-          if (userId !== undefined) {
-            await masAdmin
-              .deactivate(userId, { skipErase: true })
-              .then(() =>
-                asSystem((token, roomId) =>
-                  synapse.putState(token, roomId, ORG_MEMBER_EVENT, memberKey(target), { removed: true, kind: 'agent' }),
-                ),
-              )
-              .then(
-                () => audit.record({ ...entry, ...forOther, verb: 'agents.create.compensated', outcome: 'removed', target }),
-                () => undefined,
-              )
-          }
-        } finally {
+        if (userId === undefined) {
           if (claimed) await names.releaseName(name, target)
+        } else {
+          await masAdmin
+            .deactivate(userId, { skipErase: true })
+            .then(() =>
+              asSystem((token, roomId) =>
+                synapse.putState(token, roomId, ORG_MEMBER_EVENT, memberKey(target), { removed: true, kind: 'agent' }),
+              ),
+            )
+            .then(
+              async () => {
+                if (claimed) await names.releaseName(name, target)
+                await audit.record({ ...entry, ...forOther, verb: 'agents.create.compensated', outcome: 'removed', target })
+              },
+              () => undefined, // Se a conta ou o registro sobreviver, o nome continua reservado.
+            )
         }
         await audit.record({
           ...entry,

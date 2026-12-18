@@ -23,6 +23,7 @@ const GROUP_EVENT = 'io.tayet.group' // groups.ts; not imported, to keep agents.
 export const MAX_NAME_LENGTH = 255
 export const MAX_PENDING_PER_ACCOUNT = 5
 export const RESERVATION_TTL_MS = 10 * 60_000
+export const NICKNAME_INTERVAL_MS = 60_000
 const SEED_SESSION_TTL_S = 60
 // A seed session is replaced this long before it expires, so no read starts on a dying token.
 const SEED_SESSION_MARGIN_MS = 15_000
@@ -165,6 +166,7 @@ export function createNames(deps: {
   const byHolder = new Map<string, Set<string>>() // unique entries only: holder HMAC → name keys
   const pending = new Map<string, Pending>() // ficha → reservation
   const pendingByKey = new Map<string, string>() // name key → ficha
+  const lastNickname = new Map<string, number>()
   let loaded = false
   let seeded = false
   // A removal can overtake the seed's snapshot. Skip that person's candidates from this boot.
@@ -305,7 +307,7 @@ export function createNames(deps: {
   })
 
   async function nickname(actor: Actor, name: string): Promise<PeopleResult> {
-    const reply = async (result: PeopleResult, outcome: 'ok' | 'conflict' | 'forbidden' | 'error') => {
+    const reply = async (result: PeopleResult, outcome: 'ok' | 'conflict' | 'forbidden' | 'error' | 'rate_limited') => {
       await audit.record({ sub: actor.sub, verb: 'names.nickname', outcome })
       return result
     }
@@ -318,6 +320,15 @@ export function createNames(deps: {
       )
       if (isTombstone(record) || recordedKindOf(record) === 'agent') return reply(forbidden, 'forbidden')
       if (recordedKindOf(record) !== 'member') return reply(noContent, 'ok')
+      const last = lastNickname.get(holderId)
+      const wait = last === undefined ? 0 : last + NICKNAME_INTERVAL_MS - now()
+      if (wait > 0) {
+        return reply({
+          status: 429,
+          body: { reason: 'nickname_too_soon' },
+          headers: { 'Retry-After': String(Math.ceil(wait / 1000)) },
+        }, 'rate_limited')
+      }
       if (name !== '') {
         const claim = await joinPeople(name, holderId)
         if (claim === 'in_use') return reply(inUse, 'conflict')
@@ -325,7 +336,9 @@ export function createNames(deps: {
       }
       const fullName = typeof record?.name === 'string' ? record.name : ''
       await leavePeople(holderId, [fullName, name].filter(Boolean))
-      return reply(noContent, 'ok')
+      const result = await reply(noContent, 'ok')
+      lastNickname.set(holderId, now())
+      return result
     })
   }
 

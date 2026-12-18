@@ -3,11 +3,13 @@ import { EventEmitter } from 'node:events'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { MatrixEventEvent, type MatrixEvent } from 'matrix-js-sdk'
 import {
   ApprovalWatch,
   approvalOptionsOf,
   createApprovalCore,
   createCardReader,
+  DECRYPT_RECHECK_MS,
   LOCATE_ATTEMPTS,
   RETRY_MS,
   type CardReader,
@@ -59,6 +61,8 @@ interface Raw {
 }
 
 class FakeEvent extends EventEmitter {
+  decrypting = false
+
   constructor(public raw: Raw) {
     super()
   }
@@ -68,7 +72,7 @@ class FakeEvent extends EventEmitter {
   getType = () => 'm.room.message'
   isDecryptionFailure = () => this.raw.utd === true
   isEncrypted = () => true
-  getClearContent = () => (this.raw.utd === true ? null : {})
+  getClearContent = () => (this.decrypting || this.raw.utd === true ? null : {})
   isRedacted = () => this.raw.redacted === true
   getContent = () =>
     this.raw.edit === true
@@ -91,6 +95,59 @@ function relationsClient(pages: { answers?: FakeEvent[][]; edits?: FakeEvent[][]
     decryptEventIfNeeded: () => Promise.resolve(),
   }
   return { client: client as never, calls }
+}
+
+function requestGate() {
+  let release!: () => void
+  const promise = new Promise<void>((resolve) => { release = resolve })
+  return { promise, release }
+}
+
+function encryptedRelations(answers: Raw[], edits: Raw[] = []) {
+  const notifications = new EventEmitter()
+  const mapped = new Map<string, FakeEvent[]>()
+  const gate = requestGate()
+  let answerStarts = 0
+  const client = {
+    fetchRelations: vi.fn(async (_room: string, _card: string, relType: string) => {
+      // Park the feedback loop after eight complete reads on the unfixed reader.
+      if (answerStarts === 8) await gate.promise
+      const page = relType === 'm.replace' ? edits : answers
+      if (relType !== 'm.replace') answerStarts++
+      return {
+        chunk: page.map((raw) => ({
+          ...raw,
+          event_id: raw.id,
+          type: 'm.room.encrypted',
+          ...(raw.redacted && { unsigned: { redacted_because: {} } }),
+        })),
+      }
+    }),
+    getEventMapper: vi.fn((opts?: { preventReEmit?: boolean }) => (raw: Raw) => {
+      const ev = new FakeEvent({ ...raw, utd: false })
+      ev.decrypting = raw.utd === true && !raw.redacted
+      mapped.set(raw.id, [...(mapped.get(raw.id) ?? []), ev])
+      if (!opts?.preventReEmit) ev.on(MatrixEventEvent.Decrypted, () => notifications.emit(MatrixEventEvent.Decrypted, ev))
+      return ev
+    }),
+    decryptEventIfNeeded: vi.fn((ev: FakeEvent) => {
+      if (ev.raw.utd || ev.raw.redacted) return Promise.resolve()
+      ev.decrypting = false
+      if ((ev.raw.edit ? edits : answers).some((raw) => raw.id === ev.raw.id && raw.utd)) {
+        ev.raw.utd = true
+        ev.emit(MatrixEventEvent.Decrypted, ev)
+      }
+      return Promise.resolve()
+    }),
+  }
+  return {
+    reader: createCardReader(client as never, () => ACCOUNTS, () => ME),
+    client,
+    notifications,
+    mapped,
+    answerStarts: () => answerStarts,
+    release: gate.release,
+  }
 }
 
 const answer = (id: string, sender: string, ts: number, option?: string, extra: Partial<Raw> = {}) => new FakeEvent({ id, sender, ts, option, ...extra })
@@ -143,6 +200,71 @@ describe('approvalOptionsOf (§0.3.16 item 12)', () => {
 
 // ── Reader ───────────────────────────────────────────────────────────────────────────────────────────
 describe('card reader (ADR-091 decs. 4, 5, 7, 9)', () => {
+  it('shares a pending author edit between overlapping reads and releases it after decryption', async () => {
+    const raw = { id: '$edit', sender: ME, ts: 42, edit: true, utd: true }
+    const r = encryptedRelations([], [raw])
+    const decrypt = requestGate()
+    r.client.decryptEventIfNeeded.mockImplementationOnce(() => decrypt.promise)
+    const first = r.reader.read(ROOM, CARD, OPTIONS)
+    await flush()
+    const kept = r.mapped.get(raw.id)![0]!
+    await r.reader.read(ROOM, CARD, OPTIONS)
+    decrypt.release()
+    await first
+    expect(r.mapped.get(raw.id)).toEqual([kept])
+
+    raw.utd = kept.raw.utd = false
+    await r.reader.read(ROOM, CARD, OPTIONS)
+    expect(r.mapped.get(raw.id)).toEqual([kept])
+    await r.reader.read(ROOM, CARD, OPTIONS)
+    expect(r.mapped.get(raw.id)).toHaveLength(2)
+  })
+
+  it('takes the redaction and answer order from the fresh page', async () => {
+    const raw = { id: '$u', sender: ALICE, ts: 42, utd: true, redacted: false, option: 'approve' }
+    const rows: Raw[] = [raw]
+    const r = encryptedRelations(rows)
+    const initial = await r.reader.read(ROOM, CARD, OPTIONS)
+    expect(initial.pending).toBe(r.mapped.get(raw.id)![0])
+    raw.redacted = true
+    rows.push({ id: '$next', sender: BOB, ts: 43, option: 'reject' })
+    const next = await r.reader.read(ROOM, CARD, OPTIONS)
+    expect(next.answerIds).toEqual(['$u', '$next'])
+    expect(next.state).toEqual({ kind: 'answered', by: BOB, at: 43, option: 'reject' })
+    expect(next.pending).toBeUndefined()
+    expect(r.mapped.get(raw.id)).toHaveLength(2)
+    raw.redacted = false
+    expect((await r.reader.read(ROOM, CARD, OPTIONS)).pending).toBe(r.mapped.get(raw.id)![2])
+  })
+
+  it.each([undefined, 2])('releases the card’s pending edit when its closed reading is settled (needed: %s)', async (needed) => {
+    const raw = { id: '$edit', sender: ME, ts: 42, edit: true, utd: true }
+    const r = encryptedRelations([], [raw])
+    const opts = needed === undefined ? {} : { needed }
+    await r.reader.read(ROOM, CARD, OPTIONS, opts)
+    await r.reader.read(ROOM, CARD, OPTIONS, { ...opts, closedAt: 50 })
+    expect(r.mapped.get(raw.id)).toHaveLength(1)
+    await r.reader.read(ROOM, CARD, OPTIONS, { ...opts, fresh: true })
+    expect(r.mapped.get(raw.id)).toHaveLength(2)
+  })
+
+  it('keeps the newer pending object when an overlapping older read settles', async () => {
+    const raw = { id: '$u', sender: ALICE, ts: 42, utd: true }
+    const r = encryptedRelations([raw])
+    const olderPage = requestGate()
+    r.client.fetchRelations.mockImplementationOnce(async () => {
+      await olderPage.promise
+      return { chunk: [] }
+    })
+    const older = r.reader.read(ROOM, CARD, OPTIONS, { closedAt: 50 })
+    const current = await r.reader.read(ROOM, CARD, OPTIONS)
+    olderPage.release()
+    expect((await older).state.kind).toBe('closed')
+    expect(current.pending).toBeDefined()
+    expect((await r.reader.read(ROOM, CARD, OPTIONS)).pending).toBe(current.pending)
+    expect(r.mapped.get(raw.id)).toHaveLength(1)
+  })
+
   it('reads the answers FORWARD, page by page, in the server order, and stops at the first that counts', async () => {
     const r = reader({ answers: [[answer('$a1', OTHER_AGENT, 10, 'approve')], [answer('$a2', BOB, 20, 'reject'), answer('$a3', ALICE, 15, 'approve')], [answer('$a4', ALICE, 30, 'approve')]] })
     const out = await r.reader.read(ROOM, CARD, OPTIONS)
@@ -214,7 +336,7 @@ const flush = async (): Promise<void> => {
   for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r))
 }
 
-async function watchWorld(opts: { readings?: CardReading[]; seal?: () => Promise<void>; file?: string; locate?: WatchDeps['locate'] } = {}) {
+async function watchWorld(opts: { readings?: CardReading[]; seal?: () => Promise<void>; file?: string; locate?: WatchDeps['locate']; reader?: CardReader; setTimer?: SetTimer } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'approvals-'))
   const file = opts.file ?? join(dir, 'approvals.json')
   const readings = [...(opts.readings ?? [])]
@@ -240,7 +362,7 @@ async function watchWorld(opts: { readings?: CardReading[]; seal?: () => Promise
   }
   const deps: WatchDeps = {
     file,
-    reader: fakeReader,
+    reader: opts.reader ?? fakeReader,
     locate: opts.locate ?? (() => Promise.resolve({ roomId: ROOM, eventId: CARD })),
     seal: (_room, eventId) => {
       seals.push(eventId)
@@ -249,7 +371,7 @@ async function watchWorld(opts: { readings?: CardReading[]; seal?: () => Promise
     personToken: (u) => (u === ALICE ? 'UALICE00000' : 'U??????????'),
     emit: (e) => events.push(e),
     log: (l) => logs.push(l),
-    setTimer,
+    setTimer: opts.setTimer ?? setTimer,
   }
   const watch = new ApprovalWatch(deps)
   const fire = async (): Promise<void> => {
@@ -276,6 +398,82 @@ const liveAnswer = (cardId = CARD) =>
   }) as never
 
 describe('approval watch', () => {
+  it('bounds the card reread cadence when relation decrypts can re-emit at client level', async () => {
+    vi.useFakeTimers()
+    const relations = encryptedRelations([{ id: '$u', sender: ALICE, ts: 42, utd: true }])
+    const w = await watchWorld({ reader: relations.reader, setTimer: (fn, ms) => {
+      const timer = setTimeout(fn, ms)
+      return () => clearTimeout(timer)
+    } })
+    relations.notifications.on(MatrixEventEvent.Decrypted, (ev: MatrixEvent) => w.watch.noteEvent(ev))
+    try {
+      await w.watch.track(TRACKED, { roomId: ROOM, eventId: CARD })
+      await vi.advanceTimersByTimeAsync(DECRYPT_RECHECK_MS - 1)
+      const beforeRechecks = relations.answerStarts()
+      expect(beforeRechecks, 'answer-page starts before 60 seconds').toBeLessThanOrEqual(2)
+      expect(relations.client.getEventMapper).toHaveBeenCalledWith({ preventReEmit: true })
+      for (let n = 1; n <= 5; n++) {
+        await vi.advanceTimersByTimeAsync(n === 1 ? 1 : DECRYPT_RECHECK_MS)
+        expect(relations.answerStarts()).toBe(beforeRechecks + n)
+      }
+    } finally {
+      await w.watch.stop()
+      relations.release()
+      await w.cleanup()
+    }
+  })
+
+  it.each([false, true])('keeps one answer object and one late-key subscription (closed: %s)', async (closed) => {
+    const raw = { id: '$u', sender: ALICE, ts: 42, utd: true, option: 'approve' }
+    const relations = encryptedRelations([raw], closed ? [{ id: '$close', sender: ME, ts: 50, edit: true, closed }] : [])
+    // Run the identity check independently of client-level feedback.
+    const w = await watchWorld({ reader: relations.reader })
+    try {
+      await w.watch.track(TRACKED, { roomId: ROOM, eventId: CARD })
+      await flush()
+      for (let n = 0; n < 5; n++) await w.fire()
+      expect(relations.answerStarts()).toBe(6)
+      const objects = new Set(relations.mapped.get(raw.id))
+      expect(objects.size, 'distinct answer objects after five rechecks').toBe(1)
+      const [kept] = objects
+      expect(kept!.listenerCount(MatrixEventEvent.Decrypted)).toBe(1)
+      raw.utd = kept!.raw.utd = false
+      kept!.emit(MatrixEventEvent.Decrypted, kept)
+      await flush()
+      expect(relations.answerStarts()).toBe(7)
+      expect(w.events).toEqual([{ type: 'approval.answered', conversation: CONV, id: TRACKED.id, option: 'approve', by: 'UALICE00000', at: 42 }])
+      expect(w.seals).toEqual(closed ? [] : [CARD])
+      expect(kept!.listenerCount(MatrixEventEvent.Decrypted)).toBe(0)
+    } finally {
+      await w.watch.stop()
+      await w.cleanup()
+    }
+  })
+
+  it('removes multi-answer subscriptions after redaction and on stop', async () => {
+    const redacted = { id: '$u', sender: ALICE, ts: 42, utd: true, redacted: false }
+    const other = { id: '$other', sender: BOB, ts: 43, utd: true }
+    const relations = encryptedRelations([redacted, other])
+    const w = await watchWorld({ reader: relations.reader })
+    try {
+      await w.watch.track({ ...TRACKED, needed: 2 }, { roomId: ROOM, eventId: CARD })
+      await flush()
+      const first = relations.mapped.get(redacted.id)![0]!
+      const second = relations.mapped.get(other.id)![0]!
+      await w.fire()
+      expect(first.listenerCount(MatrixEventEvent.Decrypted)).toBe(1)
+      expect(second.listenerCount(MatrixEventEvent.Decrypted)).toBe(1)
+      redacted.redacted = true
+      await w.fire()
+      expect(first.listenerCount(MatrixEventEvent.Decrypted)).toBe(0)
+      expect(second.listenerCount(MatrixEventEvent.Decrypted)).toBe(1)
+      await w.watch.stop()
+      expect(second.listenerCount(MatrixEventEvent.Decrypted)).toBe(0)
+    } finally {
+      await w.watch.stop()
+      await w.cleanup()
+    }
+  })
   it('a card is on disk (tokens + options, no protocol id) before the send answers; a live answer → one event, then the seal', async () => {
     const w = await watchWorld({ readings: [OPEN, ANSWERED] })
     await w.watch.track(TRACKED, { roomId: ROOM, eventId: CARD })

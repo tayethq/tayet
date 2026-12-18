@@ -205,6 +205,7 @@ describe('e2e labels mirror the catalog (ADR-080 D5)', () => {
       takeOut: copy.agent.takeOut,
       takeOutTitle: fill(copy.agent.takeOutTitle, { agent: 'A', conversation: 'C' }),
       takeOutConfirm: copy.agent.takeOutConfirm,
+      failed: copy.agent.failed,
       removeAgent: copy.agent.removeAgent,
       removeTitle: fill(copy.agent.removeTitle, { name: 'A' }),
       cancel: copy.agent.cancel,

@@ -88,7 +88,7 @@ export function createAnchoredReader(client: AnchoredClient, me: () => string, r
 
   const load = async (roomId: string, eventId: string): Promise<MatrixEvent | null> => {
     try {
-      const ev = client.getEventMapper()(await client.fetchRoomEvent(roomId, eventId))
+      const ev = client.getEventMapper({ preventReEmit: true })(await client.fetchRoomEvent(roomId, eventId))
       await client.decryptEventIfNeeded(ev).catch(() => undefined)
       return ev
     } catch {

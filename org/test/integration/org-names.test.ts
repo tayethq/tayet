@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
+import { setTimeout } from 'node:timers/promises'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { nameKeys } from '../../src/names.ts'
 import { admitMember, compatToken, ESCROW_URL, hs, joinOrgRoom, mintOidcSession, orgRoom, registerUser, stackUp, until } from '../support/stack.ts'
@@ -64,7 +65,7 @@ describe.skipIf(!UP)('the name registry against the dev-stack', () => {
       return res !== undefined && res.status !== 503 && res.status !== 502 ? true : undefined
     }, 120_000, 'the names index')
     await until(async () => {
-      const res = await org('PUT', '/v1/org/names/nickname', { name: '' }, other.oidc)
+      const res = await org('PUT', '/v1/org/names/nickname', { name: '' }, oidc)
       return res.status === 204 ? entry(seeded) : undefined
     }, SEED_CAP_MS, 'the completed seed and seeded entry')
   }, SEED_CAP_MS + 180_000)
@@ -167,13 +168,24 @@ describe.skipIf(!UP)('the name registry against the dev-stack', () => {
   }, 120_000)
 
   it('setting a new nickname takes it, and a later nickname frees it', async () => {
+    const nickname = async (name: string) => {
+      const change = () => org('PUT', '/v1/org/names/nickname', { name }, other.oidc)
+      let res = await change()
+      if (res.status === 429) {
+        const delay = Number(res.headers.get('Retry-After'))
+        expect(Number.isInteger(delay) && delay > 0).toBe(true)
+        await setTimeout(delay * 1000)
+        res = await change()
+      }
+      expect(res.status).toBe(204)
+    }
     const name = `Apelido ${tag}`
-    expect((await org('PUT', '/v1/org/names/nickname', { name }, other.oidc)).status).toBe(204)
+    await nickname(name)
     expect(await result(await createAgent(name))).toEqual({ status: 409, body: { reason: 'name_taken' } })
-    expect((await org('PUT', '/v1/org/names/nickname', { name: `Outro apelido ${tag}` }, other.oidc)).status).toBe(204)
+    await nickname(`Outro apelido ${tag}`)
     expect((await entry(name))?.content).toEqual({})
     expect((await createAgent(name)).status).toBe(201)
-  }, 120_000)
+  }, 180_000)
 
   it('removing an invited person frees their name', async () => {
     const name = `Pessoa ${tag}`

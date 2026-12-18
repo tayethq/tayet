@@ -3,15 +3,13 @@ import { keyedMutex } from './agents.ts'
 import type { AuditEntry, AuditLog } from './audit.ts'
 import { AGENT_LOCALPART, type PeopleAdmin } from './mas-admin.ts'
 import { isTombstone, memberKey, ORG_MEMBER_EVENT, recordedKindOf, type Actor, type AsSystem, type PeopleResult } from './people.ts'
-import type { NameClaims } from './names.ts'
+import { normalizeName, type NameClaims } from './names.ts'
 import type { OrgHomeserver } from './synapse.ts'
 
 const GROUP_EVENT = 'io.tayet.group'
 export const MAX_GROUP_BODY_BYTES = 65_536
 const MAX_GROUP_CONTENT_BYTES = 60_000
 const HANDLE = /^[a-z0-9-]{2,30}$/
-// For the validated ASCII handle alphabet, this is the registry's normalization.
-const handleKey = (handle: string): string => handle.replace(/-+/g, ' ').trim()
 
 export function isGroupId(id: string): boolean {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)
@@ -105,8 +103,8 @@ export function createGroups({
         if (id !== undefined && current === null) return result(entry, 404, { error: 'not_found' }, 'not_found')
 
         const group = id ?? randomId()
-        const wanted = handleKey(handle)
-        const previous = handleKey(current?.handle ?? '')
+        const wanted = normalizeName(handle)
+        const previous = normalizeName(current?.handle ?? '')
         const handleTaken = () => result(entry, 409, { reason: 'handle_taken' }, 'conflict', 'handle_taken')
         const unavailable = () => result(entry, 503, { reason: 'names_unavailable' }, 'error', 'names_unavailable')
         let claimed = false

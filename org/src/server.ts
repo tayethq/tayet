@@ -23,7 +23,7 @@ import { exitWorker } from './exits.ts'
 import { createGroups, isGroupId, MAX_GROUP_BODY_BYTES, type GroupDraft, type Groups } from './groups.ts'
 import { isAgentPolicy, type AgentPolicy } from './policy.ts'
 import { createProfile, isLogoHash, MAX_LOGO_BYTES, normalizeName, type Profile } from './profile.ts'
-import { createPeople, randomLocalpart, systemWriter, type AgentChoice, type InviteRequest, type People } from './people.ts'
+import { createPeople, randomLocalpart, systemWriter, type AgentChoice, type InviteRequest, type People, type PeopleResult } from './people.ts'
 import { homeserver, synapseAdminReader } from './synapse.ts'
 import { createNames, isValidName, isValidRoom, nameKeys, type Names } from './names.ts'
 
@@ -298,11 +298,11 @@ export function createOrgServer(deps: OrgDeps): Server {
       send(res, 503, { reason: 'names_unavailable' })
       return
     }
-    const reply = (result: { status: number; body: Record<string, unknown> }): void => {
+    const reply = (result: PeopleResult): void => {
       if (result.status === 204) {
         res.writeHead(204)
         res.end()
-      } else send(res, result.status, result.body)
+      } else send(res, result.status, result.body, result.headers)
     }
     try {
       if (route.verb === 'names.release') {

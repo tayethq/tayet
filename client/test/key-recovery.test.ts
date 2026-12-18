@@ -912,3 +912,212 @@ describe('CustodyReconsult (ADR-077)', () => {
     expect(r.retries).toHaveLength(CUSTODY_RECONSULT_MAX)
   })
 })
+
+// ── Cancellation of a pass (sign-out while it runs) ─────────────────────────────────────────────
+// The teardown cancels the pass and then closes the crypto machine: the pass stops at its next step and
+// reports nothing after the cancellation (no custody outcome, no failed-step signal).
+describe('ensureKeyRecovery — cancellation between steps', () => {
+  async function coldWithEntries() {
+    const world: World = { defaultKeyId: null }
+    const fake = createEscrowFake({ 'tok-a': 'sub-a', 'tok-a2': 'sub-a' })
+    await ensureKeyRecovery(device(world, fake, 'tok-a').ports) // materializes the world
+    fake.sessionEntries = [{ room_id: '!r:x', session_id: 'sess-1', session_key: 'k1' }]
+    return { fake, cold: device(world, fake, 'tok-a2') }
+  }
+
+  const steps = [
+    ['ensureOwnIdentity', 'bootstrapCrossSigning'],
+    ['loadSessionBackupPrivateKeyFromSecretStorage', 'checkKeyBackupAndEnable'],
+    ['checkKeyBackupAndEnable', 'restoreKeyBackup'],
+    ['restoreKeyBackup', 'importRoomKeysAsJson'],
+  ] as const
+
+  for (const [at, next] of steps) {
+    it(`cancelled during ${at} → ${next} never runs, nothing is reported`, async () => {
+      const { fake, cold } = await coldWithEntries()
+      let cancelled = false
+      const crypto = cold.ports.crypto as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>
+      if (at === 'ensureOwnIdentity') {
+        const real = cold.ports.ensureOwnIdentity
+        cold.ports.ensureOwnIdentity = async () => {
+          await real()
+          cancelled = true
+        }
+      } else {
+        const real = crypto[at]!.bind(crypto)
+        crypto[at] = async (...a: unknown[]) => {
+          const r = await real(...a)
+          cancelled = true
+          return r
+        }
+      }
+      const auditBefore = fake.audit.length
+      expect(await ensureKeyRecovery(cold.ports, 0, () => cancelled)).toBe('retry')
+      expect(cold.crypto.calls).toContain(at)
+      expect(cold.crypto.calls).not.toContain(next)
+      expect(cold.consults).toEqual([])
+      expect(cold.backupFailures).toEqual([])
+      // The custody GET is the pass's last request: never made once cancelled before it.
+      expect(fake.audit.slice(auditBefore).map((e) => e.verb)).not.toContain('retrieve-sessions')
+      expect(cold.holder.secret).toBeUndefined()
+    })
+  }
+
+  it('a backup step that fails because the pass was cancelled is not reported as a failed step', async () => {
+    const { cold } = await coldWithEntries()
+    let cancelled = false
+    cold.ports.crypto.checkKeyBackupAndEnable = async () => {
+      cancelled = true
+      throw new Error('null pointer passed to rust')
+    }
+    expect(await ensureKeyRecovery(cold.ports, 0, () => cancelled)).toBe('retry')
+    expect(cold.backupFailures).toEqual([])
+    expect(cold.consults).toEqual([])
+  })
+
+  it('the restore gets a progressCallback that throws once cancelled (stops the chunk loop)', async () => {
+    const { cold } = await coldWithEntries()
+    let cancelled = false
+    const chunks: number[] = []
+    cold.ports.crypto.restoreKeyBackup = async (opts) => {
+      // The SDK's chunk loop: import a chunk, then report progress outside the chunk's catch.
+      for (let chunk = 0; chunk < 3; chunk++) {
+        chunks.push(chunk)
+        if (chunk === 0) cancelled = true
+        opts?.progressCallback?.({ stage: 'load_keys', successes: chunk + 1, failures: 0, total: 3 })
+      }
+      return { total: 3, imported: 3 }
+    }
+    expect(await ensureKeyRecovery(cold.ports, 0, () => cancelled)).toBe('retry')
+    expect(chunks).toEqual([0]) // the throw from the callback ended the loop after the first chunk
+    expect(cold.backupFailures).toEqual([])
+    expect(cold.consults).toEqual([])
+  })
+
+  it('progressCallback does not throw while the pass is live', async () => {
+    const { cold } = await coldWithEntries()
+    let calls = 0
+    cold.ports.crypto.restoreKeyBackup = async (opts) => {
+      opts?.progressCallback?.({ stage: 'fetch' })
+      calls++
+      return { total: 0, imported: 0 }
+    }
+    expect(await ensureKeyRecovery(cold.ports, 0, () => false)).toBe('done')
+    expect(calls).toBe(1)
+    expect(cold.consults).toEqual([{ kind: 'consulted', sessionIds: ['sess-1'] }])
+  })
+
+  it('first login: cancelled after the deposit → no bootstrap, no custody consult', async () => {
+    const fake = createEscrowFake({ 'tok-a': 'sub-a' })
+    const d = device({ defaultKeyId: null }, fake, 'tok-a')
+    let cancelled = false
+    const realDeposit = d.ports.escrow.deposit
+    d.ports.escrow = {
+      ...d.ports.escrow,
+      deposit: async (s) => {
+        const r = await realDeposit(s)
+        cancelled = true
+        return r
+      },
+    }
+    expect(await ensureKeyRecovery(d.ports, 0, () => cancelled)).toBe('retry')
+    expect(d.crypto.calls).not.toContain('bootstrapCrossSigning')
+    expect(d.consults).toEqual([])
+  })
+})
+
+describe('consultCustody — cancellation', () => {
+  async function withEntries() {
+    const fake = createEscrowFake({ 'tok-a': 'sub-a' })
+    fake.secrets.set('sub-a', Buffer.from(new Uint8Array(32).fill(1)).toString('base64'))
+    fake.sessionEntries = [{ room_id: '!r:x', session_id: 'sess-1', session_key: 'k1' }]
+    return { fake, d: device({ defaultKeyId: 'K' }, fake, 'tok-a', true) }
+  }
+
+  it('cancelled between the GET and the import → no import, no outcome', async () => {
+    const { d } = await withEntries()
+    let cancelled = false
+    const real = d.ports.escrow.retrieveSessions
+    d.ports.escrow = {
+      ...d.ports.escrow,
+      retrieveSessions: async () => {
+        const r = await real()
+        cancelled = true
+        return r
+      },
+    }
+    await consultCustody(d.ports, () => cancelled)
+    expect(d.crypto.calls).not.toContain('importRoomKeysAsJson')
+    expect(d.consults).toEqual([])
+  })
+
+  it('cancelled between the import and the report → no outcome (neither consulted nor unavailable)', async () => {
+    const { d } = await withEntries()
+    let cancelled = false
+    d.ports.crypto.importRoomKeysAsJson = async () => {
+      cancelled = true
+    }
+    await consultCustody(d.ports, () => cancelled)
+    expect(d.consults).toEqual([])
+  })
+
+  it('an import that fails because the machine closed is not reported as unavailable', async () => {
+    const { d } = await withEntries()
+    let cancelled = false
+    d.ports.crypto.importRoomKeysAsJson = async () => {
+      cancelled = true
+      throw new Error('null pointer passed to rust')
+    }
+    await consultCustody(d.ports, () => cancelled)
+    expect(d.consults).toEqual([])
+  })
+
+  it('not cancelled → the outcome goes out as before', async () => {
+    const { d } = await withEntries()
+    await consultCustody(d.ports, () => false)
+    expect(d.consults).toEqual([{ kind: 'consulted', sessionIds: ['sess-1'] }])
+  })
+})
+
+describe('RecoveryRunner — the pass in flight', () => {
+  it('inFlight() is the running pass; it settles when the pass does, and is cleared after', async () => {
+    let release!: (v: 'done') => void
+    const runner = new RecoveryRunner(() => new Promise<'done'>((resolve) => (release = resolve)))
+    expect(runner.inFlight()).toBeUndefined()
+    runner.start()
+    const inFlight = runner.inFlight()
+    expect(inFlight).toBeDefined()
+    let settled = false
+    void inFlight!.then(() => (settled = true))
+    await Promise.resolve()
+    expect(settled).toBe(false)
+    release('done')
+    await inFlight
+    expect(settled).toBe(true)
+    await Promise.resolve()
+    expect(runner.inFlight()).toBeUndefined()
+  })
+
+  it('cancel() flips the pass cancellation; inFlight() still waits for it to stop', async () => {
+    let seen: (() => boolean) | undefined
+    let release!: (v: 'retry') => void
+    const runner = new RecoveryRunner((_n, cancelled) => {
+      seen = cancelled
+      return new Promise<'retry'>((resolve) => (release = resolve))
+    })
+    runner.start()
+    expect(seen!()).toBe(false)
+    const inFlight = runner.inFlight()
+    runner.cancel()
+    expect(seen!()).toBe(true)
+    expect(runner.inFlight()).toBe(inFlight)
+    release('retry')
+    await inFlight
+  })
+
+  it('a pass that rejects still settles inFlight() (never rejects)', async () => {
+    const runner = new RecoveryRunner(() => Promise.reject(new Error('boom')))
+    runner.start()
+    await expect(runner.inFlight()).resolves.toBeUndefined()
+  })
+})

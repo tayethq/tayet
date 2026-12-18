@@ -592,6 +592,7 @@ export const OWN_AGENT_EDIT = {
   takeOut: 'Tirar desta conversa',
   takeOutTitle: (agent: string, conversation: string) => `Tirar ${agent} de ${conversation}?`,
   takeOutConfirm: 'Tirar',
+  failed: 'Não deu para concluir agora. Tente de novo.',
   removeAgent: 'Remover agente',
   removeTitle: (agent: string) => `Remover ${agent}`,
   cancel: 'Cancelar',

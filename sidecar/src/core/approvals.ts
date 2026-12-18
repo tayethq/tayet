@@ -154,13 +154,40 @@ export const SETTLED_MAX = 500
 
 type AnswerFact = ApprovalAnswer & { eventId: string; event: MatrixEvent }
 
+const unreadable = (ev: MatrixEvent): boolean => ev.isDecryptionFailure() || (ev.isEncrypted() && ev.getClearContent() === null)
+
 // One page of a card's relations of one type, explicitly FORWARD (ADR-091 dec. 5), each event decrypted
 // (or failed) before it is read — the client's relationPage.
-export async function relationPage(client: RelationsClient, roomId: string, cardId: string, relType: string, from: string | undefined): Promise<{ events: MatrixEvent[]; next?: string }> {
+export async function relationPage(
+  client: RelationsClient,
+  roomId: string,
+  cardId: string,
+  relType: string,
+  from: string | undefined,
+  pending?: Map<string, MatrixEvent>,
+): Promise<{ events: MatrixEvent[]; next?: string }> {
   const res = await client.fetchRelations(roomId, cardId, relType, null, { dir: Direction.Forward, ...(from !== undefined && { from }) })
-  const mapper = client.getEventMapper()
-  const events = res.chunk.map((raw) => mapper(raw))
-  await Promise.all(events.map((ev) => client.decryptEventIfNeeded(ev).catch(() => undefined)))
+  const mapper = client.getEventMapper({ preventReEmit: true })
+  const events = res.chunk.map((raw) => {
+    const id = raw.event_id
+    if (pending === undefined || id === undefined) return mapper(raw)
+    if (raw.unsigned?.redacted_because) {
+      pending.delete(id)
+      return mapper(raw)
+    }
+    const kept = pending.get(id)
+    if (kept !== undefined) return kept
+    const ev = mapper(raw)
+    // Share the object while its first decrypt is still in flight.
+    if (ev.isEncrypted() && !ev.isRedacted() && unreadable(ev)) pending.set(id, ev)
+    return ev
+  })
+  await Promise.all(events.map(async (ev) => {
+    // The SDK retries a failed object when its session key arrives.
+    await client.decryptEventIfNeeded(ev).catch(() => undefined)
+    const id = ev.getId()
+    if (pending !== undefined && id !== undefined && pending.get(id) === ev && (ev.isRedacted() || !unreadable(ev))) pending.delete(id)
+  }))
   return { events, ...(res.next_batch ? { next: res.next_batch } : {}) }
 }
 
@@ -168,7 +195,7 @@ function answerFactOf(event: MatrixEvent): AnswerFact | undefined {
   const eventId = event.getId()
   const sender = event.getSender()
   if (!eventId || !sender) return undefined
-  const decrypted = !event.isDecryptionFailure() && !(event.isEncrypted() && event.getClearContent() === null)
+  const decrypted = !unreadable(event)
   const option = decrypted ? responseOption(event.getContent()) : undefined
   return { eventId, event, sender, ts: event.getTs(), decrypted, ...(option !== undefined && { option }), ...(event.isRedacted() && { redacted: true }) }
 }
@@ -222,85 +249,98 @@ function multiReading(
 
 export function createCardReader(client: RelationsClient, accounts: () => ApprovalAccounts, author: () => string, max = SETTLED_MAX): CardReader {
   const settled = new Map<string, CardReading>()
+  const pending = new Map<string, { events: Map<string, MatrixEvent>; readers: number; latest: symbol }>()
+  const readCard = async (
+    roomId: string,
+    cardId: string,
+    options: readonly ApprovalOption[],
+    opts: NonNullable<Parameters<CardReader['read']>[3]>,
+    relations: Map<string, MatrixEvent>,
+  ): Promise<CardReading> => {
+    // The close: the author's first edit carrying the mark (an edit that does not decrypt never closes).
+    let closedAt: number | undefined = opts.closedAt
+    let from: string | undefined
+    while (closedAt === undefined) {
+      const page = await relationPage(client, roomId, cardId, RelationType.Replace, from, relations)
+      const first = page.events.find((ev) => {
+        if (ev.getSender() !== author() || unreadable(ev) || ev.isRedacted()) return false
+        const next = ((ev.getContent())['m.new_content'] ?? {}) as Record<string, unknown>
+        return approvalClosed(next)
+      })
+      if (first !== undefined) {
+        closedAt = first.getTs()
+        break
+      }
+      if (page.next === undefined) break
+      from = page.next
+    }
+    // The answers, until the end or the first one that resolves the card (with `needed`: until the card
+    // holds all the answers it asks for).
+    const answers: AnswerFact[] = []
+    let state: ApprovalState
+    const named = opts.answerers
+    const closedOn = closedAt
+    const { needed } = opts
+    from = undefined
+    for (;;) {
+      const page = await relationPage(client, roomId, cardId, RESPONSE_REL_TYPE, from, relations)
+      for (const ev of page.events) {
+        if (ev.getType() !== 'm.room.message' && !ev.isDecryptionFailure()) continue
+        const fact = answerFactOf(ev)
+        if (fact !== undefined) answers.push(fact)
+      }
+      state =
+        needed !== undefined
+          ? resolveMultiApproval(options, answers, closedOn, accounts(), needed, named)
+          : resolveApproval(options, answers, closedOn, accounts(), named)
+      if (approvalSettled(state) || page.next === undefined) break
+      from = page.next
+    }
+    if (state.kind === 'multi') return multiReading(state, answers, options, closedAt, accounts(), named)
+    const ignored: CardReading['ignored'] = []
+    let pending: MatrixEvent | undefined
+    let decidedId: string | undefined
+    for (const a of answers) {
+      const verdict = verdictOf(a, options, closedAt, accounts(), named)
+      if (verdict === 'counts') {
+        if (!a.decrypted) pending = a.event
+        if (state.kind === 'answered') decidedId = a.eventId
+        break
+      }
+      if (verdict !== 'redacted') ignored.push({ eventId: a.eventId, reason: verdict })
+    }
+    return {
+      state,
+      closedAt,
+      ignored,
+      answerIds: answers.map((a) => a.eventId),
+      ...(pending !== undefined && { pending }),
+      ...(decidedId !== undefined && { decidedId }),
+    }
+  }
   return {
     async read(roomId, cardId, options, opts = {}) {
       const key = `${roomId} ${cardId}`
       const kept = settled.get(key)
       if (kept !== undefined && opts.fresh !== true) return kept
-      // The close: the author's first edit carrying the mark (an edit that does not decrypt never closes).
-      let closedAt: number | undefined = opts.closedAt
-      let from: string | undefined
-      while (closedAt === undefined) {
-        const page = await relationPage(client, roomId, cardId, RelationType.Replace, from)
-        const first = page.events.find((ev) => {
-          if (ev.getSender() !== author() || ev.isDecryptionFailure() || ev.isRedacted()) return false
-          const next = ((ev.getContent())['m.new_content'] ?? {}) as Record<string, unknown>
-          return approvalClosed(next)
-        })
-        if (first !== undefined) {
-          closedAt = first.getTs()
-          break
-        }
-        if (page.next === undefined) break
-        from = page.next
-      }
-      // The answers, until the end or the first one that resolves the card (with `needed`: until the card
-      // holds all the answers it asks for).
-      const answers: AnswerFact[] = []
-      let state: ApprovalState
-      const named = opts.answerers
-      const closedOn = closedAt
-      const { needed } = opts
-      from = undefined
-      for (;;) {
-        const page = await relationPage(client, roomId, cardId, RESPONSE_REL_TYPE, from)
-        for (const ev of page.events) {
-          if (ev.getType() !== 'm.room.message' && !ev.isDecryptionFailure()) continue
-          const fact = answerFactOf(ev)
-          if (fact !== undefined) answers.push(fact)
-        }
-        state =
-          needed !== undefined
-            ? resolveMultiApproval(options, answers, closedOn, accounts(), needed, named)
-            : resolveApproval(options, answers, closedOn, accounts(), named)
-        if (approvalSettled(state) || page.next === undefined) break
-        from = page.next
-      }
-      if (state.kind === 'multi') {
-        const reading = multiReading(state, answers, options, closedAt, accounts(), named)
-        if (closedAt !== undefined && reading.pendings?.length === 0) {
+      const latest = Symbol()
+      const card = pending.get(key) ?? { events: new Map<string, MatrixEvent>(), readers: 0, latest }
+      pending.set(key, card)
+      card.latest = latest
+      card.readers++
+      try {
+        const reading = await readCard(roomId, cardId, options, opts, card.events)
+        if (card.latest === latest && reading.closedAt !== undefined && reading.pending === undefined && !reading.pendings?.length) {
+          pending.delete(key)
           settled.delete(key)
           settled.set(key, reading)
           if (settled.size > max) settled.delete(settled.keys().next().value as string)
         }
         return reading
+      } finally {
+        card.readers--
+        if (card.readers === 0 && card.events.size === 0 && pending.get(key) === card) pending.delete(key)
       }
-      const ignored: CardReading['ignored'] = []
-      let pending: MatrixEvent | undefined
-      let decidedId: string | undefined
-      for (const a of answers) {
-        const verdict = verdictOf(a, options, closedAt, accounts(), named)
-        if (verdict === 'counts') {
-          if (!a.decrypted) pending = a.event
-          if (state.kind === 'answered') decidedId = a.eventId
-          break
-        }
-        if (verdict !== 'redacted') ignored.push({ eventId: a.eventId, reason: verdict })
-      }
-      const reading: CardReading = {
-        state,
-        closedAt,
-        ignored,
-        answerIds: answers.map((a) => a.eventId),
-        ...(pending !== undefined && { pending }),
-        ...(decidedId !== undefined && { decidedId }),
-      }
-      if (closedAt !== undefined && pending === undefined) {
-        settled.delete(key)
-        settled.set(key, reading)
-        if (settled.size > max) settled.delete(settled.keys().next().value as string)
-      }
-      return reading
     },
   }
 }
@@ -710,6 +750,7 @@ interface Watched extends TrackedCard {
   current?: Promise<void>
   last?: Settled
   cancel?: () => void
+  decryptListeners: Map<MatrixEvent, () => void>
 }
 
 const keyOf = (c: TrackedCard): string => `${c.conversation} ${c.id}`
@@ -722,6 +763,7 @@ const watchedOf = (card: TrackedCard, where?: { roomId: string; eventId: string 
   again: false,
   attempts: 0,
   locateMisses: 0,
+  decryptListeners: new Map(),
 })
 
 export class ApprovalWatch {
@@ -784,6 +826,8 @@ export class ApprovalWatch {
   // come before the watch knew the card.
   async track(card: TrackedCard, where: { roomId: string; eventId: string }): Promise<void> {
     const watched = watchedOf(card, where)
+    const previous = this.cards.get(keyOf(card))
+    if (previous !== undefined) this.watchDecryptions(previous, [])
     this.cards.set(keyOf(card), watched)
     this.byEvent.set(where.eventId, watched)
     await this.persist()
@@ -833,7 +877,10 @@ export class ApprovalWatch {
   // No more reads or timers; resolves once the file has the last set (the lock is released after it).
   stop(): Promise<void> {
     this.stopped = true
-    for (const card of this.cards.values()) card.cancel?.()
+    for (const card of this.cards.values()) {
+      card.cancel?.()
+      this.watchDecryptions(card, [])
+    }
     return this.saved()
   }
 
@@ -880,6 +927,29 @@ export class ApprovalWatch {
     const ms = RETRY_MS[Math.min(card.attempts, RETRY_MS.length - 1)] as number
     card.attempts += 1
     this.later(card, ms)
+  }
+
+  private watchDecryptions(card: Watched, pending: readonly MatrixEvent[]): void {
+    for (const [ev, listener] of card.decryptListeners) {
+      if (pending.includes(ev)) continue
+      ev.off(MatrixEventEvent.Decrypted, listener)
+      card.decryptListeners.delete(ev)
+    }
+    if (this.stopped || this.cards.get(keyOf(card)) !== card) return
+    for (const ev of pending) {
+      if (card.decryptListeners.has(ev)) continue
+      // The key may have arrived between reading the event and subscribing.
+      if (!unreadable(ev)) {
+        void this.check(card)
+        continue
+      }
+      const listener = (): void => {
+        card.decryptListeners.delete(ev)
+        void this.check(card)
+      }
+      card.decryptListeners.set(ev, listener)
+      ev.once(MatrixEventEvent.Decrypted, listener)
+    }
   }
 
   private async once(card: Watched): Promise<void> {
@@ -935,6 +1005,7 @@ export class ApprovalWatch {
       card.last = { outcome: 'retry' }
       return this.retry(card)
     }
+    this.watchDecryptions(card, reading.pendings ?? (reading.pending === undefined ? [] : [reading.pending]))
     for (const id of reading.answerIds) this.byAnswer.set(id, card)
     for (const { eventId, reason } of reading.ignored) {
       if (this.logged.has(eventId)) continue
@@ -955,8 +1026,6 @@ export class ApprovalWatch {
     if (state.option === undefined) {
       // Item 7: who and when are known, the option is not — wait for the key before the event, closed or not.
       card.last = { outcome: 'waiting', reading }
-      const pending = reading.pending
-      if (pending !== undefined) pending.once(MatrixEventEvent.Decrypted, () => void this.check(card))
       return this.later(card, DECRYPT_RECHECK_MS)
     }
     if (!this.emitted.has(keyOf(card))) {
@@ -1015,7 +1084,6 @@ export class ApprovalWatch {
     if (pendings.length > 0) {
       // Who and when are known, the option is not: wait for each key, closed or not (as item 7).
       card.last = { outcome: 'waiting', reading }
-      for (const ev of pendings) ev.once(MatrixEventEvent.Decrypted, () => void this.check(card))
       return this.later(card, DECRYPT_RECHECK_MS)
     }
     if (read.length >= state.needed) {
@@ -1059,6 +1127,7 @@ export class ApprovalWatch {
   private drop(card: Watched): void {
     if (this.cards.get(keyOf(card)) !== card) return
     card.cancel?.()
+    this.watchDecryptions(card, [])
     this.cards.delete(keyOf(card))
     if (card.eventId !== undefined) this.byEvent.delete(card.eventId)
     for (const [id, c] of this.byAnswer) if (c === card) this.byAnswer.delete(id)

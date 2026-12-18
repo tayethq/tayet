@@ -735,6 +735,7 @@ describe('firm claims', () => {
   const put = (name: string) => `PUT /_matrix/client/v3/rooms/${ROOM}/state/${NAME}/${keys.nameKey(name)}`
 
   it('waits for the seed while channel reservations can already use the index', async () => {
+    fake.state.set(`${ME}|alice:${SERVER}`, { kind: 'member', name: 'Alice Full' })
     names = build()
     expect(await names.claimUnique('group', 'Free', 'group')).toBe('unavailable')
     expect(await names.joinPeople('Free', holder)).toBe('unavailable')
@@ -755,12 +756,13 @@ describe('firm claims', () => {
       expect((await names.reserve(alice, 'Channel', undefined)).status).toBe(201)
       expect(await names.claimUnique('group', 'Free', 'group')).toBe('unavailable')
       expect(await names.joinPeople('Free', holder)).toBe('unavailable')
-      expect((await names.nickname(alice, '')).status).toBe(503)
+      expect(await names.nickname(alice, 'Nick')).toEqual({ status: 503, body: { reason: 'names_unavailable' } })
     } finally {
       failingRooms.clear()
       pause.resolve()
     }
     await start
+    expect((await names.nickname(alice, 'Nick')).status).toBe(204)
     expect(await names.claimUnique('group', 'Free', 'group')).toBe('claimed')
   })
 
@@ -852,16 +854,93 @@ describe('firm claims', () => {
     expect(await names.joinPeople('Next', other)).toBe('joined')
   })
 
-  it('orders two nicknames for one holder and keeps the full name', async () => {
+  it('limits concurrent nickname changes for one holder and releases the old nicknames after the interval', async () => {
     fake.state.set(`${ME}|alice:${SERVER}`, { kind: 'member', name: 'Alice Full' })
     names = build()
     await names.start()
-    expect((await Promise.all([names.nickname(alice, 'First'), names.nickname(alice, 'Second')])).map((r) => r.status)).toEqual([204, 204])
+    const writes: string[] = []
+    beforeFetch = (method, path) => {
+      if (method === 'PUT' && path.includes(`/state/${NAME}/`)) writes.push(`${method} ${path}`)
+      return undefined
+    }
+    const [first, second] = await Promise.all([names.nickname(alice, 'First'), names.nickname(alice, 'Second')])
+    expect(first.status).toBe(204)
+    expect(second).toEqual({
+      status: 429, body: { reason: 'nickname_too_soon' }, headers: { 'Retry-After': '60' },
+    })
+    expect(lines.at(-1)).toEqual({ sub: alice.sub, verb: 'names.nickname', outcome: 'rate_limited' })
+    expect(writes).toEqual([put('First')])
+    expect(entry('First')).toEqual({ class: 'people', holders: [keys.holderKey(holder)] })
+    expect(entry('Second')).toBeUndefined()
+
+    clock += 58_001
+    expect(await names.nickname(alice, 'Second')).toEqual({
+      status: 429, body: { reason: 'nickname_too_soon' }, headers: { 'Retry-After': '2' },
+    })
+    expect(writes).toHaveLength(1)
+
+    clock += 1_999
+    expect((await names.nickname(alice, 'Second')).status).toBe(204)
     expect(entry('First')).toEqual({})
     expect(entry('Second')).toEqual({ class: 'people', holders: [keys.holderKey(holder)] })
+    clock += 60_000
     expect((await names.nickname(alice, '')).status).toBe(204)
     expect(entry('Second')).toEqual({})
     expect(entry('Alice Full')).toEqual({ class: 'people', holders: [keys.holderKey(holder)] })
+    expect((await names.nickname(alice, 'Third')).status).toBe(429)
+  })
+
+  it('lets another account change its nickname while the first account is limited', async () => {
+    fake.state.set(`${ME}|alice:${SERVER}`, { kind: 'member', name: 'Alice Full' })
+    fake.state.set(`${ME}|bob:${SERVER}`, { kind: 'member', name: 'Bob Full' })
+    names = build()
+    await names.start()
+    expect((await names.nickname(alice, 'Alice Nick')).status).toBe(204)
+    expect((await names.nickname(alice, 'Second Alice Nick')).status).toBe(429)
+    expect((await names.nickname(bob, 'Bob Nick')).status).toBe(204)
+    expect(entry('Bob Nick')).toEqual({ class: 'people', holders: [keys.holderKey(other)] })
+  })
+
+  it('lets a member retry immediately after a conflict or a failed acquisition write', async () => {
+    fake.state.set(`${ME}|alice:${SERVER}`, { kind: 'member', name: 'Alice Full' })
+    names = build()
+    await names.start()
+    expect(await names.claimUnique('agent', 'Taken', 'agent')).toBe('claimed')
+    expect(await names.nickname(alice, 'Taken')).toEqual({ status: 409, body: { reason: 'name_in_use' } })
+    fake.failing.add(put('Failed'))
+    await expect(names.nickname(alice, 'Failed')).rejects.toThrow()
+    expect(entry('Failed')).toBeUndefined()
+    expect((await names.nickname(alice, 'Free')).status).toBe(204)
+  })
+
+  it('lets a member retry immediately when the success audit fails', async () => {
+    fake.state.set(`${ME}|alice:${SERVER}`, { kind: 'member', name: 'Alice Full' })
+    names = build()
+    await names.start()
+    failAudit = true
+    await expect(names.nickname(alice, 'First')).rejects.toThrow('audit sink')
+    expect(entry('First')).toEqual({ class: 'people', holders: [keys.holderKey(holder)] })
+    failAudit = false
+    expect((await names.nickname(alice, 'Second')).status).toBe(204)
+    expect(entry('First')).toEqual({})
+  })
+
+  it.each([
+    [{ kind: 'guest' }, 204],
+    [{ removed: true, kind: 'member' }, 403],
+  ])('keeps nickname requests for %j outside the cooldown', async (record, status) => {
+    const key = `${ME}|alice:${SERVER}`
+    const member = { kind: 'member', name: 'Alice Full' }
+    fake.state.set(key, record)
+    names = build()
+    await names.start()
+    expect((await names.nickname(alice, 'Ignored')).status).toBe(status)
+    expect(entry('Ignored')).toBeUndefined()
+    fake.state.set(key, member)
+    expect((await names.nickname(alice, 'Nick')).status).toBe(204)
+    fake.state.set(key, record)
+    expect((await names.nickname(alice, 'Ignored')).status).toBe(status)
+    expect(entry('Ignored')).toBeUndefined()
   })
 
   it('a nickname queued behind removal reads the tombstone and cannot recreate a claim', async () => {

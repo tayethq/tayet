@@ -360,7 +360,13 @@ export function createPeople(deps: {
 
           await claim()
           step = 'user'
-          const user = await masAdmin.createUser(username, name)
+          let user: MasUser
+          try {
+            user = await masAdmin.createUser(username, name)
+          } catch (err) {
+            if (kind === 'member') await names.leavePeople(mxid, [])
+            throw err
+          }
           target = mxid
           step = 'email'
           try {

@@ -89,6 +89,8 @@ function harness() {
     edits: new Map<string, Raw[]>(),
     // The clear content of an encrypted event, for the fake decryption.
     keys: new Map<string, Record<string, unknown>>(),
+    failedDecrypts: new Set<string>(),
+    answerContinuations: new Map<string, Raw[]>(),
   }
   const loaded: MatrixEvent[] = []
   let membership = 'join'
@@ -133,9 +135,15 @@ function harness() {
     }
   }
 
-  const timelineReads = vi.fn(async (_room: string, id: string, relType: string) => ({
-    chunk: structuredClone((relType === RESPONSE_REL_TYPE ? server.answers : server.edits).get(id) ?? []),
-  }))
+  const timelineReads = vi.fn(async (_room: string, id: string, relType: string, _type: unknown, opts?: { from?: string }) => {
+    if (relType !== RESPONSE_REL_TYPE) return { chunk: structuredClone(server.edits.get(id) ?? []) }
+    if (opts?.from === 'next') return { chunk: structuredClone(server.answerContinuations.get(id) ?? []) }
+    return {
+      chunk: structuredClone(server.answers.get(id) ?? []),
+      ...(server.answerContinuations.has(id) && { next_batch: 'next' }),
+    }
+  })
+  const mapped: MatrixEvent[] = []
   const sends: Array<{ resolve: (v: { event_id: string }) => void; reject: (e: unknown) => void }> = []
   let txn = 0
   const handlers = new Map<string, Handler[]>()
@@ -148,10 +156,19 @@ function harness() {
     getAccountData: () => undefined,
     fetchRelations: timelineReads,
     fetchRoomEvent: async (_room: string, id: string) => server.events.get(id),
-    getEventMapper: () => (raw: Partial<IEvent>) => new MatrixEvent(raw),
+    getEventMapper: () => (raw: Partial<IEvent>) => {
+      const event = new MatrixEvent(raw)
+      mapped.push(event)
+      return event
+    },
     decryptEventIfNeeded: async (ev: MatrixEvent) => {
-      const content = server.keys.get(ev.getId() ?? '')
+      const id = ev.getId() ?? ''
+      const content = server.keys.get(id)
       if (content) Object.assign(ev, { clearEvent: { type: 'm.room.message', content } })
+      else if (server.failedDecrypts.has(id)) {
+        Object.assign(ev, { clearEvent: { type: 'm.room.message', content: { msgtype: 'm.bad.encrypted' } } })
+        vi.spyOn(ev, 'isDecryptionFailure').mockReturnValue(true)
+      }
     },
     makeTxnId: () => `t${++txn}`,
     sendEvent: () => new Promise<{ event_id: string }>((resolve, reject) => sends.push({ resolve, reject })),
@@ -193,7 +210,7 @@ function harness() {
   const lists = (): AwaitingApproval[][] => events.flatMap((e) => (e.t === 'approvals.awaiting' ? [e.items] : []))
 
   return {
-    gateway, g, server, index, reads, load, hook, timelineReads, sends, events, lists,
+    gateway, g, server, index, reads, load, hook, timelineReads, mapped, sends, events, lists,
     listed: (): string[] | undefined => lists().at(-1)?.map((i) => i.message.id as unknown as string),
     // A card the session holds in its window.
     inWindow(raw: Raw) {
@@ -754,6 +771,79 @@ describe('what moves while a read runs', () => {
     await flush()
     expect(h.reads[0]!.signal.aborted).toBe(true)
     expect(h.lists().map((l) => l.length)).toEqual([1])
+  })
+})
+
+describe('client-level decrypt notifications from approval relation reads', () => {
+  const encrypted = (raw: Raw): Raw => ({
+    ...raw,
+    type: 'm.room.encrypted',
+    content: { algorithm: 'a', ciphertext: 'x', 'm.relates_to': raw.content?.['m.relates_to'] },
+  })
+
+  it('makes no new relation requests for answer and edit IDs seen only in relation pages', async () => {
+    const h = harness()
+    const clear = [
+      answerRaw('$watch-answer', '$watch', BOB),
+      editRaw('$watch-edit', '$watch', { closed: false }),
+      answerRaw('$timeline-answer', '$timeline', BOB),
+    ]
+    h.inWindow(cardRaw('$timeline'))
+    h.inIndex(cardRaw('$watch'))
+    for (const raw of clear) {
+      const rel = raw.content!['m.relates_to'] as { event_id: string; rel_type: string }
+      const pages = rel.rel_type === RESPONSE_REL_TYPE ? h.server.answers : h.server.edits
+      pages.set(rel.event_id, [encrypted(raw)])
+      h.server.keys.set(raw.event_id, raw.content!)
+    }
+    h.g.translateAll([h.roomEvent('$timeline')], h.g.ctx(h.room))
+    const off = await watched(h)
+    try {
+      const httpRelations = () => h.reads.filter((read) => read.kind !== 'event')
+      expect(httpRelations().map(({ kind, id }) => [kind, id])).toEqual(expect.arrayContaining([['edits', '$watch'], ['answers', '$watch']]))
+      expect(h.timelineReads.mock.calls.map(([, id, rel]) => [id, rel])).toContainEqual(['$timeline', RESPONSE_REL_TYPE])
+      const counts = [httpRelations().length, h.timelineReads.mock.calls.length]
+      for (const raw of clear) {
+        const copy = h.mapped.find((event) => event.getId() === raw.event_id)
+        expect(copy?.isEncrypted()).toBe(true)
+        expect(h.roomEvent(raw.event_id)).toBeUndefined()
+        h.decrypted(copy!)
+      }
+      await flush()
+      expect([httpRelations().length, h.timelineReads.mock.calls.length]).toEqual(counts)
+    } finally {
+      off()
+    }
+  })
+
+  it('fetches one timeline continuation when a relation copy resolves a pending live ID to an unknown option', async () => {
+    const h = harness()
+    const id = '$card'
+    const clear = answerRaw('$overlap', id, BOB, 5000, 'unknown')
+    const off = await watched(h)
+    try {
+      h.inWindow(cardRaw(id))
+      h.server.failedDecrypts.add(clear.event_id)
+      h.live(encrypted(clear))
+      h.server.answerContinuations.set(id, [answerRaw('$valid', id, CAROL, 6000)])
+      h.g.translateAll([h.roomEvent(id)], h.g.ctx(h.room))
+      await flush()
+      const sdkAnswers = () => h.timelineReads.mock.calls.filter(([, , rel]) => rel === RESPONSE_REL_TYPE)
+      expect(sdkAnswers().map(([, , , , opts]) => opts?.from)).toEqual([undefined])
+      const copy = h.mapped.find((event) => event.getId() === clear.event_id)
+      expect(copy?.isDecryptionFailure()).toBe(true)
+      expect(copy).not.toBe(h.roomEvent(clear.event_id))
+
+      const httpCount = h.reads.filter((read) => read.kind !== 'event').length
+      vi.mocked(copy!.isDecryptionFailure).mockReturnValue(false)
+      Object.assign(copy!, { clearEvent: { type: 'm.room.message', content: clear.content } })
+      h.decrypted(copy!)
+      await flush()
+      expect(sdkAnswers().map(([, , , , opts]) => opts?.from)).toEqual([undefined, 'next'])
+      expect(h.reads.filter((read) => read.kind !== 'event')).toHaveLength(httpCount)
+    } finally {
+      off()
+    }
   })
 })
 

@@ -190,6 +190,7 @@ import {
   type CustodyConsultPorts,
   type RecoveryOutcome,
 } from './key-recovery'
+import { stopSyncLoop } from './sync-stop'
 import {
   compareIdentity,
   phaseOf,
@@ -816,7 +817,7 @@ export class MatrixGateway {
   // Background retry of the recovery pass (§3.3) — per-session, cancelled on disconnect.
   private recoveryRunner: RecoveryRunner | undefined
   // The pass closure, kept for on-demand re-runs (recheckKeyRecovery — ACL-internal).
-  private recoveryRun: ((attempt: number) => Promise<RecoveryOutcome>) | undefined
+  private recoveryRun: ((attempt: number, cancelled?: () => boolean) => Promise<RecoveryOutcome>) | undefined
   // ADR-077 (revisa ADR-061 D1): re-consulta à custódia por sessão Megolm desconhecida, com backoff
   // e teto, em qualquer pass (cold inclusive). Por sessão de uso; cancelada no disconnect.
   private custodyReconsult: CustodyReconsult | undefined
@@ -1562,7 +1563,7 @@ export class MatrixGateway {
     this.custodyReconsult = new CustodyReconsult({
       consult: async () => {
         if (this.client !== client || this.sessionLost) return
-        await consultCustody(custodyPorts)
+        await consultCustody(custodyPorts, () => this.client !== client)
       },
       imported: (sessionId) => this.custodyImportedSessions?.has(sessionId) === true,
       pending: (sessionId) => this.undecryptableOf(new Set([sessionId])).length > 0,
@@ -1571,7 +1572,7 @@ export class MatrixGateway {
         this.retryDecryption(new Set(sessionIds))
       },
     })
-    const run = (attempt: number): Promise<RecoveryOutcome> =>
+    const run = (attempt: number, cancelled?: () => boolean): Promise<RecoveryOutcome> =>
       ensureKeyRecovery(
         {
           crypto,
@@ -1608,6 +1609,7 @@ export class MatrixGateway {
           onCustodySessions: custodyPorts.onCustodySessions,
         },
         attempt,
+        cancelled,
       )
     this.recoveryRun = run
     // ADR-019 §1: when the background pass hits the MSC3967 UIA wall it cannot drive, the runner
@@ -2603,6 +2605,8 @@ export class MatrixGateway {
     // Thread/Room re-emit during stopClient cannot reach a handler (the per-handler `this.client`
     // guards are the second line of defence). roomWired is reset so a future connect() re-attaches.
     const client = this.client
+    // The pass still running, if any: the drain below waits for it (cancelled, it stops at its next step).
+    const recoveryInFlight = this.recoveryRunner?.inFlight()
     // Cancel the recovery retry FIRST (§3.3 — same hygiene as the check drain below): an
     // in-flight pass becomes inert and no new attempt is scheduled; the bootstrap-memory secret
     // does not outlive the session.
@@ -2699,13 +2703,25 @@ export class MatrixGateway {
     this.ackDirty = false
     this.serverUnread = undefined
     this.client = undefined
-    // Drain the ACL's own fire-and-forget work (`detach`) BEFORE stopping, for the same reason as the
-    // key-backup check below: stopClient() frees the OlmMachine. With this.client cleared, every
-    // tracked continuation is inert at its next guard; what is still awaiting a round-trip settles
-    // here. Bound: REVOKE_BOUND_MS, the teardown bound for an HTTP round-trip already in flight —
-    // same regime (limits the wait, never aborts the request; a late settle is swallowed).
-    if (this.inflight.size > 0) {
-      await bounded(Promise.allSettled([...this.inflight]), REVOKE_BOUND_MS, 'teardown drain')
+    // Before stopClient() frees the OlmMachine, everything that may still call into it settles, under ONE
+    // bound (REVOKE_BOUND_MS; limits the wait, never aborts a request, a late settle is swallowed):
+    //  - the sync loop, stopped first: a /sync response already in processing finishes on a live machine
+    //    (stopClient() alone closes the crypto before it stops the loop — see sync-stop.ts). A loop that
+    //    had already left, or sits in the keepalive, is not waited for. The crypto's request loops
+    //    (outgoing requests, key-backup upload, key claims, backup downloads, dehydration timer) stop
+    //    with it, so none goes out during the wait; stopClient() still closes the machine;
+    //  - the recovery pass in flight, cancelled above: it stops at its next step and emits nothing more;
+    //  - the ACL's own fire-and-forget work (`detach`): with this.client cleared, every tracked
+    //    continuation is inert at its next guard; what is still awaiting a round-trip settles here.
+    // A bound that runs out goes on to stopClient(), as before. The same order holds for a lost session.
+    const syncLoop = client ? stopSyncLoop(client) : undefined
+    try {
+      const pending: Array<Promise<unknown>> = [...this.inflight]
+      if (syncLoop) pending.push(syncLoop.stopped)
+      if (recoveryInFlight) pending.push(recoveryInFlight)
+      if (pending.length > 0) await bounded(Promise.allSettled(pending), REVOKE_BOUND_MS, 'teardown drain')
+    } finally {
+      syncLoop?.dispose()
     }
     // Drain the rust-crypto initial key-backup check BEFORE stopping (PLANO-FASE-2 §9): the SDK
     // kicks a fire-and-forget checkKeyBackupAndEnable at crypto start, and stopClient() frees the

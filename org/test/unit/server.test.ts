@@ -22,6 +22,7 @@ import { fakeNameClaims } from '../support/fake-names.ts'
 
 let fake: Fake
 let registry: Names
+let clock: number
 let claims: ReturnType<typeof fakeNameClaims>
 let dir: string
 let server: Server
@@ -30,6 +31,7 @@ let base: string
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), 'org-server-'))
   fake = seed()
+  clock = 0
   fake.rooms.set(ROOM, new Map([[`@system:${SERVER}`, 'join']]))
   const fetchFn = fakeFetch(fake)
   claims = fakeNameClaims()
@@ -43,6 +45,7 @@ beforeEach(async () => {
     keys: nameKeys('ab'.repeat(32)), asSystem: systemWriter({ masAdmin: admin, synapse, serverName: SERVER }),
     synapse, admin, audit, withPerson, serverName: SERVER, custodyUsername: 'cofre',
     reader: { rooms: () => Promise.resolve({ rooms: [] }), roomState: () => Promise.resolve([]) },
+    now: () => clock,
     log: () => {},
   })
   const introspector = fakeIntrospector(fake)
@@ -181,6 +184,11 @@ describe('PUT /v1/org/names/nickname', () => {
     expect(await res.json()).toEqual({ reason: 'name_in_use' })
     expect((await nickname({ name: ' Private Nick ' })).status).toBe(204)
     expect(await registry.claimUnique('agent', 'Private Nick', '@agent')).toBe('in_use')
+    const limited = await nickname({ name: '  ' })
+    expect(limited.status).toBe(429)
+    expect(limited.headers.get('Retry-After')).toBe('60')
+    expect(await limited.json()).toEqual({ reason: 'nickname_too_soon' })
+    clock += 60_000
     expect((await nickname({ name: '  ' })).status).toBe(204)
     const claim = await registry.claimUnique('agent', 'Private Nick', '@agent')
     expect(claim).toBe('claimed')
