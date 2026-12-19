@@ -174,13 +174,14 @@ describe('buildCommandsContent / buildCommandsEditContent', () => {
     )
   })
 
-  it('the edit: starred fallback, the new content with the block, the replace relation last', () => {
+  it('the edit: starred fallback, the new content with the block, the replace relation, then the empty mention set', () => {
     expect(wire(buildCommandsEditContent({ commands: [commands[1]!] }, MANIFEST_ID))).toBe(
       wire({
         msgtype: COMMANDS_MSGTYPE,
         body: '* /status — Mostra o estado',
         'm.new_content': { msgtype: COMMANDS_MSGTYPE, body: '/status — Mostra o estado', [COMMANDS_BLOCK]: { commands: [{ name: 'status', description: 'Mostra o estado' }] } },
         'm.relates_to': { rel_type: 'm.replace', event_id: MANIFEST_ID },
+        'm.mentions': {},
       }),
     )
   })
@@ -192,6 +193,7 @@ describe('buildCommandsContent / buildCommandsEditContent', () => {
         body: '* ',
         'm.new_content': { msgtype: COMMANDS_MSGTYPE, body: '', [COMMANDS_BLOCK]: { cleared: true } },
         'm.relates_to': { rel_type: 'm.replace', event_id: MANIFEST_ID },
+        'm.mentions': {},
       }),
     )
   })

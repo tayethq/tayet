@@ -118,6 +118,8 @@ export function buildAttachmentContent(
 
 // Edit content (ADR-012 × m.replace): the post-edit content, formatted_body included, lives INSIDE
 // m.new_content; the top-level body is the `* `-prefixed plain fallback for non-edit-aware clients.
+// All edits declare an empty top-level mention set to disable legacy push rules.
+// Only the envelope needs it. The displayed content keeps its existing mention semantics.
 export function buildEditContent(text: string, rich: RichDoc | undefined, targetEventId: string) {
   const fragment = richTextContent(text, rich)
   return {
@@ -125,6 +127,7 @@ export function buildEditContent(text: string, rich: RichDoc | undefined, target
     body: `* ${fragment.body}`,
     'm.new_content': { msgtype: 'm.text', ...fragment },
     'm.relates_to': { rel_type: RelationType.Replace, event_id: targetEventId },
+    'm.mentions': {},
   }
 }
 
@@ -210,6 +213,7 @@ export function buildApprovalEditContent(
       },
     },
     'm.relates_to': { rel_type: RelationType.Replace, event_id: targetEventId },
+    'm.mentions': {},
   }
 }
 
@@ -253,6 +257,7 @@ export function buildPanelEditContent(
       [PANEL_BLOCK]: panelBlockOf(cleared ? undefined : edit.title, cleared),
     },
     'm.relates_to': { rel_type: RelationType.Replace, event_id: targetEventId },
+    'm.mentions': {},
   }
 }
 
@@ -286,7 +291,7 @@ export function buildCommandsContent(commands: readonly CommandEntry[], createEv
 
 // The edit of a manifest (A4-1): a new set of commands, or the clear — the mark `cleared: true` with an
 // empty body and no commands (as the panel's clear). The top-level body is the `* `-prefixed fallback, as in
-// buildEditContent. Never mentions.
+// buildEditContent.
 export function buildCommandsEditContent(edit: { commands: readonly CommandEntry[] } | { cleared: true }, targetEventId: string) {
   const cleared = 'cleared' in edit
   const body = cleared ? '' : commandsFallbackBody(edit.commands)
@@ -299,6 +304,7 @@ export function buildCommandsEditContent(edit: { commands: readonly CommandEntry
       [COMMANDS_BLOCK]: cleared ? { cleared: true as const } : { commands: commandsOf(edit.commands) },
     },
     'm.relates_to': { rel_type: RelationType.Replace, event_id: targetEventId },
+    'm.mentions': {},
   }
 }
 

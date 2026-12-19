@@ -80,7 +80,7 @@ describe('buildPanelEditContent', () => {
     const content = buildPanelEditContent({ text: 'amanhã', title: 'Plano' }, PANEL_ID)
     expect(wire(content)).toBe(
       `{"msgtype":"${PANEL_MSGTYPE}","body":"* amanhã","m.new_content":{"msgtype":"${PANEL_MSGTYPE}","body":"amanhã","${PANEL_BLOCK}":{"title":"Plano"}},` +
-        `"m.relates_to":{"rel_type":"m.replace","event_id":"${PANEL_ID}"}}`,
+        `"m.relates_to":{"rel_type":"m.replace","event_id":"${PANEL_ID}"},"m.mentions":{}}`,
     )
     expect(readPanelBlock(content['m.new_content'])).toEqual({ title: 'Plano', cleared: false })
   })
@@ -94,7 +94,7 @@ describe('buildPanelEditContent', () => {
     const content = buildPanelEditContent({ cleared: true }, PANEL_ID)
     expect(wire(content)).toBe(
       `{"msgtype":"${PANEL_MSGTYPE}","body":"* ","m.new_content":{"msgtype":"${PANEL_MSGTYPE}","body":"","${PANEL_BLOCK}":{"cleared":true}},` +
-        `"m.relates_to":{"rel_type":"m.replace","event_id":"${PANEL_ID}"}}`,
+        `"m.relates_to":{"rel_type":"m.replace","event_id":"${PANEL_ID}"},"m.mentions":{}}`,
     )
     expect(readPanelBlock(content['m.new_content'])).toEqual({ cleared: true })
   })

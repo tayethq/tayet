@@ -148,6 +148,7 @@ describe('write gateway: edit, removal, reaction, attachment (S-c2)', () => {
     const g = createWriteGateway(f.client)
     expect(await g.editText(ROOM, TARGET, 'novo texto', 'txn1')).toBe('$accepted')
     expect(f.sendMessage).toHaveBeenCalledExactlyOnceWith(ROOM, shared.buildEditContent('novo texto', undefined, TARGET), 'txn1')
+    expect(f.sendMessage.mock.calls[0]?.[1]).toHaveProperty(['m.mentions'], {})
   })
 
   it('removal → redactEvent(roomId, eventId, txnId)', async () => {

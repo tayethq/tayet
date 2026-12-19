@@ -30,8 +30,8 @@ import { channelRow, messages, orgChannel, title } from './support/workspace'
 // opens "Agentes" (the list with the operator, the conversations and "(você)" on her own agent), turns the policy off
 // (the switch and the card text move, and a raw create with teo's token gets the policy's 403) and on again, and
 // creates an agent for teo (no credential shows; the list shows teo; teo reads "Precisa de credencial nova"). N8: the
-// policy is global state of the stack; this spec is the only one that writes it, and gives it back to members in
-// afterAll, failure or not.
+// policy is global state of the stack; this spec is the only one that writes it, runs in the serial phase of the CI
+// (after the parallel run, with 1 worker), and gives it back to members in afterAll, failure or not.
 //
 // Subslice 2b-3 (PLANO-ADMIN §8.17 S1, S3, S4; account-access.md §18.3 items 5 and 7, §18.5 item 2): teo creates his
 // own agent from "+ Criar agente" in "Sua conta" (no operator field; the credential shows) and keeps "Seus agentes"

@@ -4,7 +4,9 @@ import {
   buildApprovalContent,
   buildApprovalEditContent,
   buildAttachmentContent,
+  buildCommandsEditContent,
   buildEditContent,
+  buildPanelEditContent,
   buildReactionContent,
   buildTextContent,
 } from '../src/internal'
@@ -27,6 +29,17 @@ const ENVELOPE = {
 }
 
 const wire = (content: unknown): string => JSON.stringify(content)
+
+it.each([
+  ['text', () => buildEditContent('Updated', undefined, TARGET_ID)],
+  ['approval', () => buildApprovalEditContent('Updated', undefined, [{ id: 'ok', label: 'OK' }], true, TARGET_ID)],
+  ['panel', () => buildPanelEditContent({ text: 'Updated' }, TARGET_ID)],
+  ['commands', () => buildCommandsEditContent({ commands: [{ name: 'ship', description: 'Updated' }] }, TARGET_ID)],
+] as const)('%s edits declare an empty notification set only at the top level', (_kind, build) => {
+  const content = build()
+  expect(content).toHaveProperty(['m.mentions'], {})
+  expect(content['m.new_content']).not.toHaveProperty(['m.mentions'])
+})
 
 describe('buildTextContent', () => {
   it('plain text: msgtype + body only', () => {
@@ -121,14 +134,14 @@ describe('buildEditContent', () => {
   it('plain: "* " body, m.new_content, m.replace', () => {
     expect(wire(buildEditContent('after', undefined, TARGET_ID))).toBe(
       '{"msgtype":"m.text","body":"* after","m.new_content":{"msgtype":"m.text","body":"after"},' +
-        '"m.relates_to":{"rel_type":"m.replace","event_id":"$target:tayet.local"}}',
+        '"m.relates_to":{"rel_type":"m.replace","event_id":"$target:tayet.local"},"m.mentions":{}}',
     )
   })
 
   it('rich: the formatted body lives only inside m.new_content', () => {
     expect(wire(buildEditContent('hi', RICH, TARGET_ID))).toBe(
       '{"msgtype":"m.text","body":"* hi","m.new_content":{"msgtype":"m.text","body":"hi","format":"org.matrix.custom.html",' +
-        '"formatted_body":"<p><strong>hi</strong></p>"},"m.relates_to":{"rel_type":"m.replace","event_id":"$target:tayet.local"}}',
+        '"formatted_body":"<p><strong>hi</strong></p>"},"m.relates_to":{"rel_type":"m.replace","event_id":"$target:tayet.local"},"m.mentions":{}}',
     )
   })
 })
@@ -176,7 +189,7 @@ describe('buildApprovalContent / buildApprovalEditContent (ADR-091, A3-3)', () =
 
   it('the edit keeps the type and the block; the close adds the mark; the fallback is starred', () => {
     expect(wire(buildApprovalEditContent('Novo pedido', undefined, OPTIONS, false, TARGET_ID))).toBe(
-      '{"msgtype":"io.tayet.approval","body":"* Novo pedido","m.new_content":{"msgtype":"io.tayet.approval","body":"Novo pedido","io.tayet.approval":{"options":[{"id":"approve","label":"Aprovar","style":"primary"},{"id":"reject","label":"Rejeitar"}]}},"m.relates_to":{"rel_type":"m.replace","event_id":"$target:tayet.local"}}',
+      '{"msgtype":"io.tayet.approval","body":"* Novo pedido","m.new_content":{"msgtype":"io.tayet.approval","body":"Novo pedido","io.tayet.approval":{"options":[{"id":"approve","label":"Aprovar","style":"primary"},{"id":"reject","label":"Rejeitar"}]}},"m.relates_to":{"rel_type":"m.replace","event_id":"$target:tayet.local"},"m.mentions":{}}',
     )
     const closed = buildApprovalEditContent('Novo pedido', undefined, OPTIONS, true, TARGET_ID)
     expect(closed['m.new_content']['io.tayet.approval']).toEqual({ options: OPTIONS, closed: true })
@@ -212,7 +225,7 @@ describe('buildApprovalContent / buildApprovalEditContent with `needed` (ADR-104
   it('the edit and the close carry the original `needed`, and it reads back', async () => {
     const { readApprovalNeeded, approvalClosed } = await import('../src/internal')
     expect(wire(buildApprovalEditContent('Novo', undefined, OPTIONS, false, TARGET_ID, 3))).toBe(
-      '{"msgtype":"io.tayet.approval","body":"* Novo","m.new_content":{"msgtype":"io.tayet.approval","body":"Novo","io.tayet.approval":{"options":[{"id":"approve","label":"Aprovar","style":"primary"},{"id":"reject","label":"Rejeitar"}],"needed":3}},"m.relates_to":{"rel_type":"m.replace","event_id":"$target:tayet.local"}}',
+      '{"msgtype":"io.tayet.approval","body":"* Novo","m.new_content":{"msgtype":"io.tayet.approval","body":"Novo","io.tayet.approval":{"options":[{"id":"approve","label":"Aprovar","style":"primary"},{"id":"reject","label":"Rejeitar"}],"needed":3}},"m.relates_to":{"rel_type":"m.replace","event_id":"$target:tayet.local"},"m.mentions":{}}',
     )
     const closed = buildApprovalEditContent('Novo', undefined, OPTIONS, true, TARGET_ID, 3)
     expect(closed['m.new_content']['io.tayet.approval']).toEqual({ options: OPTIONS, needed: 3, closed: true })

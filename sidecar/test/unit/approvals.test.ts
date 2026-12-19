@@ -825,6 +825,7 @@ describe('approval facade', () => {
         body: '* Pedido editado',
         'm.new_content': { msgtype: 'io.tayet.approval', body: 'Pedido editado', 'io.tayet.approval': { options: OPTIONS, closed: true } },
         'm.relates_to': { rel_type: 'm.replace', event_id: '$c1' },
+        'm.mentions': {},
       },
     })
     expect(out).toMatchObject({ id: 'ts-$c1', text: 'Pedido editado', editedAt: 2_000, approval: { state: 'closed' } })
@@ -870,6 +871,7 @@ describe('approval facade', () => {
       body: '* Novo pedido',
       'm.new_content': { msgtype: 'io.tayet.approval', body: 'Novo pedido', 'io.tayet.approval': { options: OPTIONS } },
       'm.relates_to': { rel_type: 'm.replace', event_id: '$open' },
+      'm.mentions': {},
     })
     expect(out).toMatchObject({ text: 'Novo pedido', approval: { options: OPTIONS, state: 'open' } })
     await f.write.edit(CONV, 'ts-$closed', 'Outro')

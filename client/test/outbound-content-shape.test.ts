@@ -283,7 +283,7 @@ describe('outbound content shape (S-a2, pinned before extraction)', () => {
       expect([method, roomId, rest]).toEqual(['sendMessage', ROOM_ID, []])
       expect(JSON.stringify(content)).toBe(
         '{"msgtype":"m.text","body":"* after","m.new_content":{"msgtype":"m.text","body":"after"},' +
-          '"m.relates_to":{"rel_type":"m.replace","event_id":"$target:tayet.local"}}',
+          '"m.relates_to":{"rel_type":"m.replace","event_id":"$target:tayet.local"},"m.mentions":{}}',
       )
     })
 
@@ -294,7 +294,7 @@ describe('outbound content shape (S-a2, pinned before extraction)', () => {
       expect([method, roomId, rest]).toEqual(['sendMessage', ROOM_ID, []])
       expect(JSON.stringify(content)).toBe(
         '{"msgtype":"m.text","body":"* hi","m.new_content":{"msgtype":"m.text","body":"hi","format":"org.matrix.custom.html",' +
-          '"formatted_body":"<p><strong>hi</strong></p>"},"m.relates_to":{"rel_type":"m.replace","event_id":"$target:tayet.local"}}',
+          '"formatted_body":"<p><strong>hi</strong></p>"},"m.relates_to":{"rel_type":"m.replace","event_id":"$target:tayet.local"},"m.mentions":{}}',
       )
     })
   })

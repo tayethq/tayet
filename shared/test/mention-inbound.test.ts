@@ -73,7 +73,11 @@ function fakeEvent(over: {
   } as unknown as SdkEvent
 }
 
-function fakeEditedEvent(replacement: Record<string, unknown>, original: Record<string, unknown> = {}): SdkEvent {
+function fakeEditedEvent(
+  replacement: Record<string, unknown>,
+  original: Record<string, unknown> = {},
+  editEnvelope: Record<string, unknown> = {},
+): SdkEvent {
   const event = new MatrixEvent({
     event_id: '$original', room_id: ROOM_ID, sender: OTHER, type: 'm.room.message', origin_server_ts: 1000,
     content: { msgtype: 'm.text', body: 'hi @me', 'm.mentions': { user_ids: [ME] }, ...original },
@@ -83,6 +87,7 @@ function fakeEditedEvent(replacement: Record<string, unknown>, original: Record<
     content: {
       'm.relates_to': { rel_type: 'm.replace', event_id: '$original' },
       'm.new_content': { msgtype: 'm.text', body: 'revised', ...replacement },
+      ...editEnvelope,
     },
   }))
   return event
@@ -113,6 +118,12 @@ describe('eventToMessage wires mentionsMe from m.mentions (ADR-037 addendum M1)'
     expect(msg).toMatchObject({
       body: { kind: 'text', text: 'revised' }, editedAt: 2000, mentionsMe: true,
     })
+    expect(msg).not.toHaveProperty('mentions')
+  })
+
+  it('an applied edit with an empty envelope mention set keeps the original highlight', () => {
+    const msg = eventToMessage(fakeEditedEvent({}, {}, { 'm.mentions': {} }), baseCtx)
+    expect(msg).toMatchObject({ body: { kind: 'text', text: 'revised' }, mentionsMe: true })
     expect(msg).not.toHaveProperty('mentions')
   })
 
@@ -170,6 +181,12 @@ describe('editToMessage wires mentionsMe from m.new_content (ADR-037 addendum M1
     const original = fakeEditedEvent({})
     const edit = fakeEditEvent({}, { 'm.mentions': { user_ids: [OTHER] } })
     const msg = editToMessage(edit, 'stable-target', baseCtx, original)
+    expect(msg.mentionsMe).toBe(true)
+    expect(msg).not.toHaveProperty('mentions')
+  })
+
+  it('a live edit with an empty envelope mention set keeps the original highlight', () => {
+    const msg = editToMessage(fakeEditEvent({}, { 'm.mentions': {} }), 'stable-target', baseCtx, fakeEditedEvent({}))
     expect(msg.mentionsMe).toBe(true)
     expect(msg).not.toHaveProperty('mentions')
   })

@@ -349,7 +349,14 @@ it('keeps anchored mode after a full depth cut', () => {
   expect(richToMrkdwn(text, undefined, ['UA'], { person: () => 'Ana' }, [])).toBe(text)
 })
 
-it('uses the decrypted target mode for history and a live edit fetched outside the room cache', async () => {
+it.each([
+  { envelope: 'absent', anchored: true, nested: true },
+  { envelope: 'empty', anchored: true, nested: true },
+  { envelope: 'absent', anchored: true, nested: false },
+  { envelope: 'empty', anchored: true, nested: false },
+  { envelope: 'absent', anchored: false, nested: true },
+  { envelope: 'empty', anchored: false, nested: true },
+])('projects Slack history and live edits with $envelope envelope mentions (anchored: $anchored, nested: $nested)', async ({ envelope, anchored, nested }) => {
   const roomId = '!room:tayet.local'
   const author = '@alice:tayet.local'
   const ana = '@ana:tayet.local'
@@ -358,9 +365,16 @@ it('uses the decrypted target mode for history and a live edit fetched outside t
   const initial = {
     msgtype: 'm.text', body: '@Ana e @Ana', format: 'org.matrix.custom.html',
     formatted_body: '<p>@Ana e <span data-tayet-mention="0">@Ana</span></p>',
-    [key]: [{ user: ana, label: 'Ana' }], 'm.mentions': { user_ids: [ana, me] },
+    ...(anchored && { [key]: [{ user: ana, label: 'Ana' }] }), 'm.mentions': { user_ids: [ana, me] },
   }
   const text = '@Ana e @Ana'
+  const token = personToken(ana)
+  const rendered = anchored ? text : `<@${token}> e @Ana`
+  const projected = {
+    text,
+    ...(nested && { mentions: [token] }),
+    ...(anchored && { mentionsKey: true }),
+  }
   const raw = {
     event_id: '$original', room_id: roomId, sender: author, type: 'm.room.encrypted', origin_server_ts: 1000,
     content: { algorithm: 'm.megolm.v1.aes-sha2', ciphertext: 'opaque' },
@@ -371,7 +385,8 @@ it('uses the decrypted target mode for history and a live edit fetched outside t
     content: {
       msgtype: 'm.text', body: '* ' + text,
       'm.relates_to': { rel_type: 'm.replace', event_id: '$original' },
-      'm.new_content': { msgtype: 'm.text', body: text, 'm.mentions': { user_ids: [ana] } },
+      'm.new_content': { msgtype: 'm.text', body: text, ...(nested && { 'm.mentions': { user_ids: [ana] } }) },
+      ...(envelope === 'empty' && { 'm.mentions': {} }),
     },
   })
   const decrypt = vi.fn((event: MatrixEvent) => {
@@ -408,12 +423,14 @@ it('uses the decrypted target mode for history and a live edit fetched outside t
     me: () => Promise.resolve(identity), baseUrl: () => null,
   } as unknown as SlackCtx
   const unedited = await CONVERSATION_METHODS['conversations.history']!({ channel }, ctx)
-  expect(unedited.messages).toMatchObject([{ text: `@Ana e <@${personToken(ana)}>` }])
+  if (anchored) expect(unedited.messages).toMatchObject([{ text: `@Ana e <@${token}>` }])
+  person.mockClear()
   target.makeReplaced(edit)
   const { messages } = await read.messages(channel, { limit: 1 })
-  expect(messages).toMatchObject([{ text, mentions: [personToken(ana)], mentionsKey: true }])
+  expect(messages).toMatchObject([projected])
+  if (!nested) expect(messages[0]).not.toHaveProperty('mentions')
   const history = await CONVERSATION_METHODS['conversations.history']!({ channel }, ctx)
-  expect(history.messages).toMatchObject([{ text }])
+  expect(history.messages).toMatchObject([{ text: rendered }])
 
   const broadcast = vi.fn<(topic: string, payload: Record<string, unknown>) => void>()
   const slack = createSlackEvents({
@@ -426,14 +443,14 @@ it('uses the decrypted target mode for history and a live edit fetched outside t
     handlers.get(RoomEvent.Timeline)!(edit, room, false, false, { liveEvent: true })
     await vi.waitFor(() => {
       expect(broadcast.mock.calls[0]?.[0]).toBe('events_api')
-      expect(broadcast.mock.calls[0]?.[1]).toMatchObject({ event: { subtype: 'message_changed', message: { text } } })
+      expect(broadcast.mock.calls[0]?.[1]).toMatchObject({ event: { subtype: 'message_changed', message: { text: rendered } } })
     })
     expect(fetchRoomEvent).toHaveBeenCalledWith(roomId, '$original')
     expect(decrypt.mock.calls.some(([ev]) => ev !== target && ev.getId() === '$original')).toBe(true)
-    expect(onEvent.mock.calls[0]?.[0]).toMatchObject({
-      type: 'message.edited', message: { text, mentions: [personToken(ana)], mentionsKey: true },
-    })
-    expect(person).not.toHaveBeenCalled()
+    const live = onEvent.mock.calls[0]?.[0]
+    expect(live).toMatchObject({ type: 'message.edited', message: projected })
+    if (!nested) expect(live).not.toHaveProperty('message.mentions')
+    if (anchored) expect(person).not.toHaveBeenCalled()
   } finally {
     unsub()
     slack.stop()
