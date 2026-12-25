@@ -316,3 +316,126 @@ test('a click on a conversation opens it while the empty search is focused (the 
     await ctxB.close()
   }
 })
+
+test('search reconciles persisted edits and deletions made while the reader is offline', async ({ browser }) => {
+  test.setTimeout(240_000)
+  const nonce = Date.now()
+  const original = `original${nonce}`
+  const edited = `editada${nonce}`
+  const deleted = `apagada${nonce}`
+  const liveOriginal = `originalviva${nonce}`
+  const liveEdited = `editadaviva${nonce}`
+  const barrier = `barreira${nonce}`
+  const ctxA = await browser.newContext()
+  const ctxB = await browser.newContext()
+  const consoleA = new ConsoleLedger('rita', [...FIRST_LOGIN_404, ...recognizedSet404(1)])
+  const consoleB = new ConsoleLedger('quim', [...FIRST_LOGIN_404, ...recognizedSet404(2)])
+  try {
+    const rita = await ctxA.newPage()
+    const quim = await ctxB.newPage()
+    consoleA.watch(rita, 'rita')
+    consoleB.watch(quim, 'quim before closing')
+    await signIn(rita, RITA)
+    await signIn(quim, QUIM)
+    await liftSendLimit('rita')
+    await startDm(rita, QUIM_NAME)
+    await send(rita, liveOriginal)
+    await send(rita, original)
+    await send(rita, deleted)
+    for (let i = 1; i <= FILLERS; i++) await send(rita, `enchimento ${i} ${nonce}`)
+    await dmWith(quim, RITA_NAME).click()
+    await expect(messages(quim)).toContainText(`enchimento ${FILLERS} ${nonce}`, { timeout: 60_000 })
+    await expect(async () => {
+      expect((await searchStoreFacts(quim, liveOriginal)).hit).toBe(true)
+      expect((await searchStoreFacts(quim, original)).hit).toBe(true)
+      expect((await searchStoreFacts(quim, deleted)).hit).toBe(true)
+    }).toPass({ timeout: 30_000 })
+    await quim.close()
+
+    const timeline = messages(rita)
+    const row = (text: string) => timeline.locator('article').filter({ hasText: text })
+    const editRow = async (before: string, after: string) => {
+      await row(before).scrollIntoViewIfNeeded()
+      await row(before).hover()
+      await row(before).getByRole('button', { name: TIMELINE.edit }).click()
+      const editor = timeline.getByRole('textbox', { name: COMPOSER.editor, exact: true })
+      await expect(editor).toHaveText(before)
+      await editor.press('ControlOrMeta+a')
+      await editor.press('Backspace')
+      await expect(editor).toHaveText('')
+      await editor.fill(after)
+      await timeline.getByRole('button', { name: COMPOSER.save, exact: true }).click()
+      await expect(editor).toHaveCount(0)
+      await expect(row(after)).toContainText(TIMELINE.edited)
+    }
+    await editRow(original, edited)
+    await row(deleted).hover()
+    await row(deleted).getByRole('button', { name: TIMELINE.delete }).click()
+    await expect(row(deleted)).toContainText(TIMELINE.deleteQuestion)
+    await row(deleted).getByRole('button', { name: TIMELINE.confirmDelete, exact: true }).click()
+    await expect(row(deleted)).toHaveCount(0)
+    await send(rita, barrier)
+
+    const reloaded = await ctxB.newPage()
+    consoleB.watch(reloaded, 'quim after reopening')
+    await reloaded.goto('/')
+    await dmWith(reloaded, RITA_NAME).click()
+    await expect(messages(reloaded)).toContainText(barrier, { timeout: 60_000 })
+
+    const results = searchResults(reloaded)
+    const searchField = reloaded.getByRole('textbox', { name: SEARCH.field })
+    const clearSearch = async () => {
+      await searchField.focus()
+      await searchField.press('ControlOrMeta+a')
+      await searchField.press('Backspace')
+      await expect(searchField).toHaveValue('')
+    }
+    await expect(async () => {
+      await clearSearch()
+      await search(reloaded, edited)
+      await expect(results.getByRole('heading', { name: '1 resultado' })).toBeVisible({ timeout: 2_000 })
+      await expect(results.getByRole('button', { name: `${RITA_NAME}: ${edited}` })).toBeVisible()
+      for (const stale of [original, deleted]) {
+        await search(reloaded, stale)
+        await expect(results).toContainText(`Nada encontrado para “${stale}”`, { timeout: 2_000 })
+        expect((await searchStoreFacts(reloaded, stale)).hit).toBe(false)
+      }
+      expect((await searchStoreFacts(reloaded, edited)).hit).toBe(true)
+      const versions = await reloaded.evaluate(async () => (await indexedDB.databases())
+        .filter((db) => db.name?.startsWith('tayet-search-'))
+        .map((db) => db.version))
+      expect(versions).toEqual([1])
+    }).toPass({ timeout: 60_000 }).catch(async (error: unknown) => {
+      const facts = {
+        edited: await searchStoreFacts(reloaded, edited),
+        original: await searchStoreFacts(reloaded, original),
+        deleted: await searchStoreFacts(reloaded, deleted),
+      }
+      await test.info().attach('search index after offline reconciliation', {
+        body: JSON.stringify(facts), contentType: 'application/json',
+      })
+      throw error
+    })
+    await searchField.press('Escape')
+    await expect(results).toHaveCount(0)
+    await expect(messages(reloaded)).toContainText(barrier)
+    await expect(messages(reloaded)).not.toContainText(liveOriginal)
+    await editRow(liveOriginal, liveEdited)
+    await expect(async () => {
+      await clearSearch()
+      await search(reloaded, liveEdited)
+      await expect(results.getByRole('heading', { name: '1 resultado' })).toBeVisible({ timeout: 2_000 })
+      await expect(results.getByRole('button', { name: `${RITA_NAME}: ${liveEdited}` })).toBeVisible()
+      await search(reloaded, liveOriginal)
+      await expect(results).toContainText(`Nada encontrado para “${liveOriginal}”`, { timeout: 2_000 })
+    }).toPass({ timeout: 60_000 })
+
+    await expectNoProtocolLeak(rita)
+    await expectNoProtocolLeak(reloaded)
+    consoleA.expectClean()
+    consoleB.expectClean()
+  } finally {
+    await ctxA.close()
+    await ctxB.close()
+  }
+})

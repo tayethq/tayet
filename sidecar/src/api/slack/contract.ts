@@ -18,8 +18,11 @@ export type SlackErrorCode =
   | 'restricted_action'
   | 'cant_update_message'
   | 'cant_delete_message'
-  // A3-4: an `actions` block the approval card cannot take (limits, a second block, an update).
+  // A3-4: an `actions` block the approval card cannot take (limits, a second block, an update); a block of a
+  // card that breaks a limit or carries a malformed value.
   | 'invalid_blocks'
+  // The blocks of a card, or of an approval request, over the size ceiling.
+  | 'msg_blocks_too_long'
   // `markdown_text` with a non-empty `text` or with `blocks` in the same call.
   | 'markdown_text_conflict'
   // views.open (slack/views.ts): the trigger_id is not of the format, unknown or expired, or already used; the
@@ -120,10 +123,72 @@ export interface SlackEdited {
   ts: string
 }
 
+// ── The blocks of a card, or of an approval request, on a read (slack/card-blocks.ts) ──────────────────────
+export interface SlackPlainText {
+  type: 'plain_text'
+  text: string
+}
+
+export interface SlackMrkdwn {
+  type: 'mrkdwn'
+  text: string
+}
+
+export interface SlackTextStyle {
+  bold?: true
+  italic?: true
+  strike?: true
+  code?: true
+}
+
+export type SlackRichInline =
+  | { type: 'text'; text: string; style?: SlackTextStyle }
+  | { type: 'link'; url: string; text: string; style?: SlackTextStyle }
+
+export interface SlackRichSection {
+  type: 'rich_text_section'
+  elements: SlackRichInline[]
+}
+
+export type SlackRichElement =
+  | SlackRichSection
+  // One level of a list: `indent` counts from 0; a list inside an item is an element of its own, after it.
+  | { type: 'rich_text_list'; style: 'bullet' | 'ordered'; indent: number; elements: SlackRichSection[] }
+  | { type: 'rich_text_quote'; elements: SlackRichInline[] }
+  | { type: 'rich_text_preformatted'; elements: SlackRichInline[] }
+
+export interface SlackRichText {
+  type: 'rich_text'
+  elements: SlackRichElement[]
+}
+
+export type SlackCardInnerBlock =
+  | { type: 'header'; text: SlackPlainText; level?: 1 | 2 | 3 | 4 }
+  | { type: 'section'; text?: SlackMrkdwn; fields?: SlackMrkdwn[] }
+  | { type: 'context'; elements: (SlackMrkdwn | { type: 'image'; alt_text: string })[] }
+
+export interface SlackCardTask {
+  task_id: string
+  title: string
+  status: 'pending' | 'in_progress' | 'complete' | 'error'
+  details?: SlackRichText
+  output?: SlackRichText
+}
+
+export type SlackCardBlock =
+  | SlackCardInnerBlock
+  | { type: 'alert'; text: SlackPlainText; level: 'default' | 'info' | 'warning' | 'error' | 'success' }
+  | { type: 'container'; title: SlackPlainText; subtitle?: SlackPlainText; child_blocks: SlackCardInnerBlock[]; is_collapsible?: true; default_collapsed?: true }
+  | ({ type: 'task_card' } & SlackCardTask)
+  | { type: 'plan'; title: string; tasks: SlackCardTask[] }
+
 export interface SlackMessage {
   type: 'message'
   user: string
+  // Of a card, or of an approval request with blocks: the fallback, the people mentioned first.
   text: string
+  // A card's content, or an approval request's (its buttons are not among them).
+  blocks?: SlackCardBlock[]
   ts: string
   thread_ts?: string
   reply_count?: number
@@ -199,6 +264,7 @@ export interface SlackMessageEvent {
   channel_type: SlackChannelType
   user: string
   text: string
+  blocks?: SlackCardBlock[]
   ts: string
   thread_ts?: string
   files?: SlackFile[]
@@ -234,6 +300,7 @@ export interface SlackAppMention {
   channel: string
   user: string
   text: string
+  blocks?: SlackCardBlock[]
   ts: string
   thread_ts?: string
   event_ts: string

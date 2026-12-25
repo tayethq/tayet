@@ -11,6 +11,7 @@ import {
   type PanelVersion,
   type SetTimer,
 } from '../../src/core/panels'
+import { anchoredOutcomeOf } from '../../src/core/anchored'
 import { ReadError } from '../../src/core/read'
 import type { SendResult } from '../../src/core/queue'
 import type { WriteJob } from '../../src/core/send'
@@ -533,4 +534,13 @@ describe('panel core: the re-edit on a person’s entry (§0.3.16 item 16; fork 
     expect(jobs).toHaveLength(0)
     expect(c.pending()).toBe(0)
   })
+})
+
+it('maps each shared anchored write outcome', () => {
+  expect(anchoredOutcomeOf({ ok: true, messageId: '$accepted' })).toEqual({ kind: 'ok' })
+  expect(anchoredOutcomeOf({ ok: false, error: { kind: 'rate-limited', retryAfterMs: 12 } })).toEqual({ kind: 'rate-limited', retryAfterMs: 12 })
+  expect(anchoredOutcomeOf({ ok: false, error: { kind: 'not-member' } })).toEqual({ kind: 'not-member' })
+  for (const kind of ['revoked', 'stopped'] as const) expect(anchoredOutcomeOf({ ok: false, error: { kind } })).toEqual({ kind: 'stop' })
+  expect(anchoredOutcomeOf({ ok: false, error: { kind: 'reply-in-thread' } })).toEqual({ kind: 'failed' })
+  expect(anchoredOutcomeOf({ ok: false, error: { kind: 'failed', errcode: null, status: null } })).toEqual({ kind: 'failed' })
 })

@@ -21,6 +21,7 @@ export async function startLocalApi(core: Core, listen: ListenAddress, log: (lin
     ...(core.approvals !== undefined && { approvals: core.approvals }),
     ...(core.forms !== undefined && { forms: core.forms }),
     ...(core.panels !== undefined && { panels: core.panels }),
+    ...(core.cards !== undefined && { cards: core.cards }),
     ...(core.commands !== undefined && { commands: core.commands }),
     state: () => core.state(),
     token: core.localToken,

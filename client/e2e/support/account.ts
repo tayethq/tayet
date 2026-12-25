@@ -1,7 +1,7 @@
 import { expect, type Locator, type Page } from '@playwright/test'
 import { MAS_URL } from '../../test/support/stack-env'
 import type { E2eUser } from '../fixtures/users'
-import { ACCOUNT, APP, PROFILE, PROFILE_EDITOR, SESSION } from './labels'
+import { ACCOUNT, APP, NAMES, PROFILE, PROFILE_EDITOR, SESSION } from './labels'
 import { leaveAppForLogin, loginThroughDex, MAS_LABELS, onApp, type MasLanguage } from './login'
 import { title } from './workspace'
 
@@ -80,8 +80,8 @@ export async function accountSettings(page: Page): Promise<Locator> {
 }
 
 // "Sua conta" → "Editar" → the profile editor, loaded (its fields show once the profile is read).
-// Reuses the editor when it is already open. Escape in the editor steps BACK to "Sua conta" (it is a
-// drill-in), so the editor is left with closeAccount, never with Escape.
+// Reuses the editor when it is already open. On the wide window, Escape goes back one view
+// to "Sua conta". Callers use closeAccount to close the whole account surface.
 export async function openProfileEditor(page: Page): Promise<Locator> {
   const editor = page.getByRole('dialog', { name: PROFILE_EDITOR.dialog })
   if ((await editor.count()) === 0) {
@@ -107,9 +107,33 @@ export async function editProfile(page: Page, fields: { nick?: string; pronouns?
   if (fields.nick !== undefined) await editor.getByLabel(PROFILE_EDITOR.nickname, { exact: true }).fill(fields.nick)
   if (fields.pronouns !== undefined) await editor.getByLabel(PROFILE_EDITOR.pronouns, { exact: true }).fill(fields.pronouns)
   if (fields.note !== undefined) await editor.getByLabel(PROFILE_EDITOR.note, { exact: true }).fill(fields.note)
-  await editor.getByRole('button', { name: PROFILE_EDITOR.save, exact: true }).click()
-  await expect(editor.getByRole('status')).toHaveText(PROFILE_EDITOR.saved)
+  await saveProfile(editor)
   return editor
+}
+
+export const nicknameWaitAlert = (editor: Locator): Locator =>
+  editor.getByRole('alert').filter({ hasText: NAMES.nicknameTooSoon })
+
+export async function waitForNicknameRetry(alert: Locator): Promise<void> {
+  const match = NAMES.nicknameTooSoon.exec(await alert.innerText())
+  const seconds = Number(match?.[1])
+  if (!match || !Number.isInteger(seconds) || seconds < 1 || seconds > 60)
+    throw new Error('Expected the nickname wait with a number from 1 to 60')
+  // Exercise the actual cooldown on the stack, using the wait reported by the UI.
+  await new Promise<void>((resolve) => setTimeout(resolve, (seconds + 1) * 1_000))
+}
+
+export async function saveProfile(editor: Locator): Promise<void> {
+  const save = editor.getByRole('button', { name: PROFILE_EDITOR.save, exact: true })
+  const saved = editor.getByRole('status').filter({ hasText: PROFILE_EDITOR.saved })
+  const wait = nicknameWaitAlert(editor)
+  await save.click()
+  await expect(saved.or(wait)).toBeVisible({ timeout: 30_000 })
+  if (await wait.isVisible()) {
+    await waitForNicknameRetry(wait)
+    await save.click()
+    await expect(saved).toBeVisible({ timeout: 30_000 })
+  }
 }
 
 // The photo, from the open profile editor: "Adicionar foto"/"Trocar" opens the system file chooser and

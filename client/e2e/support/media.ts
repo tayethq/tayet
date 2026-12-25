@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { deflateSync, crc32 } from 'node:zlib'
-import { expect, type Locator, type Page } from '@playwright/test'
+import { expect, type Locator, type Page, type Route } from '@playwright/test'
 import { COMPOSER, TIMELINE } from './labels'
 import { messages } from './workspace'
 
@@ -211,7 +211,39 @@ export async function attach(page: Page, file: FileToAttach): Promise<void> {
   await chooser.setFiles({ name: file.name, mimeType: file.mime, buffer: file.bytes })
 }
 
-// Download a file from its row ("📎 <name>") and compare what arrives with what was sent, byte for
+// The same PDF filled up to `size` bytes (spaces after %%EOF), for a card whose size line is known.
+export function pdfOf(text: string, size: number): Buffer {
+  const file = pdf(text)
+  return Buffer.concat([file, Buffer.alloc(size - file.length, 0x20)])
+}
+
+export const MEDIA_DOWNLOAD = /\/_matrix\/client\/v1\/media\/download\//
+export const MEDIA_UPLOAD = /\/_matrix\/(media\/v3|client\/v1\/media)\/upload/
+
+// Holds every request of `page` that matches, until settle(): then each one goes on untouched or is aborted.
+// remove() lets go of whatever is still held and takes the route away; call it in a `finally`.
+export async function holdMedia(page: Page, pattern: RegExp, outcome: 'continue' | 'abort') {
+  let settle!: () => void
+  const held = new Promise<void>((resolve) => (settle = resolve))
+  const running: Promise<void>[] = []
+  const handler = (route: Route): Promise<void> => {
+    const one = held.then(() => (outcome === 'abort' ? route.abort() : route.continue()))
+    running.push(one)
+    return one
+  }
+  await page.route(pattern, handler)
+  return {
+    reached: () => expect.poll(() => running.length, { timeout: 30_000 }).toBeGreaterThan(0),
+    settle,
+    async remove(): Promise<void> {
+      settle()
+      await Promise.allSettled(running)
+      await page.unroute(pattern, handler)
+    },
+  }
+}
+
+// Download a file from its card ("Baixar <name>") and compare what arrives with what was sent, byte for
 // byte — the decrypted blob of an encrypted conversation, or the plain media of a public channel.
 export async function expectDownload(page: Page, name: string, bytes: Buffer): Promise<void> {
   const link = messages(page).getByRole('link', { name: TIMELINE.fileLink(name), exact: true })

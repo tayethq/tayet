@@ -82,6 +82,63 @@ describe('rich DOM render-scan (P1 on screen, ADR-012)', () => {
     expect(findProtocolLeaksInText(container.innerHTML)).toEqual([])
   })
 
+  it('links plain and rich lines, preserves breaks and escapes text, and keeps code and link labels literal', () => {
+    const address = 'https://example.com'
+    const explicit = 'https://example.org'
+    const plain = `<img src="x"> ${address}.`
+    const doc: RichDoc = [
+      { t: 'p', children: [
+        { t: 'text', text: `<em>literal</em>\n${address}, ` },
+        { t: 'link', href: explicit, children: [
+          { t: 'strong', children: [{ t: 'em', children: [{ t: 'text', text: explicit }] }] },
+          { t: 'link', href: address, children: [{ t: 'text', text: ' nested label' }] },
+        ] },
+        { t: 'code', text: address },
+      ] },
+      { t: 'codeblock', text: explicit },
+    ]
+    const { container, getAllByRole, getByRole } = mount([
+      { ...richMsg, body: { kind: 'text', text: plain } },
+      { ...richMsg, id: mid('$linked:tayet.local'), body: { kind: 'text', text: 'rich links', rich: doc } },
+    ])
+    const inferred = getAllByRole('link', { name: address })
+    expect(inferred).toHaveLength(2)
+    const named = getByRole('link', { name: `${explicit} nested label` })
+    for (const [link, href] of [...inferred.map((a) => [a, address] as const), [named, explicit] as const]) {
+      expect(link.getAttribute('href')).toBe(href)
+      expect(link.getAttribute('target')).toBe('_blank')
+      expect(link.getAttribute('rel')).toBe('noopener noreferrer nofollow')
+    }
+    expect(named.querySelector('strong em')?.textContent).toBe(explicit)
+    expect(container.querySelector('.rich__p br')?.previousSibling?.textContent).toBe('<em>literal</em>')
+    expect(container.querySelector('.message__body')?.textContent).toBe(plain)
+    expect(container.querySelector('.rich__code')?.textContent).toBe(address)
+    expect(container.querySelector('pre code')?.textContent).toBe(explicit)
+    expect(container.querySelector('a a, code a, img, .rich__p > em')).toBeNull()
+  })
+
+  // docs/PLANO-CARTAO.md §8.17.
+  it('TF8: an address right after a formatted node is a link', () => {
+    const address = 'https://example.com'
+    const doc: RichDoc = [{ t: 'p', children: [{ t: 'strong', children: [{ t: 'text', text: 'a' }] }, { t: 'text', text: address }] }]
+    const { container, getByRole } = mount([{ ...richMsg, body: { kind: 'text', text: `a${address}`, rich: doc } }])
+    expect(getByRole('link', { name: address }).getAttribute('href')).toBe(address)
+    expect(container.querySelector('.rich__p')?.innerHTML).toMatch(/^<strong>a<\/strong><a /)
+  })
+
+  it('TF7: a written address ends at the format character; an explicit link keeps its address', () => {
+    const explicit = 'https://example.org/a\u200Bb'
+    const doc: RichDoc = [{ t: 'p', children: [
+      { t: 'text', text: 'ver https://example.com/fatura\u202Efdp.exe ' },
+      { t: 'link', href: explicit, children: [{ t: 'text', text: explicit }] },
+    ] }]
+    const { container } = mount([{ ...richMsg, body: { kind: 'text', text: 'ver', rich: doc } }])
+    const [written, kept] = container.querySelectorAll('a.message-link')
+    expect([written!.textContent, written!.getAttribute('href')]).toEqual(['https://example.com/fatura', 'https://example.com/fatura'])
+    expect(written!.nextSibling?.textContent).toBe('\u202Efdp.exe ')
+    expect([kept!.textContent, kept!.getAttribute('href')]).toEqual([explicit, explicit])
+  })
+
   it('renders only DOM tags within the allowed structural set', () => {
     const { container } = mount([richMsg])
     // The rich render node set + ONLY the tags the in-bubble affordances actually use at rest (the
@@ -103,6 +160,58 @@ describe('rich DOM render-scan (P1 on screen, ADR-012)', () => {
       if (ICON.has(el.tagName) && el.closest('.message__actions') && el.closest('svg')?.getAttribute('aria-hidden') === 'true') return
       expect(ALLOWED.has(el.tagName), `unexpected tag <${el.tagName.toLowerCase()}>`).toBe(true)
     })
+  })
+
+  it('keeps rich card fields within the same structural tag set', () => {
+    const literal = '<img src="x"> <em>literal</em>'
+    const rich: RichDoc = [{ t: 'p', children: [
+      { t: 'strong', children: [{ t: 'text', text: literal }] },
+      { t: 'text', text: '\n' },
+      { t: 'link', href: 'javascript:alert(1)', children: [{ t: 'text', text: 'Texto do link' }] },
+      { t: 'link', href: 'https://example.org', children: [
+        { t: 'link', href: 'https://example.com', children: [{ t: 'text', text: 'Rótulo' }] },
+      ] },
+      { t: 'code', text: literal },
+    ] }, { t: 'codeblock', text: literal }]
+    const { container } = mount([{ ...richMsg, body: {
+      kind: 'card', text: 'Resumo', blocks: [{ kind: 'section', fields: [{ text: 'Campo', rich }] }],
+    } }])
+    const field = container.querySelector('.card__fields > div')!
+    expect(field.textContent).toContain(literal)
+    expect([...field.querySelectorAll('*')].map((el) => el.tagName)).toEqual(['SPAN', 'DIV', 'P', 'A', 'CODE', 'PRE', 'CODE'])
+    expect(field.querySelector('a')?.getAttribute('href')).toBe('https://example.org')
+    expect(findProtocolLeaksInText(container.innerHTML)).toEqual([])
+  })
+
+  it('keeps the same dangerous nodes inert in the rich details and output of an open step', () => {
+    const literal = '<img src="x"> <em>literal</em>'
+    const rich: RichDoc = [{ t: 'p', children: [
+      { t: 'strong', children: [{ t: 'text', text: literal }] },
+      { t: 'text', text: '\n' },
+      { t: 'link', href: 'javascript:alert(1)', children: [{ t: 'text', text: 'Texto do link' }] },
+      { t: 'link', href: 'https://example.org', children: [
+        { t: 'link', href: 'https://example.com', children: [{ t: 'text', text: 'Rótulo' }] },
+      ] },
+      { t: 'code', text: literal },
+    ] }, { t: 'codeblock', text: literal }]
+    const { container } = mount([{ ...richMsg, body: { kind: 'card', text: 'Resumo', blocks: [{ kind: 'plan', title: 'Etapas', tasks: [
+      { id: 'a', title: 'Publicar', status: 'error', details: { text: 'Detalhes', rich }, output: { text: 'Saída', rich } },
+    ] }] } }])
+    const parts = container.querySelectorAll('.card__step-content > .rich')
+    expect(parts).toHaveLength(2)
+    for (const part of parts) {
+      expect([part, ...part.querySelectorAll('*')].map((el) => el.tagName)).toEqual(['DIV', 'P', 'STRONG', 'BR', 'A', 'CODE', 'PRE', 'CODE'])
+      expect(part.querySelector('strong')?.textContent).toBe(literal)
+      expect(part.querySelector('p > code')?.textContent).toBe(literal)
+      expect(part.querySelector('pre > code')?.textContent).toBe(literal)
+      expect(part.textContent).toContain('Texto do link')
+      const anchors = part.querySelectorAll('a')
+      expect(anchors).toHaveLength(1)
+      expect(anchors[0]!.getAttribute('href')).toBe('https://example.org')
+      expect(anchors[0]!.textContent).toBe('Rótulo')
+    }
+    expect(container.querySelector('.card__step-content img, .card__step-content em')).toBeNull()
+    expect(findProtocolLeaksInText(container.innerHTML)).toEqual([])
   })
 
   it('NO component renderer uses dangerouslySetInnerHTML (glob of the components dir)', () => {

@@ -167,7 +167,7 @@ test('attachments: image and PDF both ways in a DM, one way in a public channel;
       await expectNoProtocolLeak(pageA, pageB)
     })
 
-    await test.step('2. wal attaches a PDF: "📎 <name>" on both; xan downloads it, byte for byte', async () => {
+    await test.step('2. wal attaches a PDF: "Baixar <name>" on both; xan downloads it, byte for byte', async () => {
       await attach(pageA, dmPdf)
       await expect(messages(pageA).getByRole('link', { name: TIMELINE.fileLink(dmPdf.name), exact: true })).toBeVisible({
         timeout: 60_000,

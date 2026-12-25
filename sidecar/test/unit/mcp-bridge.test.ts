@@ -19,7 +19,7 @@ import { DIST_CLI, SIDECAR_ROOT } from '../support/sidecar-process'
 // bridge's path loading neither the SDK, classic-level nor the core.
 
 const LOCAL = `tal_${'b'.repeat(43)}`
-const TOOLS = ['clear_commands', 'clear_panel', 'close_approval', 'get_person', 'list_conversations', 'list_members', 'react', 'read_messages', 'request_approval', 'send_message', 'set_commands', 'set_panel', 'wait_for_approval', 'wait_for_mention']
+const TOOLS = ['clear_commands', 'clear_panel', 'close_approval', 'get_person', 'list_conversations', 'list_members', 'react', 'read_messages', 'request_approval', 'send_card', 'send_message', 'set_commands', 'set_panel', 'update_card', 'wait_for_approval', 'wait_for_mention']
 
 let store: string
 let world: World
@@ -160,7 +160,7 @@ describe('mcp bridge — usage and discovery', () => {
 })
 
 describe('mcp bridge — the proxy, with the real stdio client', () => {
-  it('initialize carries the daemon’s serverInfo, capabilities and instructions; tools/list has the fourteen', async () => {
+  it('initialize carries the daemon’s serverInfo, capabilities and instructions; tools/list has the sixteen', async () => {
     await startDaemon()
     const { client } = await bridged()
     expect(client.getServerVersion()).toMatchObject({ name: 'tayet-agent' })
@@ -197,7 +197,7 @@ describe('mcp bridge — the proxy, with the real stdio client', () => {
     const a = await call(b.client, 'read_messages', { conversation: 'CNOPEAAAAAA' })
     expect(a).toMatchObject({ isError: true, content: [{ type: 'text', text: 'conversation_not_found' }] })
     // The bridge is still up.
-    expect((await b.client.listTools()).tools).toHaveLength(14)
+    expect((await b.client.listTools()).tools).toHaveLength(16)
   })
 
   it('the client closing stdin ends the bridge with 0', async () => {

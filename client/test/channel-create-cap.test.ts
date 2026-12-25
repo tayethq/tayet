@@ -1,3 +1,4 @@
+import { withNames } from './support/names-fake'
 import { describe, it, expect } from 'vitest'
 import { MatrixGateway } from '../src/acl/internal/matrix-client'
 import { CHANNEL_CREATE_MAX_MEMBERS, TooManyMembersError } from '../src/acl'
@@ -37,6 +38,7 @@ function harness() {
   }
   const gateway = new MatrixGateway({ mode: 'strict', telemetry: noopTelemetry, serverUrl: 'http://x' })
   ;(gateway as unknown as { client: unknown }).client = fakeClient
+  withNames(gateway)
   return { gateway, createRoom, invites }
 }
 

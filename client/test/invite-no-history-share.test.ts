@@ -1,3 +1,4 @@
+import { withNames } from './support/names-fake'
 import { describe, it, expect } from 'vitest'
 import { MatrixError } from 'matrix-js-sdk'
 import { MatrixGateway } from '../src/acl/internal/matrix-client'
@@ -56,6 +57,7 @@ function harness(script: Array<'ok' | MatrixError> = []): { gateway: MatrixGatew
   }
   const gateway = new MatrixGateway({ mode: 'strict', telemetry, serverUrl: 'http://x' })
   ;(gateway as unknown as { client: unknown }).client = fakeClient
+  withNames(gateway)
   return { gateway, spies }
 }
 

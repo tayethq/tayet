@@ -890,6 +890,31 @@ describe('approval facade', () => {
     await f.cleanup()
   })
 
+  it('a request without blocks writes and answers byte for byte as before (request, close, PATCH, seal)', async () => {
+    const f = await facadeWorld([{ id: '$c' }, { id: '$e' }, { id: '$s' }], [OPEN, OPEN, CLOSED_EMPTY])
+    const rich = [{ t: 'p' as const, children: [{ t: 'strong' as const, children: [{ t: 'text' as const, text: 'Publicar?' }] }] }]
+    const sent = await f.core.facade.request(CONV, { text: 'Publicar?', rich, options: OPTIONS })
+    const block = '"io.tayet.approval":{"options":[{"id":"approve","label":"Aprovar","style":"primary"},{"id":"reject","label":"Rejeitar"}]'
+    const html = '"format":"org.matrix.custom.html","formatted_body":"<p><strong>Publicar?</strong></p>"'
+    expect(JSON.stringify(f.jobs[0])).toBe(`{"kind":"content","channel":"${ROOM}","content":{"msgtype":"io.tayet.approval","body":"Publicar?",${html},${block}}}}`)
+    expect(JSON.stringify(sent)).toBe(`{"id":"ts-$sent1","conversation":"${CONV}","author":"UME00000000","text":"Publicar?","rich":${JSON.stringify(rich)},"mentionsMe":false,"reactions":[],"approval":{"options":${JSON.stringify(OPTIONS)},"state":"open"}}`)
+    const closed = await f.core.facade.close(CONV, 'ts-$c', 'Fim', rich)
+    expect(JSON.stringify((f.jobs[1] as { content: unknown }).content)).toBe(
+      `{"msgtype":"io.tayet.approval","body":"* Fim","m.new_content":{"msgtype":"io.tayet.approval","body":"Fim",${html},${block},"closed":true}},"m.relates_to":{"rel_type":"m.replace","event_id":"$c"},"m.mentions":{}}`,
+    )
+    expect(Object.keys(closed)).toEqual(['id', 'conversation', 'author', 'text', 'rich', 'mentionsMe', 'reactions', 'editedAt', 'approval'])
+    const edited = await f.write.edit(CONV, 'ts-$e', 'Novo')
+    expect(JSON.stringify((f.jobs[2] as { content: unknown }).content)).toBe(
+      `{"msgtype":"io.tayet.approval","body":"* Novo","m.new_content":{"msgtype":"io.tayet.approval","body":"Novo",${block}}},"m.relates_to":{"rel_type":"m.replace","event_id":"$e"},"m.mentions":{}}`,
+    )
+    expect(Object.keys(edited)).toEqual(['id', 'conversation', 'author', 'text', 'mentionsMe', 'reactions', 'editedAt', 'approval'])
+    await f.core.seal(ROOM, '$s')
+    expect(JSON.stringify((f.jobs[3] as { content: unknown }).content)).toBe(
+      `{"msgtype":"io.tayet.approval","body":"* Publicar?","m.new_content":{"msgtype":"io.tayet.approval","body":"Publicar?",${block},"closed":true}},"m.relates_to":{"rel_type":"m.replace","event_id":"$s"},"m.mentions":{}}`,
+    )
+    await f.cleanup()
+  })
+
   it('the seal closes through the same write; an already closed card is not written again', async () => {
     const f = await facadeWorld([{ id: '$c' }, { id: '$done', shown: { msgtype: 'io.tayet.approval', body: 'x', 'io.tayet.approval': { options: OPTIONS, closed: true } } }], [CLOSED, CLOSED])
     await f.core.seal(ROOM, '$c')

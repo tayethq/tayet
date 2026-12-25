@@ -27,6 +27,7 @@ function harness(rooms: FakeRoom[], cursors = new Map<string, SearchCursor>()) {
   let rateLimitOnce = new Set<string>()
   const slept: number[] = []
   const ports: BackfillPorts = {
+    ready: Promise.resolve(),
     rooms: () => rooms.map(({ roomId, lastActive }) => ({ roomId, lastActive })),
     cursor: (id) => cursors.get(id),
     setCursor: (c) => {
@@ -100,7 +101,7 @@ describe('search backfill (ADR-074 dec. 3)', () => {
 
     const second = harness(rooms, first.cursors)
     await runSearchBackfill(second.ports)
-    expect(second.calls[0]).toBe('page:big#10') // no live restart: from the persisted cursor
+    expect(second.calls.slice(0, 2)).toEqual(['live:big', 'page:big#10'])
     expect(second.calls.filter((c) => c.startsWith('page:'))).toHaveLength(BACKFILL_PAGES_PER_BOOT)
 
     const third = harness(rooms, second.cursors)
@@ -172,4 +173,55 @@ describe('search backfill (ADR-074 dec. 3)', () => {
     await runSearchBackfill(h.ports)
     expect(h.calls.filter((c) => c.startsWith('page:')).length).toBeLessThanOrEqual(3)
   })
+})
+
+it('waits for saved cursors, then reconciles their windows in idle before fetching history', async () => {
+  const h = harness(
+    [
+      { roomId: 'saved', lastActive: 2, olderPages: 1 },
+      { roomId: 'done', lastActive: 3, olderPages: 0 },
+      { roomId: 'fresh', lastActive: 4, olderPages: 0 },
+    ],
+    new Map([
+      ['saved', { roomId: 'saved', token: 'saved#0', done: false }],
+      ['done', { roomId: 'done', done: true }],
+    ]),
+  )
+  let markReady!: () => void
+  const ready = new Promise<void>((resolve) => { markReady = resolve })
+  let reads = 0
+  const progressBeforeWindows: SearchState[][] = []
+  const progressDuringIdle: SearchState[][] = []
+  const { cursor, liveStart, sleep } = h.ports
+  h.ports.sleep = async (ms) => {
+    progressDuringIdle.push([...h.states])
+    await sleep(ms)
+  }
+  h.ports.ready = ready
+  h.ports.cursor = (id) => {
+    reads++
+    return cursor(id)
+  }
+  h.ports.liveStart = async (id) => {
+    if (id !== 'fresh') progressBeforeWindows.push([...h.states])
+    const token = await liveStart(id)
+    if (id === 'done') throw new Error('window unavailable')
+    return token
+  }
+  h.setBusy([300])
+  const run = runSearchBackfill(h.ports)
+  expect(reads).toBe(0)
+  markReady()
+  await run
+  const initialProgress = [{ preparing: true, partial: false }]
+  expect(h.slept).toEqual([250, 50])
+  expect(progressDuringIdle).toEqual([initialProgress, initialProgress])
+  expect(progressBeforeWindows).toEqual([initialProgress, initialProgress])
+  expect(h.calls).toEqual(['live:done', 'live:saved', 'live:fresh', 'page:saved#0'])
+  expect(h.cursors.get('done')).toEqual({ roomId: 'done', done: true })
+  expect(h.states).toEqual([
+    { preparing: true, partial: false },
+    { preparing: true, partial: false },
+    { preparing: false, partial: false },
+  ])
 })

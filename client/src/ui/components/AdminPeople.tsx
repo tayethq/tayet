@@ -198,7 +198,7 @@ export function RowActions<Action extends string = RowAction>({
   open: boolean
   onOpen: () => void
   onDismiss: () => void
-  onPick: (action: Action) => void
+  onPick: (action: Action, opener: HTMLButtonElement | null) => void
 }) {
   const more = useRef<HTMLButtonElement>(null)
   return (
@@ -238,7 +238,7 @@ export function RowActions<Action extends string = RowAction>({
           }}
           onPick={(action) => {
             onDismiss()
-            onPick(action)
+            onPick(action, more.current)
           }}
         />
       )}
@@ -262,7 +262,7 @@ export function AdminPeople({
   initialPill?: PeoplePill
   onInvite: () => void
   onAddAgent?: () => void
-  onAction: (person: Person, action: RowAction) => void
+  onAction: (person: Person, action: RowAction, opener: HTMLButtonElement | null) => void
 }) {
   const [filter, setFilter] = useState('')
   const [pill, setPill] = useState<PeoplePill>(initialPill)
@@ -394,7 +394,7 @@ export function AdminPeople({
                   open={open}
                   onOpen={() => setOpenId(user.id)}
                   onDismiss={() => setOpenId(undefined)}
-                  onPick={(action) => onAction(person, action)}
+                  onPick={(action, opener) => onAction(person, action, opener)}
                 />
               </div>
             )

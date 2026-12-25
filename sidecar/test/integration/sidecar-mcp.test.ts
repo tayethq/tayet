@@ -9,7 +9,7 @@ import { ESCROW_URL, HS_URL, joinOrgChannel, mintOidcSession, stackUp, startWell
 import { DIST_CLI, evt, SIDECAR_ROOT, startSidecar, type SidecarProcess } from '../support/sidecar-process'
 import { startHuman, type Human } from '../support/human'
 import { idLeaks } from '../support/slack-world'
-import { idShapeLeaks } from '../support/mcp-world'
+import { quietCall } from '../support/mcp-world'
 import { conversationToken, personToken } from '../../src/api/ids'
 
 // S-g1 against the stack (PLANO-AGENTES §0.3.13): dist/cli.js as the operator runs it, and the real MCP
@@ -66,15 +66,11 @@ describe.skipIf(!STACK)('sidecar S-g1 ↔ stack: the MCP tools (§0.3.13)', () =
     return client
   }
 
-  // One tool call; the answer through the tests' leak-scan (no id shape, no raw id of anyone).
-  const ok = async (tool: string, args: Record<string, unknown> = {}, client: Client = mcp): Promise<Record<string, unknown>> => {
-    const a = (await client.callTool({ name: tool, arguments: args })) as unknown as Answer
-    expect(a.isError, a.content[0]?.text).not.toBe(true)
-    expect(JSON.parse(a.content[0]?.text ?? 'null')).toEqual(a.structuredContent)
-    expect(idShapeLeaks(a.structuredContent)).toEqual([])
-    for (const id of [agent!.userId, person.userId, room]) expect(JSON.stringify(a)).not.toContain(id)
-    return a.structuredContent as Record<string, unknown>
-  }
+  // One tool call; the answer through the tests' leak-scan (no id shape, no raw id of anyone). A failure says only
+  // the tool and what kind of failure it was.
+  const ok = (tool: string, args: Record<string, unknown> = {}, client: Client = mcp): Promise<Record<string, unknown>> =>
+    // `room` is empty until case 2 creates it.
+    quietCall(client, tool, args, [agent!.userId, person.userId, room].filter((id) => id !== ''))
 
   beforeAll(async () => {
     alice = (await mintOidcSession('alice', 'alicepass123')).accessToken
@@ -112,12 +108,12 @@ describe.skipIf(!STACK)('sidecar S-g1 ↔ stack: the MCP tools (§0.3.13)', () =
     if (store !== undefined) await rm(store, { recursive: true, force: true })
   }, 60_000)
 
-  it('1. both eras connect; the instructions name the agent; the fourteen tools', async () => {
+  it('1. both eras connect; the instructions name the agent; the sixteen tools', async () => {
     expect(mcp.getProtocolEra()).toBe('legacy')
     expect(mcp.getInstructions()).toContain(`"${name}" (${agentU})`)
     const modern = await connect('modern')
     expect(modern.getProtocolEra()).toBe('modern')
-    expect((await modern.listTools()).tools).toHaveLength(14)
+    expect((await modern.listTools()).tools).toHaveLength(16)
     await modern.close()
   })
 
@@ -183,7 +179,25 @@ describe.skipIf(!STACK)('sidecar S-g1 ↔ stack: the MCP tools (§0.3.13)', () =
     expect(a.content[0]?.text).toBe('conversation_not_found')
   }, 60_000)
 
-  it('7. the stdio bridge (S-g2): she mentions → wait_for_mention → send_message, all through the bridge; she decrypts', async () => {
+  it('7. send_card, then update_card on the same card: read_messages ends with the last version and none of the first', async () => {
+    const [first, last] = [`Primeira ${rand()}`, `Última ${rand()}`]
+    const task = (status: string) => ({ type: 'plan', title: 'Passos', tasks: [{ task_id: 'a', title: 'Migrar', status }] })
+    const sent = await ok('send_card', { conversation: conv, blocks: [{ type: 'header', text: first }, task('in_progress')] })
+    // Booleans only: a failure here must not print a message nor its id.
+    expect(sent.author === agentU && (sent.text as string).includes(first) && Array.isArray(sent.blocks)).toBe(true)
+    const queued = await ok('update_card', { conversation: conv, id: sent.id, blocks: [{ type: 'section', text: `**${last}**` }, task('complete')], text: last })
+    expect(queued.pending === true && queued.id === sent.id && queued.conversation === conv).toBe(true)
+    const shown = await until(async () => {
+      const list = (await ok('read_messages', { conversation: conv })).messages as Array<Msg & { blocks?: Array<Record<string, unknown>> }>
+      const card = list.find((x) => x.id === sent.id)
+      return card?.text === last ? card : undefined
+    }, 60_000, 'the last version of the card')
+    expect(shown.blocks?.length === 2 && shown.blocks[0]?.type === 'section' && shown.blocks[1]?.type === 'plan').toBe(true)
+    const raw = JSON.stringify(shown)
+    expect([raw.includes(first), raw.includes('in_progress'), raw.includes('"complete"'), raw.includes('strong')]).toEqual([false, false, true, true])
+  }, 120_000)
+
+  it('8. the stdio bridge (S-g2): she mentions → wait_for_mention → send_message, all through the bridge; she decrypts', async () => {
     const transport = new StdioClientTransport({ command: process.execPath, args: [DIST_CLI, 'mcp', '--store', store], stderr: 'pipe', cwd: SIDECAR_ROOT })
     let bridgeErr = ''
     ;(transport.stderr as Readable | null)?.setEncoding('utf8').on('data', (c: string) => (bridgeErr += c))
@@ -191,7 +205,7 @@ describe.skipIf(!STACK)('sidecar S-g1 ↔ stack: the MCP tools (§0.3.13)', () =
     await bridged.connect(transport)
     try {
       expect(bridged.getInstructions()).toContain(`"${name}" (${agentU})`)
-      expect((await bridged.listTools()).tools).toHaveLength(14)
+      expect((await bridged.listTools()).tools).toHaveLength(16)
       const start = (await ok('wait_for_mention', { timeout_s: 0 }, bridged)) as { timedOut: true; cursor: string }
       const marker = rand()
       await person.sendMention(room, `@${name} pela ponte ${marker}?`, [agent!.userId])
@@ -214,7 +228,7 @@ describe.skipIf(!STACK)('sidecar S-g1 ↔ stack: the MCP tools (§0.3.13)', () =
     for (const secret of [local, agent!.userId, person.userId, room]) expect(bridgeErr).not.toContain(secret)
   }, 240_000)
 
-  it('8. the leak-scan over the log: no protocol id of anyone in a default line', () => {
+  it('9. the leak-scan over the log: no protocol id of anyone in a default line', () => {
     const out = p!.stdout()
     for (const id of [agent!.userId, person.userId, room, rootEvent]) expect(out).not.toContain(id)
     expect(idLeaks(p!.lines.map((l) => ({ ...l, ts: undefined })))).toEqual([])

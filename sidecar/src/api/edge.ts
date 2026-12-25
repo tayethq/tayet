@@ -17,10 +17,13 @@
 // a read whose content alone is at fault, `withholdMessages`) and one
 // `leak-blocked` line names the path and the pattern, never the value.
 import { CONVERSATION_NAME_PATTERNS, findProtocolLeaks, ID_SHAPE_PATTERNS, PERSON_NAME_PATTERNS, type Leak, type ProtocolPattern } from '@tayet/shared/leak-scan'
+import type { CardBlock, RichDoc } from '@tayet/shared'
+import { cardBlocksView, cardInputPath } from '../core/card-blocks'
 import type { ApiMessage, ApiRefused, ApiRefusedPattern } from './contract'
 
 // The user-content fields of the contract (api/contract.ts), by position:
 // - `text` and `rich` (the whole subtree) of a message;
+// - a structured card’s text fields, including its child blocks and tasks;
 // - `name` of a file of a message (`files[].name`);
 // - an approval card's options (ADR-089 addendum, A3-3): `id` and `label` of each option, and the chosen
 //   option's `id` — in the `approval` of a message or of the state answer (`approval.answer.option`), in
@@ -47,6 +50,25 @@ export const CONTENT_FIELDS = [
   'message.text',
   'message.rich',
   'message.files[].name',
+  'message.blocks[].text',
+  'message.blocks[].title',
+  'message.blocks[].subtitle',
+  'message.blocks[].task_id',
+  'message.blocks[].details',
+  'message.blocks[].output',
+  'message.blocks[].fields[]',
+  'message.blocks[].elements[].text',
+  'message.blocks[].elements[].rich',
+  'message.blocks[].elements[].alt_text',
+  'message.blocks[].child_blocks[].text',
+  'message.blocks[].child_blocks[].fields[]',
+  'message.blocks[].child_blocks[].elements[].text',
+  'message.blocks[].child_blocks[].elements[].rich',
+  'message.blocks[].child_blocks[].elements[].alt_text',
+  'message.blocks[].tasks[].task_id',
+  'message.blocks[].tasks[].title',
+  'message.blocks[].tasks[].details',
+  'message.blocks[].tasks[].output',
   'approval.options[].id',
   'approval.options[].label',
   'approval.answer.option',
@@ -149,15 +171,17 @@ function split(root: unknown): Split {
   }
   // An object whose listed keys are content (stripped when present) and whose `nested` keys are handled
   // by their own function; every other key is walked as structural.
-  const mixed = (v: unknown, path: string, keys: readonly string[], nested: Record<string, (val: unknown, p: string) => unknown> = {}): unknown => {
-    if (!isRecord(v)) return walk(v, path)
-    const out: Record<string, unknown> = {}
-    for (const [k, val] of Object.entries(v)) {
+  const mixed = (
+    v: unknown, path: string, keys: readonly string[],
+    nested: Record<string, (val: unknown, p: string) => unknown> = {},
+    otherwise: (val: unknown, p: string) => unknown = walk,
+  ): unknown => {
+    if (!isRecord(v)) return otherwise(v, path)
+    return Object.fromEntries(Object.entries(v).map(([k, val]) => {
       const p = `${path}.${k}`
-      const own = nested[k]
-      out[k] = keys.includes(k) ? strip(val, p) : own !== undefined ? own(val, p) : walk(val, p)
-    }
-    return out
+      const child = keys.includes(k) ? strip(val, p) : Object.hasOwn(nested, k) ? nested[k]!(val, p) : otherwise(val, p)
+      return [k, child]
+    }))
   }
   const list = (each: (val: unknown, p: string) => unknown) => (val: unknown, p: string): unknown =>
     Array.isArray(val) ? val.map((x, i) => each(x, `${p}[${i}]`)) : walk(val, p)
@@ -168,6 +192,39 @@ function split(root: unknown): Split {
       options: list(option),
       choices: (c, q) => mixed(c, q, [], { options: list(option), groups: list(group) }),
     })
+  // Only fields of the block at this position inherit its content rules.
+  const structural = (val: unknown): unknown => val
+  const taskText = ['task_id', 'title', 'details', 'output']
+  const cardTask = (v: unknown, p: string): unknown => mixed(v, p, taskText, {}, structural)
+  const cardElement = (v: unknown, p: string): unknown => {
+    if (!isRecord(v)) return v
+    if (v.type === 'text') return mixed(v, p, ['text', 'rich'], {}, structural)
+    return v.type === 'image' ? mixed(v, p, ['alt_text'], {}, structural) : v
+  }
+  const cardBlock = (v: unknown, p: string, inner = false): unknown => {
+    if (!isRecord(v)) return v
+    switch (v.type) {
+      case 'header':
+        return mixed(v, p, ['text'], {}, structural)
+      case 'section':
+        return mixed(v, p, ['text'], { fields: list(strip) }, structural)
+      case 'context':
+        return mixed(v, p, [], { elements: list(cardElement) }, structural)
+    }
+    if (inner) return v
+    switch (v.type) {
+      case 'alert':
+        return mixed(v, p, ['text'], {}, structural)
+      case 'container':
+        return mixed(v, p, ['title', 'subtitle'], { child_blocks: list((child, at) => cardBlock(child, at, true)) }, structural)
+      case 'task_card':
+        return cardTask(v, p)
+      case 'plan':
+        return mixed(v, p, ['title'], { tasks: list(cardTask) }, structural)
+      default:
+        return v
+    }
+  }
   const form = (v: unknown, path: string): unknown => mixed(v, path, ['title', 'submitLabel', 'meta'], { fields: list(field) })
   const walk = (v: unknown, path: string): unknown => {
     if (Array.isArray(v)) return v.map((x, i) => walk(x, `${path}[${i}]`))
@@ -213,6 +270,8 @@ function split(root: unknown): Split {
       } else if (message && (k === 'text' || k === 'rich')) {
         content.push({ path: p, value: val })
         out[k] = STRIPPED
+      } else if (message && k === 'blocks' && Array.isArray(val)) {
+        out[k] = list(cardBlock)(val, p)
       } else if (message && k === 'files' && Array.isArray(val)) {
         out[k] = val.map((f, i) => {
           if (f === null || typeof f !== 'object') return walk(f, `${p}[${i}]`)
@@ -264,10 +323,31 @@ export function scanWriteProbe(conversation: string, text: string, fileName?: st
   })
 }
 
-// The answer a card would give (the approvals POST, request_approval): the probe message with the card's
-// options — an id shape in a label is refused before any effect, as in a text.
-export function scanApprovalProbe(conversation: string, text: string, options: ReadonlyArray<{ id: string; label: string; style?: string }>): EdgeLeak[] {
-  return scanEdge({ id: '0.000000', conversation, author: 'U', text, mentionsMe: false, reactions: [], approval: { options, state: 'open' } })
+// The answer a structured card would give: the text and the blocks, with the formatted text generated from them.
+export function scanCardProbe(conversation: string, text: string, blocks: readonly CardBlock[]): EdgeLeak[] {
+  return scanBlocksProbe({ id: '0.000000', conversation, author: 'U', text, mentionsMe: false, reactions: [] }, blocks)
+}
+
+// A probe message with blocks, as the answer has them: a shape may exist only in the formatted text. Findings
+// are named by the caller's paths, and one that is both in a string and in its formatted text counts once.
+function scanBlocksProbe(probe: Record<string, unknown>, blocks: readonly CardBlock[] | undefined): EdgeLeak[] {
+  const seen = new Set<string>()
+  return scanEdge(blocks === undefined ? probe : { ...probe, blocks: cardBlocksView(blocks) })
+    .map((leak) => {
+      if (leak.path.startsWith('$.blocks[')) return { ...leak, path: '$.' + cardInputPath(leak.path.slice(2)) }
+      return leak.path.startsWith('$.rich') ? { ...leak, path: '$.text' } : leak
+    })
+    .filter(({ path, pattern, content }) => {
+      const key = `${path} ${pattern} ${content === true}`
+      return !seen.has(key) && seen.add(key)
+    })
+}
+
+// The answer a card would give (the approvals POST, its PATCH and close, request_approval): the probe message
+// with the card's options, blocks and formatted text — an id shape in a label or a block is refused before any
+// effect, as in a text.
+export function scanApprovalProbe(conversation: string, text: string, options: ReadonlyArray<{ id: string; label: string; style?: string }>, blocks?: readonly CardBlock[], rich?: RichDoc): EdgeLeak[] {
+  return scanBlocksProbe({ id: '0.000000', conversation, author: 'U', text, ...(rich !== undefined && { rich }), mentionsMe: false, reactions: [], approval: { options, state: 'open' } }, blocks)
 }
 
 // The answer a reaction would give (the reaction PUT, the MCP `react`): a probe message carrying the reaction
@@ -353,6 +433,10 @@ export function withholdMessages<T>(body: T): { body: T; leaks: EdgeLeak[] } {
   if (isMessage(body)) {
     const out = one(body as unknown as ApiMessage, '$')
     return { body: (leaks.length > 0 ? out : body) as T, leaks }
+  }
+  if (isRecord(body.message) && isMessage(body.message)) {
+    const message = one(body.message as unknown as ApiMessage, '$.message')
+    return { body: leaks.length > 0 ? { ...body, message } : body, leaks }
   }
   if (!Array.isArray(body.messages)) return { body, leaks }
   const messages = body.messages.map((m: unknown, i) => (isRecord(m) && isMessage(m) ? one(m as unknown as ApiMessage, `$.messages[${i}]`) : m))

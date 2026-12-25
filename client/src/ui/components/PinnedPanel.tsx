@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import type { AgentPanel, User, UserId } from '@tayet/client'
 import { AgentAvatar, agentColorOf } from './AgentAvatar'
 import { RichText } from './RichText'
+import { LinkedText } from './LinkedText'
 import { updatedOf } from './Timeline'
 import { Chevron } from '../icons'
 import { t } from '../i18n'
@@ -109,7 +110,7 @@ export function PinnedPanel({
               </button>
               {expanded && (
                 <div className="pinned-panel__body">
-                  {p.rich ? <RichText doc={p.rich} /> : <p className="pinned-panel__text">{p.text}</p>}
+                  {p.rich ? <RichText doc={p.rich} /> : <p className="pinned-panel__text"><LinkedText text={p.text} /></p>}
                 </div>
               )}
             </section>

@@ -63,7 +63,7 @@ describe.skipIf(!SYNAPSE)('ACL per-thread unread from receipts — DM × public 
   const bEvents: DomainEvent[] = []
 
   beforeAll(async () => {
-    const [a, b] = await freshUsers(['tua', 'tub'])
+    const [a, b] = await freshUsers(['tua', 'tub'], { oidc: ['tua'] })
     aId = await whoami(a.token)
     aToken = a.token
     bId = (await whoami(b.token)) as unknown as UserId

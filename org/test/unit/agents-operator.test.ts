@@ -132,6 +132,11 @@ const audit = async (): Promise<Array<Record<string, unknown>>> =>
     .filter(Boolean)
     .map((l) => JSON.parse(l) as Record<string, unknown>)
 const exitFiles = (): Promise<string[]> => readdir(join(dir, 'exits')).catch(() => [])
+// A removal answers before its exits end: a test that stops there has its folder deleted under the worker.
+const exitsDone = async (): Promise<void> => {
+  for (let i = 0; i < 300 && (await exitFiles()).length > 0; i++) await new Promise((r) => setTimeout(r, 5))
+  expect(await exitFiles()).toEqual([])
+}
 // The agent's short sessions (with an expiry) still alive: every path revokes the one it minted.
 const liveShortSessions = (): Fake['sessions'] =>
   fake.sessions.filter((s) => s.body.actor_user_id === `U-${AGENT}` && !s.revoked && typeof s.body.expires_in === 'number')
@@ -624,6 +629,7 @@ describe('PATCH and DELETE of the agent by the operator (dec. 6 and 15, U2, U10)
     expect((await call('tok-alice', 'DELETE', agentPath())).status).toBe(200)
     const lines = (await audit()).filter((e) => e.verb === 'agents.update' || e.verb === 'agents.remove')
     expect(lines.map((e) => e.by)).toEqual(['admin', 'admin'])
+    await exitsDone()
   })
 
   it('with the policy at admins the operator still edits, leaves and removes', async () => {
@@ -635,5 +641,6 @@ describe('PATCH and DELETE of the agent by the operator (dec. 6 and 15, U2, U10)
     expect((await list('tok-bob')).status).toBe(200)
     expect((await leave('tok-bob', R1)).status).toBe(200)
     expect((await call('tok-bob', 'DELETE', agentPath())).status).toBe(200)
+    await exitsDone()
   })
 })

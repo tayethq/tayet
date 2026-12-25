@@ -62,6 +62,12 @@ const PAIRS: Array<[string, string]> = [
   ...['surface', 'surface-raised', 'warning-wash'].map((b): [string, string] => ['warning', b]),
   // organization-admin.md §2.2 item 4: the text of the only-admin warning on its wash (PLANO-ADMIN §8.8 V7).
   ['text', 'warning-wash'],
+  ['text', 'success-wash'],
+  ['accent', 'success-wash'],
+  ['accent', 'warning-wash'],
+  ['accent', 'danger-wash'],
+  ['success', 'success-wash'],
+  ['success', 'surface-raised'],
   ...AGENT_COLORS.map((c): [string, string] => [`agent.${c}.fg`, `agent.${c}.bg`]),
 ]
 

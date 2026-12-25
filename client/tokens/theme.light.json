@@ -15,6 +15,8 @@
     "highlight-wash": { "$value": "{color.indigo.100}", "$type": "color", "$description": "Realce de \"está aqui\" — linha-alvo de um salto da busca e o termo em <mark> (workspace.md §6.1). Mesma rampa do acento, um degrau acima do wash: difere de \"selecionado\" em intensidade, não em matiz." },
     "danger": { "$value": "#9C4A3A", "$type": "color", "$description": "Funcional (falhou) — autorado, sem rampa. Calmo, sem alarme." },
     "danger-wash": { "$value": "#F3E3DF", "$type": "color", "$description": "Fundo lavado de falha — autorado." },
+    "success": { "$value": "#3C6B4A", "$type": "color", "$description": "Ícone do alerta de sucesso e barra do plano (MO7)." },
+    "success-wash": { "$value": "#E5EEE6", "$type": "color", "$description": "Fundo lavado do alerta de sucesso (MO7)." },
     "warning": { "$value": "#765A1C", "$type": "color", "$description": "Atenção (não é falha) — autorado, sem rampa (organization-admin.md §5 item 1). Primeiro uso: a marca \"Sem acesso válido\" de Pessoas da Admin." },
     "warning-wash": { "$value": "#F5EEDC", "$type": "color", "$description": "Fundo lavado de atenção — autorado." },
     "presence-online": { "$value": "#4D7B5A", "$type": "color", "$description": "Presença online (sálvia) — autorado, não é acento." },

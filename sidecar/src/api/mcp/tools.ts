@@ -7,6 +7,8 @@
 // - A write goes through the native preflight first (edge.ts `scanWriteProbe`): what the edge would
 //   withhold after the send is refused before any effect — `content_refused` with `refused` when every
 //   finding is an id shape in the content the tool was given, else `internal`.
+// - Blocks are the core's to check: their schema here is loose, so an unknown field reaches the core and is refused
+//   with its position (`invalid_blocks`, `card_too_large`) instead of vanishing. A position never names a value.
 // - The facades' errors (ReadError/WriteError) → `isError` with the native code as text; anything else →
 //   `internal` and one `mcp-error` line with the error's name only (an SDK message may carry a protocol
 //   URL).
@@ -16,11 +18,12 @@ import { parseCompose } from '@tayet/shared'
 import { PAGE_MAX, ReadError, type ReadFacade } from '../../core/read'
 import { WriteError, type WriteFacade } from '../../core/write'
 import { APPROVAL_ANSWERERS_MAX, APPROVAL_MAX_OPTIONS } from '../../core/approval-limits'
-import { answerersOf, approvalOptionsOf, type ApprovalFacade } from '../../core/approvals'
+import { answerersOf, approvalOptionsOf, type ApprovalFacade, type ApprovalRequest } from '../../core/approvals'
+import { approvalBlocksOf, approvalFallbackOf, CardWriteError, cardWriteOf, type CardFacade, type CardWrite } from '../../core/cards'
 import { PANEL_TEXT_MAX, type PanelFacade } from '../../core/panels'
 import { validateCommands, type CommandsFacade } from '../../core/commands'
-import type { ApiApprovalStatus, ApiMessage, ApiRefused } from '../contract'
-import { logLeaks, refusedOf, type EdgeLeak, scanApprovalProbe, scanCommandsProbe, scanEdge, scanPanelProbe, scanReactionProbe, scanWriteProbe, withholdMessages } from '../edge'
+import type { ApiApprovalOption, ApiApprovalStatus, ApiMessage, ApiRefused } from '../contract'
+import { logLeaks, refusedOf, type EdgeLeak, scanApprovalProbe, scanCardProbe, scanCommandsProbe, scanEdge, scanPanelProbe, scanReactionProbe, scanWriteProbe, withholdMessages } from '../edge'
 import { isEmojiArgument } from '../emoji'
 import { dropInternal } from '../internal'
 import {
@@ -30,9 +33,11 @@ import {
   type McpClearPanelResult,
   type McpCloseApprovalResult,
   type McpErrorCode,
+  type McpSendCardResult,
   type McpSetCommandsResult,
   type McpSetPanelResult,
   type McpToolError,
+  type McpUpdateCardResult,
   type McpWaitForApprovalResult,
   type McpWaitForMentionResult,
 } from './contract'
@@ -49,8 +54,10 @@ export interface ToolDeps {
   write: WriteFacade
   log: Log
   waits: Waits
-  // The approval cards' facade (core/approvals.ts); absent → the three card tools answer `unavailable`.
+  // The approval cards' facade (core/approvals.ts); absent → the three approval tools answer `unavailable`.
   approvals?: ApprovalFacade
+  // The structured cards' facade (core/cards.ts); absent → send_card and update_card answer `unavailable`.
+  cards?: CardFacade
   // The pinned panel's facade (core/panels.ts); absent → the two panel tools answer `unavailable`.
   panels?: PanelFacade
   // The agent's commands' facade (core/commands.ts); absent → the two command tools answer `unavailable`.
@@ -84,12 +91,51 @@ const failed = (code: McpErrorCode, retryAfterMs?: number, refused?: readonly Ap
   return { isError: true, content: [{ type: 'text', text: code }], structuredContent: { ...error } }
 }
 
+// A refusal of the core's card validator: the code and the position, as the native routes name it.
+const failedCard = ({ problem }: CardWriteError): ToolResult => {
+  let error: McpToolError
+  let text: string
+  if (problem.code === 'invalid') {
+    error = { code: 'invalid_blocks', path: problem.path }
+    text = `invalid_blocks: ${problem.path}`
+  } else {
+    const { bytes, max } = problem
+    const path = problem.code === 'too_large' ? 'blocks' : 'text'
+    error = { code: 'card_too_large', path, bytes, max }
+    text = `card_too_large: ${path} (${bytes} bytes, at most ${max})`
+  }
+  return { isError: true, content: [{ type: 'text', text }], structuredContent: { ...error } }
+}
+
 // ── Schemas (the descriptions are product words; a test scans them against the deny list) ────────────
 
 const conversation = z.string().min(1).describe('A conversation id (C… or D…), from list_conversations or from a mention.')
 const limit = z.number().int().min(1).max(PAGE_MAX).optional().describe(`How many items, 1–${PAGE_MAX} (default 100).`)
 const cursor = z.string().min(1).optional().describe('The `next` of the previous page; absent for the first page.')
 const ts = (what: string): z.ZodString => z.string().min(1).describe(what)
+// No rule but the type: the count, the fields and the limits are the core's, which answers with the position.
+// The parser drops a field named `__proto__`: a block that has one gets another unknown field, which the core refuses.
+const markProto = (v: unknown): unknown => (typeof v === 'object' && v !== null && Object.hasOwn(v, '__proto__') ? { ...v, 'unknown field': true } : v)
+const blockList = z.array(z.preprocess(markProto, z.looseObject({ type: z.string() })))
+const cardText = z.string().optional().describe('Plain text for notifications, at most 4 KiB (absent: made from the blocks).')
+const cardMarkdown = z.boolean().optional().describe('Render the texts of the blocks as Markdown (default true).')
+
+const SEND_CARD = `Send a card: a message made of blocks. Use it for a report, a plan in progress or a status that changes (update_card then replaces it). Not for a short answer (send_message) nor for a decision (request_approval).
+
+\`blocks\`: 1 to 50 objects, each with \`type\` and only these fields (? = optional; numbers in parentheses = most characters):
+- header: text (150), level? (1 to 4)
+- section: text? (3000), fields? (up to 10 strings, 2000 each); at least one of the two
+- context: elements (up to 10), each {"type":"text","text"} (3000) or {"type":"image","alt_text"}, which shows only the alt_text
+- alert: text (200), level? (default, info, warning, error, success)
+- container: title (150), subtitle? (150), child_blocks (1 to 10, only header, section or context), is_collapsible? and default_collapsed? (booleans)
+- task_card: task_id, title, status (pending, in_progress, complete, error), details?, output?
+- plan: title, tasks (up to 50), each with the fields of task_card but no type; each task_id once
+Every text is a plain string, never blank. Markdown is rendered in section text and fields, context text, and task details and output.
+
+The whole card, formatting and \`text\` included, takes at most 32 KiB. \`text\` is what notifications show; absent, it is made from the blocks. An app too old for cards shows a notice instead of the card. An error says the position that failed, such as blocks[2].fields[0].
+
+Example of \`blocks\`:
+[{"type":"header","text":"Deploy 42"},{"type":"section","text":"**3 of 4** services updated","fields":["Region\\nEast","Risk\\nLow"]},{"type":"plan","title":"Steps","tasks":[{"task_id":"db","title":"Migrate","status":"complete"},{"task_id":"web","title":"Restart","status":"in_progress"}]}]`
 
 export const TOOL_SPECS = {
   list_conversations: {
@@ -120,6 +166,30 @@ export const TOOL_SPECS = {
       markdown: z.boolean().optional().describe('Render text as Markdown (default true). Set false to send the text literally.'),
     }),
   },
+  send_card: {
+    description: SEND_CARD,
+    inputSchema: z.object({
+      conversation,
+      blocks: blockList.describe('The blocks of the card, in the form above.'),
+      text: cardText,
+      thread: ts('The ts of the first message of a thread: send in that thread.').optional(),
+      mentions: z.array(z.string().min(1)).max(MENTIONS_MAX).optional().describe('People to mention (U… ids), at most 100.'),
+      markdown: cardMarkdown,
+    }),
+  },
+  update_card: {
+    description:
+      'Replace the whole content of a card this agent sent with send_card; `blocks` has the form described in send_card. Answers at once with `pending: true`: ' +
+      'the write goes out within 10 s when nothing else waits. The agent has one such write every 10 s, shared in turns with its panel and its commands, ' +
+      'and a newer call replaces one still waiting for the same card. Notifies no one.',
+    inputSchema: z.object({
+      conversation,
+      id: ts('The card’s ts (the `id` send_card answered).'),
+      blocks: blockList.describe('All the blocks of the new version, in the form of send_card.'),
+      text: cardText,
+      markdown: cardMarkdown,
+    }),
+  },
   react: {
     description: 'Add a reaction to a message. Idempotent: `changed` is false when the agent had already reacted with it.',
     inputSchema: z.object({
@@ -147,10 +217,17 @@ export const TOOL_SPECS = {
       'Ask the people of a conversation to choose one of 1–25 options (an approval card). Answers the card; its `id` (ts) is what wait_for_approval and close_approval take. ' +
       'Only a person (member or guest) can answer, and only the first valid answer counts; the card then closes by itself. ' +
       'With `needed` (2–10) the card asks for that many answers, one per person: it closes by itself once they are all in, and the answer carries `approval.needed`. ' +
-      'With `answerers` only the people named can answer (with `needed`, a quorum among them): an answer from anyone else does not count, and the answer carries `approval.answerers`.',
+      'With `answerers` only the people named can answer (with `needed`, a quorum among them): an answer from anyone else does not count, and the answer carries `approval.answerers`. ' +
+      'With `blocks` (the form is the one of send_card) the request shows them above the options, and `text` is optional.',
     inputSchema: z.object({
       conversation,
-      text: z.string().describe('The request, rendered as Markdown unless markdown is false (at most 32 KiB).'),
+      text: z
+        .string()
+        .optional()
+        .describe(
+          'The request, rendered as Markdown unless markdown is false (at most 32 KiB). Required without `blocks`; with them, plain text for notifications and older apps, at most 4 KiB (absent: made from the blocks).',
+        ),
+      blocks: blockList.optional().describe('What the request shows, in the form of send_card.'),
       options: z
         .array(
           z.object({
@@ -164,7 +241,7 @@ export const TOOL_SPECS = {
         .describe('The options, 1 to 25.'),
       thread: ts('The ts of the first message of a thread: ask in that thread.').optional(),
       mentions: z.array(z.string().min(1)).max(MENTIONS_MAX).optional().describe('People to mention (U… ids), at most 100.'),
-      markdown: z.boolean().optional().describe('Render text as Markdown (default true). Set false to send the text literally.'),
+      markdown: z.boolean().optional().describe('Render text, or the texts of the blocks, as Markdown (default true). Set false to send them literally.'),
       needed: z.number().int().min(2).max(10).optional().describe('How many answers the card asks for, 2 to 10, one per person (absent: the first valid answer decides).'),
       answerers: z
         .array(z.string().min(1))
@@ -190,12 +267,17 @@ export const TOOL_SPECS = {
   close_approval: {
     description:
       'Close an approval card of this agent without waiting for an answer (no one can answer after it). Answers the final state: `closed`, or `answered` when a person answered first. ' +
-      'A card with `needed` answers `needed` and `answers`: `answered` when they were all in, else `closed` with the answers there were.',
+      'A card with `needed` answers `needed` and `answers`: `answered` when they were all in, else `closed` with the answers there were. ' +
+      '`blocks` changes the blocks of the request: a list, in the form of send_card, replaces them, null removes them, absent keeps them.',
     inputSchema: z.object({
       conversation,
       id: ts('The card’s ts.'),
-      text: z.string().optional().describe('A new text for the request (absent: the request stays). Markdown unless markdown is false.'),
-      markdown: z.boolean().optional().describe('Render text as Markdown (default true).'),
+      text: z
+        .string()
+        .optional()
+        .describe('A new text for the request. Absent: the current text stays, except when `blocks` is a list: then it is made again from those blocks. Markdown unless markdown is false; plain, at most 4 KiB, when the request has blocks.'),
+      blocks: blockList.nullable().optional().describe('A list in the form of send_card, or null to remove the blocks (absent: they stay).'),
+      markdown: z.boolean().optional().describe('Render text, or the texts of the blocks, as Markdown (default true).'),
     }),
   },
   set_panel: {
@@ -247,9 +329,13 @@ export function registerTools(server: McpServer, deps: ToolDeps): void {
     if (deps.commands === undefined) throw new ToolFail('unavailable')
     return deps.commands
   }
-  const cards = (): ApprovalFacade => {
+  const approvals = (): ApprovalFacade => {
     if (deps.approvals === undefined) throw new ToolFail('unavailable')
     return deps.approvals
+  }
+  const cards = (): CardFacade => {
+    if (deps.cards === undefined) throw new ToolFail('unavailable')
+    return deps.cards
   }
   // Markdown by default (S-i): the formatted version only when there is formatting.
   const richOf = (text: string, markdown: boolean | undefined) => (markdown === false ? undefined : parseCompose(text).rich)
@@ -283,6 +369,7 @@ export function registerTools(server: McpServer, deps: ToolDeps): void {
       if (err instanceof ToolFail) return failed(err.code, undefined, err.refused)
       if (err instanceof ReadError) return failed(err.code)
       if (err instanceof WriteError) return failed(err.code, err.code === 'rate_limited' ? (err.retryAfterMs ?? 0) : undefined)
+      if (err instanceof CardWriteError) return failedCard(err)
       log({ evt: 'mcp-error', name: err instanceof Error ? err.name : typeof err })
       return failed('internal')
     }
@@ -299,6 +386,34 @@ export function registerTools(server: McpServer, deps: ToolDeps): void {
   const preflight = (tool: ToolName, conv: string, text: string): void => {
     const leaks = scanWriteProbe(conv, text)
     if (leaks.length > 0) refuse(tool, leaks)
+  }
+
+  interface BlocksArgs {
+    conversation: string
+    blocks: unknown[]
+    text?: string
+    markdown?: boolean
+  }
+
+  // The write of a card: the conversion, the fallback and the size, then the probe — all before the facade.
+  const cardWrite = (tool: ToolName, a: BlocksArgs): CardWrite => {
+    if (a.text !== undefined && a.text.trim() === '') throw new ToolFail('invalid_argument')
+    const write = cardWriteOf(a.blocks, a.markdown !== false, a.text)
+    const leaks = scanCardProbe(a.conversation, write.text, write.blocks)
+    if (leaks.length > 0) refuse(tool, leaks)
+    return write
+  }
+
+  // The blocks of an approval write and its text, else the generated one. The probe names what the caller sent; when
+  // that is clean and the text is generated, that one is probed too (its cut can form a shape no block has). The size
+  // is the core's to check, on the request as it will be stored.
+  const approvalWrite = (tool: ToolName, a: BlocksArgs, options: ApiApprovalOption[]): CardWrite => {
+    const blocks = approvalBlocksOf(a.blocks, a.markdown !== false)
+    const text = a.text ?? approvalFallbackOf(blocks)
+    let leaks = scanApprovalProbe(a.conversation, a.text ?? '', options, blocks)
+    if (leaks.length === 0 && a.text === undefined) leaks = scanApprovalProbe(a.conversation, text, options, blocks)
+    if (leaks.length > 0) refuse(tool, leaks)
+    return { text, blocks }
   }
 
   server.registerTool('list_conversations', TOOL_SPECS.list_conversations, (a) => run('list_conversations', () => read.conversations({ limit: a.limit, cursor: a.cursor })))
@@ -330,6 +445,24 @@ export function registerTools(server: McpServer, deps: ToolDeps): void {
         ...(a.thread !== undefined && { thread: a.thread }),
         ...(a.mentions !== undefined && { mentions: a.mentions }),
       })
+    }),
+  )
+
+  server.registerTool('send_card', TOOL_SPECS.send_card, (a) =>
+    run('send_card', (): Promise<McpSendCardResult> => {
+      const facade = cards()
+      return facade.create(a.conversation, {
+        ...cardWrite('send_card', a),
+        ...(a.thread !== undefined && { thread: a.thread }),
+        ...(a.mentions !== undefined && { mentions: a.mentions }),
+      })
+    }),
+  )
+
+  server.registerTool('update_card', TOOL_SPECS.update_card, (a) =>
+    run('update_card', (): Promise<McpUpdateCardResult> => {
+      const facade = cards()
+      return facade.replace(a.conversation, a.id, cardWrite('update_card', a))
     }),
   )
 
@@ -370,17 +503,24 @@ export function registerTools(server: McpServer, deps: ToolDeps): void {
 
   server.registerTool('request_approval', TOOL_SPECS.request_approval, (a) =>
     run('request_approval', (): Promise<ApiMessage> => {
-      const facade = cards()
-      textOk(a.text)
+      const facade = approvals()
+      // Without blocks, a text.
+      if (a.text !== undefined || a.blocks === undefined) textOk(a.text ?? '')
       // The native rules (unique ids, the id shape, at most one primary, label length) → invalid_argument.
       const options = approvalOptionsOf(a.options)
-      const leaks = scanApprovalProbe(a.conversation, a.text, options)
-      if (leaks.length > 0) refuse('request_approval', leaks)
-      const rich = richOf(a.text, a.markdown)
+      let content: Pick<ApprovalRequest, 'text' | 'rich' | 'blocks'>
+      if (a.blocks !== undefined) {
+        content = approvalWrite('request_approval', { ...a, blocks: a.blocks }, options)
+      } else {
+        const text = a.text ?? ''
+        const leaks = scanApprovalProbe(a.conversation, text, options)
+        if (leaks.length > 0) refuse('request_approval', leaks)
+        const rich = richOf(text, a.markdown)
+        content = { text, ...(rich !== undefined && { rich }) }
+      }
       return facade.request(a.conversation, {
-        text: a.text,
+        ...content,
         options,
-        ...(rich !== undefined && { rich }),
         ...(a.thread !== undefined && { thread: a.thread }),
         ...(a.mentions !== undefined && { mentions: a.mentions }),
         ...(a.needed !== undefined && { needed: a.needed }),
@@ -392,7 +532,7 @@ export function registerTools(server: McpServer, deps: ToolDeps): void {
   server.registerTool('wait_for_approval', TOOL_SPECS.wait_for_approval, async (a, ctx) => {
     let facade: ApprovalFacade
     try {
-      facade = cards()
+      facade = approvals()
     } catch (err) {
       return failed((err as ToolFail).code)
     }
@@ -417,14 +557,27 @@ export function registerTools(server: McpServer, deps: ToolDeps): void {
 
   server.registerTool('close_approval', TOOL_SPECS.close_approval, (a) =>
     run('close_approval', async (): Promise<McpCloseApprovalResult> => {
-      const facade = cards()
-      let rich: ReturnType<typeof richOf>
-      if (a.text !== undefined) {
-        textOk(a.text)
-        preflight('close_approval', a.conversation, a.text)
-        rich = richOf(a.text, a.markdown)
+      const facade = approvals()
+      if (a.text !== undefined) textOk(a.text)
+      let m: ApiMessage
+      if (a.blocks) {
+        const { text, blocks } = approvalWrite('close_approval', { ...a, blocks: a.blocks }, [])
+        m = await facade.close(a.conversation, a.id, text, undefined, blocks)
+      } else {
+        let rich: ReturnType<typeof richOf>
+        if (a.text !== undefined) {
+          preflight('close_approval', a.conversation, a.text)
+          rich = richOf(a.text, a.markdown)
+        }
+        if (a.blocks === null) {
+          // The request shows this text with its format: a shape only the formatted text has is refused too.
+          const leaks = rich === undefined ? [] : scanApprovalProbe(a.conversation, a.text ?? '', [], undefined, rich)
+          if (leaks.length > 0) refuse('close_approval', leaks)
+          m = await facade.close(a.conversation, a.id, a.text, rich, null)
+        } else {
+          m = await facade.close(a.conversation, a.id, a.text, rich)
+        }
       }
-      const m = await facade.close(a.conversation, a.id, a.text, rich)
       const status: ApiApprovalStatus = { conversation: m.conversation, id: m.id, approval: m.approval ?? { options: [] } }
       return status
     }),

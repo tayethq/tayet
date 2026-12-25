@@ -53,7 +53,7 @@ describe.skipIf(!SYNAPSE)('ACL send to an unknown encrypted channel (integration
   const events: DomainEvent[] = []
 
   beforeAll(async () => {
-    const [snd, own] = await freshUsers(['unk', 'uno'])
+    const [snd, own] = await freshUsers(['unk', 'uno'], { oidc: ['uno'] })
     senderToken = snd.token
     sender = createAcl({ mode: 'strict', telemetry: noopTelemetry, serverUrl: HOMESERVER })
     await sender.connect(snd.token as Parameters<Acl['connect']>[0])

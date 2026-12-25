@@ -115,8 +115,8 @@ describe('a single-answer card with a list', () => {
     }
     expect(onAnswer).not.toHaveBeenCalled()
     expect(g.querySelector('.approval__slot')?.getAttribute('aria-live')).toBeNull()
-    // §41.1 item 5: under the options.
-    expect(line.previousElementSibling?.classList.contains('approval__slot')).toBe(true)
+    expect(line.parentElement).toBe(g.querySelector('.approval__slot'))
+    expect(line.previousElementSibling).toBe(g.querySelector('.approval__options'))
     expect(findProtocolLeaksInText(r.container.innerHTML)).toEqual([])
   })
 
@@ -138,7 +138,8 @@ describe('a single-answer card with a list', () => {
     for (const state of [{ kind: 'sending', option: 'approve' }, { kind: 'failed', option: 'approve' }] as const) {
       const g = group(mount(card(state, [ME.id, RAFA.id]), () => {}))
       expect(who(g)?.textContent).toBe(fill(copy.approval.whoMany, { names: 'você e Rafael Souza' }))
-      expect(who(g)?.previousElementSibling?.querySelector('.approval__footer')).not.toBeNull()
+      expect(who(g)?.parentElement).toBe(g.querySelector('.approval__slot'))
+      expect(who(g)?.previousElementSibling).toBe(g.querySelector('.approval__footer'))
       cleanup()
     }
   })

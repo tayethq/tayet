@@ -1,16 +1,17 @@
-// Config do agente de custódia — env-only, SEM defaults de produção embutidos (o
-// wiring de cada ambiente decide; o dev-stack injeta os seus no compose). Fail-closed
-// por construção: QUALQUER item ausente ou malformado derruba o boot antes de tocar
-// rede ou disco — em particular AGENT_STORAGE_KEY, sem a qual o crypto store nasceria
-// EM CLARO em disco (achado S2.1: `storageKey` é o único knob de cifra do store; a
-// identidade do guardião não fica em claro at rest).
+// Custody agent config: env-only, with NO built-in production defaults (each environment's
+// wiring decides; the dev-stack injects its own in the compose file). Fail-closed by
+// construction: ANY missing or malformed item brings the boot down before touching network or
+// disk. In particular AGENT_STORAGE_KEY: `storageKey` is the key this agent uses to encrypt
+// the crypto store. Without it, and without the SDK's password alternative (`storagePassword`),
+// which this agent does not use, the store would be born IN CLEARTEXT on disk; the guardian's
+// identity is never in cleartext at rest.
 
 export interface AgentConfig {
   hsUrl: string
   tokenFile: string
   escrowUrl: string
-  // 32 bytes exatos (contrato do initRustCrypto — S2.1); decodificada aqui para o
-  // erro aparecer no boot, não dentro do wasm.
+  // Exactly 32 bytes (the initRustCrypto contract); decoded here so that the error shows up
+  // at boot, not inside the wasm.
   storageKey: Uint8Array
   storeDir: string
 }
@@ -23,8 +24,8 @@ function envOrThrow(env: Record<string, string | undefined>, name: string): stri
 
 export function loadConfig(env: Record<string, string | undefined>): AgentConfig {
   const rawKey = envOrThrow(env, 'AGENT_STORAGE_KEY')
-  // Mesma validação de base64 do escrow (parseSecret): Buffer.from é leniente demais
-  // para um item fail-closed.
+  // Same base64 validation as the escrow (parseSecret): Buffer.from is too lenient for a
+  // fail-closed item.
   if (rawKey.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(rawKey)) {
     throw new Error('AGENT_STORAGE_KEY: not valid base64')
   }

@@ -82,7 +82,7 @@ describe.skipIf(!UP)('device notifications and marked room rules: ACL ↔ real s
   })
 
   it('1 and 3: direct and group carry the marked rule on both sides, a private channel does not; a converted group loses it', async () => {
-    const [a, b, c] = await freshUsers(['pra', 'prb', 'prc'])
+    const [a, b, c] = await freshUsers(['pra', 'prb', 'prc'], { oidc: ['pra'] })
     const mxidB = await whoami(b.token)
     const mxidC = await whoami(c.token)
     const alice = session()
@@ -91,7 +91,7 @@ describe.skipIf(!UP)('device notifications and marked room rules: ACL ↔ real s
     await connect(bob, b.token)
     const dm = await alice.openDirectMessage(mxidB as UserId)
     const group = await alice.openGroupConversation([mxidB, mxidC] as UserId[])
-    const channel = await alice.createChannel({ name: 'Push rules channel', kind: 'private', members: [mxidB as UserId] })
+    const channel = await alice.createChannel({ name: `Push rules channel ${a.name}`, kind: 'private', members: [mxidB as UserId] })
     for (const id of [dm, group, channel]) await until('B is in the room', channelOf(bob, id))
 
     await markIs(a.token, String(dm), 'direct', 'A: direct rule')
@@ -102,7 +102,7 @@ describe.skipIf(!UP)('device notifications and marked room rules: ACL ↔ real s
     expect(await markOn(a.token, String(channel))).toBeNull()
     expect(await markOn(b.token, String(channel))).toBeNull()
 
-    await alice.convertToChannel(group, 'Converted')
+    await alice.convertToChannel(group, `Converted ${a.name}`)
     await markIs(a.token, String(group), null, 'A: the converted group lost its rule')
     await markIs(b.token, String(group), null, 'B: the converted group lost its rule')
   }, 240_000)
@@ -118,14 +118,14 @@ describe.skipIf(!UP)('device notifications and marked room rules: ACL ↔ real s
   }, 180_000)
 
   it('4, 5 and 6: enable, a message per kind of room, enable again, disable, and signOut', async () => {
-    const [p, q] = await freshUsers(['prp', 'prq'])
+    const [p, q] = await freshUsers(['prp', 'prq'], { oidc: ['prp'] })
     const mxidQ = await whoami(q.token)
     const pat = session()
     const quinn = session()
     await connect(pat, p.token)
     await connect(quinn, q.token)
     const dm = await pat.openDirectMessage(mxidQ as UserId)
-    const channel = await pat.createChannel({ name: 'Push quiet channel', kind: 'private', members: [mxidQ as UserId] })
+    const channel = await pat.createChannel({ name: `Push quiet channel ${p.name}`, kind: 'private', members: [mxidQ as UserId] })
     for (const id of [dm, channel]) await until('Q is in the room', channelOf(quinn, id))
     await markIs(p.token, String(dm), 'direct', 'P: direct rule')
 

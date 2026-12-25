@@ -1,3 +1,4 @@
+import { withNames } from './support/names-fake'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createClient, type MatrixClient } from 'matrix-js-sdk'
 
@@ -73,6 +74,7 @@ describe('F2: the deadline is on the session client only', () => {
     vi.useFakeTimers()
     const gateway = makeGateway()
     ;(gateway as unknown as { client: unknown }).client = await realClient()
+    withNames(gateway)
     let failure: unknown
     const verb = gateway.createChannel({ name: 'novo', kind: 'public' }).catch((e: unknown) => (failure = e))
     await vi.advanceTimersByTimeAsync(SESSION_HTTP_TIMEOUT_MS - 1)

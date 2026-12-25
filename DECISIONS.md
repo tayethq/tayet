@@ -124,6 +124,7 @@ The documents themselves live in the private development repository.
 - PLANO-AGENTES
 - PLANO-BOOT-STORE-ORFAO
 - PLANO-CAPACIDADE
+- PLANO-CARTAO
 - PLANO-CI-INTEGRACAO
 - PLANO-COMPOSER
 - PLANO-CONVERSAS
@@ -160,4 +161,4 @@ The documents themselves live in the private development repository.
 
 ---
 
-108 architecture decision records, 37 plans, tree 4bb5d8810338e571dbdc57a540723bb746a53cef.
+108 architecture decision records, 38 plans, tree 572b458127379ac708beb50909bc6592a375c9fe.

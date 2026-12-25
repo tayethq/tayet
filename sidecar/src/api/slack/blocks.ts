@@ -1,7 +1,10 @@
 // Block Kit → the product's rich text (PLANO-AGENTES §0.3.1 S4.3, §0.3.12 item 11). `blocks` are read when
 // the call has no `text`, or when they hold a `markdown` block (then the blocks win over the `text`); with
 // `text` and no `markdown` block, the text wins (the `actions` block of a card is the exception, A3-4).
-// Blocks are never returned on a read. One function per block type:
+// This is the content of a TEXT message or request. A call with a structured block (a `section` with `fields`, an
+// `alert`, a `container`, a `plan`, a `task_card`) becomes a card in slack/card-blocks.ts, which reads each text
+// with the functions below; only a card's `details` and `output` keep the levels of a list (`nested`).
+// One function per block type:
 // - `section` (`text` and `fields`), `context` (texts; images as `[imagem: alt]`), `header` (strong),
 //   `image` (`[imagem: alt]` + its link) and `rich_text` (1:1: sections, lists, preformatted, quotes);
 // - `markdown`: its `text` as standard Markdown, rendered by the same converter as the local API's
@@ -28,7 +31,7 @@ export interface BlockResolve extends MrkdwnResolve {
 }
 
 type Obj = Record<string, unknown>
-interface Piece {
+export interface Piece {
   doc: RichBlock[]
   mentions: string[]
 }
@@ -46,7 +49,7 @@ function fromMrkdwn(source: string, resolve: BlockResolve): Piece {
 const plainPiece = (text: string): Piece => ({ doc: text === '' ? [] : [{ t: 'p', children: [{ t: 'text', text }] }], mentions: [] })
 
 // A text object: `mrkdwn` is parsed, `plain_text` is taken as is.
-function textPiece(v: unknown, resolve: BlockResolve): Piece {
+export function textPiece(v: unknown, resolve: BlockResolve): Piece {
   const t = obj(v)
   if (t === undefined) return { doc: [], mentions: [] }
   return t.type === 'plain_text' ? plainPiece(string(t.text)) : fromMrkdwn(string(t.text), resolve)
@@ -132,20 +135,52 @@ function richInline(elements: unknown[], resolve: BlockResolve, mentions: string
   return out
 }
 
-function richText(block: Obj, resolve: BlockResolve): Piece {
+type RichList = Extract<RichBlock, { t: 'ul' | 'ol' }>
+
+interface OpenList {
+  list: RichList
+  indent: number
+}
+
+// A list at its `indent`: inside the last item of the nearest list above it. After a deeper one, the same level
+// and kind goes on with the list that was open there; two lists of one level side by side stay two lists.
+function nestList(doc: RichBlock[], open: OpenList[], list: RichList, indent: number): void {
+  if (list.items.length === 0) return
+  const before = open.length
+  while ((open.at(-1)?.indent ?? -1) > indent) open.pop()
+  const top = open.at(-1)
+  if (top?.indent === indent) {
+    if (open.length < before && top.list.t === list.t) {
+      top.list.items.push(...list.items)
+      return
+    }
+    open.pop()
+  }
+  const into = open.at(-1)?.list.items.at(-1) ?? doc
+  into.push(list)
+  open.push({ list, indent })
+}
+
+// `nested`: the levels of a list (`indent`) are kept; without it every list is a block of its own.
+export function richText(block: Obj, resolve: BlockResolve, nested = false): Piece {
   const mentions: string[] = []
   const doc: RichBlock[] = []
+  // The lists open now, the outermost first (`nested`).
+  const open: OpenList[] = []
   const section = (e: Obj): RichBlock => ({ t: 'p', children: richInline(arr(e.elements), resolve, mentions) })
   for (const raw of arr(block.elements)) {
     const e = obj(raw)
     if (e === undefined) continue
+    if (e.type !== 'rich_text_list') open.length = 0
     switch (e.type) {
       case 'rich_text_section':
         doc.push(section(e))
         break
       case 'rich_text_list': {
         const items = arr(e.elements).flatMap((x) => (obj(x) !== undefined ? [[section(obj(x) as Obj)]] : []))
-        doc.push(e.style === 'ordered' ? { t: 'ol', items } : { t: 'ul', items })
+        const list: RichList = e.style === 'ordered' ? { t: 'ol', items } : { t: 'ul', items }
+        if (nested) nestList(doc, open, list, typeof e.indent === 'number' ? e.indent : 0)
+        else doc.push(list)
         break
       }
       case 'rich_text_preformatted':
@@ -196,7 +231,7 @@ function markdownTokens(source: string, resolve: BlockResolve, mentions: string[
     .join('\n')
 }
 
-function markdownBlock(block: Obj, resolve: BlockResolve): Piece {
+export function markdownBlock(block: Obj, resolve: BlockResolve): Piece {
   const source = string(block.text)
   if (source.trim() === '') return { doc: [], mentions: [] }
   const mentions: string[] = []

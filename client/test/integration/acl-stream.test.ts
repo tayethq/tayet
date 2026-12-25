@@ -143,7 +143,7 @@ describe.skipIf(!SYNAPSE)('deleteMessage takes the edits along (integration)', (
   const otherEvents: DomainEvent[] = []
 
   beforeAll(async () => {
-    const [meUser, otherUser] = await freshUsers(['dlm', 'dlo'])
+    const [meUser, otherUser] = await freshUsers(['dlm', 'dlo'], { oidc: ['dlm'] })
     meToken = meUser.token
     otherToken = otherUser.token
     me = createAcl({ mode: 'strict', telemetry: noopTelemetry, serverUrl: HOMESERVER })

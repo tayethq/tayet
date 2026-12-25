@@ -1,27 +1,29 @@
-// A5/A6 (PLANO-CRIPTO-COBERTURA PR-3.1): fila de joins do auto-join (F2), serializada e
-// sem livelock. Fatos medidos na PR-4 (§8.4) que fixam o desenho:
-//   · o Ratelimiter do Synapse conta attempts REJEITADOS — retry cego (~2/s) escala o
-//     próprio retry_after (87 s medidos) e trava a sala por horas; restart não cura;
-//   · a fila starvava atrás das travadas — 6 salas novas sem attempt NENHUM enquanto
-//     4 zumbis ciclavam.
-// Daí os quatro invariantes deste módulo:
-//   · UM join em voo por vez (serialização), mas NUNCA head-of-line: sala reagendada
-//     sai da frente e a próxima elegível tenta no MESMO tick;
-//   · 429 honra o retry_after_ms do servidor + margem — attempt rejeitado nunca é
-//     re-martelado dentro da janela que o próprio servidor pediu;
-//   · desistir ≠ atrasar: após N attempts a sala ganha sinal escalado `join-stalled`
-//     e SEGUE em cadência baixa (abandonar join = abandonar cobertura — o depósito
-//     exige o join, F2/F10). Só sala MORTA é desistida (A6): sem membro local `join`
-//     o Synapse classifica o join como remoto e ele NUNCA completa num servidor único
-//     — a desistência vira sinal `room-dead`, e as sessões dela são puladas no loop
-//     de custódia (roomDead — material irrecuperável POR DESENHO);
-//   · `joined` sem transição no SDK não re-enfileira: `/join` é idempotente no servidor
-//     (200 sem evento novo, logo nenhum /sync corrige o `invite` local) e o laço de 26/Out
-//     (#248, §8.60) rodava a cada tick. A sala espera a confirmação em `awaitingSync`;
-//     sem ela até JOIN_CONFIRM_TIMEOUT_MS, sinal `join-unconfirmed` e cadência de stall.
+// Join queue of the auto-join (the custody account must join: the addressed snapshot needs the
+// room state, and an invite only sees stripped state), serialized and free of livelock.
+// Measured facts that fix the design:
+//   · Synapse's Ratelimiter counts REJECTED attempts: a blind retry (~2/s) escalates its own
+//     retry_after (87 s measured) and locks the room for hours; a restart does not cure it;
+//   · the queue starved behind the locked rooms: 6 new rooms with NO attempt at all while
+//     4 zombies cycled.
+// Hence the four invariants of this module:
+//   · ONE join in flight at a time (serialization), but NEVER head-of-line: a rescheduled
+//     room leaves the front and the next eligible one tries in the SAME tick;
+//   · a 429 honors the server's retry_after_ms + margin: a rejected attempt is never
+//     hammered again inside the window the server itself asked for;
+//   · giving up ≠ delaying: after N attempts the room gets the escalated signal `join-stalled`
+//     and CONTINUES at a low cadence (abandoning the join = abandoning coverage, since the
+//     deposit requires the join). Only a DEAD room is given up on: without a local `join`
+//     member Synapse classifies the join as remote and it NEVER completes on a single server.
+//     Giving up becomes the `room-dead` signal, and the room's sessions are skipped in the
+//     custody loop (roomDead: material unrecoverable BY DESIGN);
+//   · `joined` without a transition in the SDK does not re-enqueue: `/join` is idempotent on
+//     the server (200 without a new event, so no /sync corrects the local `invite`), and
+//     re-enqueueing once looped on every tick. The room waits for confirmation in
+//     `awaitingSync`; without it by JOIN_CONFIRM_TIMEOUT_MS, `join-unconfirmed` signal and the
+//     stall cadence.
 //
-// Puro de I/O por portas injetadas, como o custody-loop: a classificação do erro do
-// SDK (429/404) fica no wiring (main.ts); as units provam a fila com fakes.
+// Free of I/O through injected ports, like custody-loop: classifying the SDK error (429/404)
+// stays in the wiring (main.ts); the unit tests prove the queue with fakes.
 
 export type JoinOutcome =
   | { kind: 'joined' }
@@ -30,17 +32,17 @@ export type JoinOutcome =
   | { kind: 'error'; message: string }
 
 export interface JoinPorts {
-  // Salas onde a minha membership corrente é `invite` (fonte: sync do SDK).
+  // Rooms where my current membership is `invite` (source: the SDK's sync).
   invitedRooms(): string[]
-  // UM attempt de join, já classificado pelo wiring. Nunca rejeita.
+  // ONE join attempt, already classified by the wiring. Never rejects.
   attemptJoin(roomId: string): Promise<JoinOutcome>
-  // A6: rejeita o convite da sala morta (POST /leave — provado 200 mesmo sem membro
-  // local `join`, sonda §0). Sem o reject o convite morto persiste no servidor: o set
-  // `dead` é em memória, TODO restart re-enfileira o backlog inteiro e re-paga o
-  // orçamento rc_joins.remote (0.01/s!) — acúmulo medido no fecho desta fatia, com a
-  // sala morta NOVA starvada atrás de retry_after de ~90 s dos zumbis antigos.
+  // Rejects the dead room's invite (POST /leave: confirmed 200 even without a local `join`
+  // member). Without the reject the dead invite persists on the server: the `dead` set is in
+  // memory, so EVERY restart re-enqueues the whole backlog and pays the rc_joins.remote budget
+  // again (0.01/s!). That buildup was measured, with the NEW dead room starved behind the
+  // ~90 s retry_after of the old zombies.
   rejectInvite(roomId: string): Promise<void>
-  // Membership corrente da sala no SDK (null = sala desconhecida) — a confirmação do join.
+  // Current membership of the room in the SDK (null = unknown room): the join's confirmation.
   myMembership(roomId: string): string | null
   log(line: Record<string, unknown>): void
   now(): number
@@ -48,9 +50,9 @@ export interface JoinPorts {
 
 export interface JoinQueueState {
   queue: Map<string, { attempts: number; nextAttemptTs: number }>
-  // Salas desistidas (A6) — o loop de custódia consulta isto para pular as sessões.
+  // Rooms given up on: the custody loop consults this to skip their sessions.
   dead: Set<string>
-  // Salas com `joined` cujo SDK ainda não saiu de `invite` — fora da fila até confirmar.
+  // Rooms with `joined` whose SDK has not left `invite` yet: out of the queue until confirmed.
   awaitingSync: Map<string, { joinedAt: number }>
 }
 
@@ -58,15 +60,15 @@ export function newJoinQueueState(): JoinQueueState {
   return { queue: new Map(), dead: new Set(), awaitingSync: new Map() }
 }
 
-// Margem sobre o retry_after_ms do servidor: o limiter conta attempts rejeitados, então
-// chegar 1 ms cedo re-trava a sala — a margem compra a folga do relógio/rede.
+// Margin over the server's retry_after_ms: the limiter counts rejected attempts, so arriving
+// 1 ms early locks the room again. The margin buys the clock/network slack.
 export const JOIN_RETRY_MARGIN_MS = 1_000
-// 429 sem retry_after_ms no corpo (não deveria acontecer no Synapse; defesa): espera fixa.
+// 429 without retry_after_ms in the body (should not happen on Synapse; defense): fixed wait.
 export const JOIN_DEFAULT_RETRY_MS = 5_000
-// Sinal escalado após N attempts sem sucesso — a partir daí a cadência cai.
+// Escalated signal after N attempts without success: from there on the cadence drops.
 export const JOIN_STALL_ATTEMPTS = 8
 export const JOIN_STALLED_CADENCE_MS = 5 * 60_000
-// Espera máxima pela transição `invite` → outra no SDK depois de um `joined`.
+// Maximum wait for the `invite` → other transition in the SDK after a `joined`.
 export const JOIN_CONFIRM_TIMEOUT_MS = 5 * 60_000
 const JOIN_BACKOFF_BASE_MS = 2_000
 const JOIN_BACKOFF_MAX_MS = 60_000
@@ -79,8 +81,8 @@ export async function joinTick(ports: JoinPorts, state: JoinQueueState): Promise
     }
     const waitedMs = ports.now() - joinedAt
     if (waitedMs < JOIN_CONFIRM_TIMEOUT_MS) continue
-    // O servidor aceitou e o SDK nunca viu: re-tentar em 3 s é o laço. Volta à fila já na
-    // contagem de stall — o próximo attempt só depois da cadência baixa.
+    // The server accepted and the SDK never saw it: retrying in 3 s is the loop. Back to the
+    // queue already at the stall count, with the next attempt only after the low cadence.
     state.awaitingSync.delete(roomId)
     ports.log({ evt: 'join-unconfirmed', roomId, waitedMs })
     state.queue.set(roomId, {
@@ -95,8 +97,8 @@ export async function joinTick(ports: JoinPorts, state: JoinQueueState): Promise
   }
   for (const [roomId, entry] of state.queue) {
     if (ports.now() < entry.nextAttemptTs) continue
-    // Serializado por construção: um await por vez, na ordem da fila. Sala reagendada
-    // (nextAttemptTs futuro) é pulada pelo guard acima — zero head-of-line.
+    // Serialized by construction: one await at a time, in queue order. A rescheduled room
+    // (future nextAttemptTs) is skipped by the guard above: zero head-of-line.
     const outcome = await ports.attemptJoin(roomId)
     entry.attempts += 1
     if (outcome.kind === 'joined') {
@@ -113,8 +115,8 @@ export async function joinTick(ports: JoinPorts, state: JoinQueueState): Promise
         await ports.rejectInvite(roomId)
         ports.log({ evt: 'invite-rejected', roomId })
       } catch (err) {
-        // Best-effort: a sala já está em `dead` (este processo não re-tenta); num
-        // restart o ciclo 404→reject re-tenta o descarte do convite.
+        // Best-effort: the room is already in `dead` (this process does not retry); on a
+        // restart the 404→reject cycle retries discarding the invite.
         ports.log({ evt: 'invite-reject-failed', roomId, message: String(err) })
       }
       continue
@@ -133,7 +135,7 @@ export async function joinTick(ports: JoinPorts, state: JoinQueueState): Promise
       ports.log({ evt: 'join-error', roomId, attempt: entry.attempts, message: outcome.message })
     }
     if (entry.attempts >= JOIN_STALL_ATTEMPTS) {
-      // Cadência baixa NUNCA encurta a janela pedida pelo servidor — max, não override.
+      // The low cadence NEVER shortens the window the server asked for: max, not override.
       delayMs = Math.max(delayMs, JOIN_STALLED_CADENCE_MS)
       ports.log({ evt: 'join-stalled', roomId, attempts: entry.attempts, nextAttemptInMs: delayMs })
     }

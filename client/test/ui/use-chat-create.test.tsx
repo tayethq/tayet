@@ -183,6 +183,25 @@ describe('useChat — creation seam (Track U/U3, ADR-029)', () => {
     await waitFor(() => expect(result.current.selectedId).toBe(newId))
   })
 
+  it.each([true, false])('createChannel can resolve after channel.added (wanted: %s)', async (wanted) => {
+    const id = cid('!early:tayet.local')
+    const emitRef: { emit?: (e: DomainEvent) => void } = {}
+    let finish!: (id: ChannelId) => void
+    const response = new Promise<ChannelId>((resolve) => { finish = resolve })
+    const acl = fakeAcl({ createChannel: () => response, emitRef })
+    const { result } = renderHook(() => useChat(acl))
+    await waitFor(() => expect(result.current.channels.length).toBe(2))
+
+    const creation = result.current.createChannel({ name: 'early', kind: 'public' }, () => wanted)
+    act(() => emitRef.emit?.({ t: 'channel.added', channel: { ...chA, id, name: '#early' } }))
+    expect(result.current.selectedId).not.toBe(id)
+    await act(async () => {
+      finish(id)
+      await creation
+    })
+    expect(result.current.selectedId === id).toBe(wanted)
+  })
+
   it('(iii) openDirectMessage for an already-present DM selects immediately (no channel.added)', async () => {
     const emitRef: { emit?: (e: DomainEvent) => void } = {}
     const opened = vi.fn(async () => chDm.id) // returns a DM already in `channels`

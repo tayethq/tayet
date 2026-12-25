@@ -1,4 +1,5 @@
 import { Fragment, type ReactNode } from 'react'
+import { LinkedText, MessageLink } from './LinkedText'
 import { PersonMention } from './PersonMention'
 import type { RichDoc, RichBlock, RichInline } from '@tayet/client'
 
@@ -11,9 +12,9 @@ import type { RichDoc, RichBlock, RichInline } from '@tayet/client'
 // and outbound hrefs, but the renderer is the last line — a link node from any source is re-checked.
 const SAFE_HREF = /^(https?:|mailto:)/i
 
-type MentionRenderer = (node: Extract<RichInline, { group: unknown }>, key: number) => ReactNode
+export type MentionRenderer = (node: Extract<RichInline, { group: unknown }>, key: number) => ReactNode
 
-function renderInline(nodes: RichInline[], mention?: MentionRenderer): ReactNode {
+function renderInline(nodes: RichInline[], mention?: MentionRenderer, insideLink = false): ReactNode {
   return nodes.map((n, i) => {
     switch (n.t) {
       case 'text':
@@ -22,18 +23,18 @@ function renderInline(nodes: RichInline[], mention?: MentionRenderer): ReactNode
           <Fragment key={i}>
             {n.text.split('\n').map((line, j, arr) => (
               <Fragment key={j}>
-                {line}
+                {insideLink ? line : <LinkedText text={line} />}
                 {j < arr.length - 1 && <br />}
               </Fragment>
             ))}
           </Fragment>
         )
       case 'strong':
-        return <strong key={i}>{renderInline(n.children, mention)}</strong>
+        return <strong key={i}>{renderInline(n.children, mention, insideLink)}</strong>
       case 'em':
-        return <em key={i}>{renderInline(n.children, mention)}</em>
+        return <em key={i}>{renderInline(n.children, mention, insideLink)}</em>
       case 'strike':
-        return <del key={i}>{renderInline(n.children, mention)}</del>
+        return <del key={i}>{renderInline(n.children, mention, insideLink)}</del>
       case 'code':
         return (
           <code key={i} className="rich__code">
@@ -44,16 +45,16 @@ function renderInline(nodes: RichInline[], mention?: MentionRenderer): ReactNode
         if ('ref' in n) return <PersonMention key={i} label={n.label} />
         return mention ? mention(n, i) : <Fragment key={i}>@{n.handle}</Fragment>
       case 'link': {
-        const inner = renderInline(n.children, mention)
-        if (!SAFE_HREF.test(n.href.trim())) return <Fragment key={i}>{inner}</Fragment>
-        return (
-          <a key={i} href={n.href} target="_blank" rel="noopener noreferrer nofollow">
-            {inner}
-          </a>
-        )
+        const inner = renderInline(n.children, mention, true)
+        if (insideLink || !SAFE_HREF.test(n.href.trim())) return <Fragment key={i}>{inner}</Fragment>
+        return <MessageLink key={i} href={n.href}>{inner}</MessageLink>
       }
     }
   })
+}
+
+export function RichInlineText({ nodes, mention }: { nodes: RichInline[]; mention?: MentionRenderer }) {
+  return <>{renderInline(nodes, mention)}</>
 }
 
 function renderBlock(block: RichBlock, key: number, mention?: MentionRenderer): ReactNode {

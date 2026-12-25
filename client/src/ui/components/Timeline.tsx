@@ -2,15 +2,20 @@ import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type A
 import { flushSync } from 'react-dom'
 import type { AgentColor, Message, MessageBody, MessageId, Presence, RichDoc, User, UserId } from '@tayet/client'
 import { QuickReact, Reactions } from './Reactions'
-import { RichText } from './RichText'
+import { RichText, type MentionRenderer } from './RichText'
+import { CardBlocks, StructuredCard } from './CardBlocks'
+import { cardView } from '../card-view'
+import { CardToggleContext } from '../card-interaction'
+import { LinkedText } from './LinkedText'
 import { GroupMention, type GroupMentionContext } from './GroupMention'
 import { VoicePlayer } from './VoicePlayer'
 import { Avatar, Button, Sweep, type ButtonVariant } from '../primitives'
 import { AgentAvatar } from './AgentAvatar'
 import { resolveAuthor, initialsOf } from '../author'
-import { Reply, Thread, Edit, Trash, Copy, Check, More } from '../icons'
+import { Reply, Thread, Edit, Trash, Copy, Check, More, Retry, Download, File as FileIcon } from '../icons'
 import { useMedia, useLazyMedia } from '../MediaContext'
 import { saveFile } from '../save-file'
+import { fileMeta, shownName } from '../file-card'
 import { OpenImageContext } from './ImageViewer'
 import { RichComposer } from '../composer/RichComposer'
 import { richDocToHTML, escapeToParagraph } from '../composer/rich-to-html'
@@ -109,6 +114,7 @@ export function excerptOf(body: MessageBody): string {
   switch (body.kind) {
     // ADR-091: a card is quoted by the text of its request.
     case 'text':
+    case 'card':
     case 'approval': {
       const flat = body.text.replace(/\s+/g, ' ').trim()
       return flat.length > 80 ? `${flat.slice(0, 79)}${GLYPH.ellipsis}` : flat
@@ -195,62 +201,98 @@ function ImageBody({ body, onOpen }: { body: Extract<MessageBody, { kind: 'image
   )
 }
 
-// File body (PLANO-MOBILE §0.14 V2 b, V3 a; manifest workspace.md §23.3 item 12): nothing is fetched on render.
-// The click or the tap starts the download; when it lands the product saves it under the file's name and the
-// link is ready, so a second click saves at once, without fetching again, while the row is mounted. Waiting
-// and failure are distinct on screen — a neutral "downloading" indicator vs. a failure line with a retry. The
-// focus that was on the link (or the retry) follows to the link, or to the retry on a failure.
+// File body (PLANO-MOBILE §0.14 V2 b, V3 a; the card of workspace.md §58.1 items 5 and 6): nothing is fetched on
+// render. The click or the tap starts the download; when it lands the product saves it under the file's original
+// name and the link is ready, so a second click saves at once, without fetching again, while the row is mounted.
+// At rest and ready the whole card is the link; downloading and failed there is none. When the download ends, the
+// focus that was on the link (or the retry) comes back to the card, unless it went somewhere else meanwhile (TF5).
 function FileBody({ body }: { body: Extract<MessageBody, { kind: 'file' }> }) {
   const media = useLazyMedia(body.media, (url) => saveFile(url, body.name))
+  const metaId = useId()
   const linkRef = useRef<HTMLAnchorElement>(null)
-  const failRef = useRef<HTMLSpanElement>(null)
+  const retryRef = useRef<HTMLButtonElement>(null)
   const focused = useRef(false)
   useEffect(() => {
     if (!focused.current || media.status === 'loading') return
     focused.current = false
-    if (media.status === 'failed') failRef.current?.querySelector('button')?.focus()
+    if (document.activeElement !== null && document.activeElement !== document.body) return
+    if (media.status === 'failed') retryRef.current?.focus()
     else linkRef.current?.focus()
   }, [media.status])
   const start = (el: HTMLElement): void => {
     focused.current = document.activeElement === el
     media.start()
   }
+  const name = shownName(body.name)
+  const face = (meta: ReactNode): ReactNode => (
+    <>
+      <span className="file-card__tile">
+        <FileIcon />
+      </span>
+      <span className="file-card__text">
+        <span className="file-card__name" title={name}>
+          {name}
+        </span>
+        {meta}
+      </span>
+    </>
+  )
   if (media.status === 'idle' || (media.status === 'ready' && media.url)) {
     return (
       <a
-        className="message__file"
+        className="file-card"
         ref={linkRef}
         href={media.url ?? '#'}
         download={media.url ? body.name : undefined}
+        aria-label={t('timeline.fileDownload', { name })}
+        aria-describedby={metaId}
         onClick={(e) => {
           if (media.url) return
           e.preventDefault()
           start(e.currentTarget)
         }}
       >
-        {GLYPH.file} {body.name}
+        {face(
+          <span className="file-card__meta" id={metaId}>
+            <span className="file-card__line">{fileMeta(body.name, body.size)}</span>
+          </span>,
+        )}
+        <span className="file-card__download">
+          <Download />
+        </span>
       </a>
     )
   }
+  if (media.status === 'failed') {
+    return (
+      <div className="file-card">
+        {face(
+          <span className="file-card__meta file-card__meta--failed" role="alert">
+            <span className="file-card__line">{t('timeline.downloadFailed')}</span>
+          </span>,
+        )}
+        <button
+          type="button"
+          className="file-card__retry"
+          ref={retryRef}
+          aria-label={t('timeline.retry')}
+          title={t('timeline.retry')}
+          onClick={(e) => start(e.currentTarget)}
+        >
+          <Retry />
+        </button>
+      </div>
+    )
+  }
   return (
-    <span className={`message__body message__file-state message__file-state--${media.status}`}>
-      <span className="message__file-name">
-        {GLYPH.file} {body.name}
-      </span>{' '}
-      {media.status === 'failed' ? (
-        <span className="message__file-status" ref={failRef}>
-          <span className="message__status message__status--failed">{t('timeline.downloadFailed')}</span>
-          <Button variant="danger" size="gestao" className="message__retry" onClick={(e) => start(e.currentTarget)}>
-            {t('timeline.retry')}
-          </Button>
-        </span>
-      ) : (
-        <span className="message__status">
+    <div className="file-card">
+      {face(
+        <span className="file-card__meta" role="status">
           <span className="message__spinner" aria-hidden="true" />
-          {t('timeline.downloading')}
-        </span>
+          <span className="file-card__line">{t('timeline.downloading')}</span>
+        </span>,
       )}
-    </span>
+    </div>
   )
 }
 
@@ -352,6 +394,7 @@ export function ApprovalCard({
   const groupRef = useRef<HTMLDivElement>(null)
   const [engaged, setEngaged] = useState(false)
   const state = body.state
+  const view = cardView(body.blocks)
   const answer = (option: string): void => {
     if (!onAnswer) return
     // The live region first (its own commit), so the state that follows is announced; then the focus.
@@ -367,6 +410,9 @@ export function ApprovalCard({
   const outside = answerers !== undefined && (selfId === undefined || !answerers.includes(selfId))
   const singleOpen = state.kind === 'open' || state.kind === 'sending' || state.kind === 'failed'
   const who = answerers !== undefined ? answerersLine(answerers, selfId, usersById) : undefined
+  const changed = body.changedAt !== undefined
+    ? <span className="approval__changed">{t('approval.changed', { time: timeOf(body.changedAt) })}</span>
+    : undefined
   let footer
   switch (state.kind) {
     case 'open':
@@ -436,27 +482,29 @@ export function ApprovalCard({
           selfId={selfId}
           onAnswer={onAnswer ? answer : undefined}
           who={who !== undefined ? { id: whoId, text: who, outside } : undefined}
+          changed={changed}
         />
       )
       break
   }
   return (
-    <div className="approval" role="group" aria-labelledby={labelId} ref={groupRef} tabIndex={-1}>
+    <div className="approval" role="group" ref={groupRef} tabIndex={-1}
+      aria-label={view?.title !== undefined ? t('approval.titled', { title: view.title }) : undefined}
+      aria-labelledby={view?.title === undefined ? labelId : undefined}>
       {origin}
       <span className="approval__label" id={labelId}>
         {t('approval.title')}
       </span>
-      {body.request ? <RichText doc={body.request} /> : <span className="message__body">{body.text}</span>}
-      <div className="approval__slot" aria-live={engaged ? 'polite' : undefined} aria-atomic={engaged ? true : undefined}>
+      {view && body.blocks
+        ? <CardBlocks view={view} blocks={body.blocks} approval />
+        : body.request ? <RichText doc={body.request} /> : <span className="message__body"><LinkedText text={body.text} /></span>}
+      <div className={view ? 'approval__slot approval__slot--blocks' : 'approval__slot'}
+        aria-live={engaged ? 'polite' : undefined} aria-atomic={engaged ? true : undefined}>
         {footer}
+        {singleOpen && who !== undefined && <span className="approval__who" id={whoId}>{who}</span>}
+        {singleOpen && changed}
         {formReply && <span className="approval__form-reply">{formReplyLine(formReply, usersById, selfId)}</span>}
       </div>
-      {/* §41.1 item 5: under the options, or under "Enviando…" / "Não enviado" — the card is still open. */}
-      {who !== undefined && singleOpen && (
-        <span className="approval__who" id={whoId}>
-          {who}
-        </span>
-      )}
     </div>
   )
 }
@@ -477,6 +525,7 @@ function MultiApprovalFooter({
   selfId,
   onAnswer,
   who,
+  changed,
 }: {
   state: MultiState
   options: ApprovalBody['options']
@@ -486,6 +535,7 @@ function MultiApprovalFooter({
   // ADR-121 dec. 9: the line of names of a card that names who may answer it, and whether the viewer is
   // outside its list.
   who?: { id: string; text: string; outside: boolean }
+  changed?: ReactNode
 }) {
   const complete = state.answers.length >= state.needed
   const answeredBySelf = selfId !== undefined && state.answers.some((a) => a.by === selfId)
@@ -503,6 +553,7 @@ function MultiApprovalFooter({
           {who.text}
         </span>
       )}
+      {!state.closed && !complete && changed}
       {lines && (
         <div className="approval__answers">
           {state.answers.map((a) => {
@@ -568,6 +619,7 @@ function formReplyLine(reply: NonNullable<Message['formReply']>, usersById: Reco
 // degradation is never a silent drop). `usersById`/`selfId` only serve the approval card's answer line.
 function MessageBodyView({
   body,
+  authorName,
   usersById = {},
   groupMentions,
   selfId,
@@ -577,6 +629,7 @@ function MessageBodyView({
   onOpenImage,
 }: {
   body: MessageBody
+  authorName: string
   // Opens the viewer from an image's ready thumbnail (§25.2); absent, the thumbnail is not a button.
   onOpenImage?: (thumb: HTMLElement) => void
   usersById?: Record<string, User>
@@ -587,7 +640,14 @@ function MessageBodyView({
   // ADR-093 (Proposto): the message's `/` command — its chip replaces the leading "/nome" (§21.1 item 8).
   command?: Message['command']
 }) {
+  const mention: MentionRenderer = (node, key) => <GroupMention key={key} node={node} context={groupMentions} />
   switch (body.kind) {
+    case 'card': {
+      const view = cardView(body.blocks)
+      return view && body.blocks
+        ? <StructuredCard view={view} blocks={body.blocks} authorName={authorName} mention={mention} />
+        : <span className="message__body"><LinkedText text={body.text} /></span>
+    }
     case 'text': {
       // ADR-012: prefer the structured RichDoc (rendered via JSX, never raw HTML injection); fall
       // back to the plain text when the message carried no formatting.
@@ -596,18 +656,19 @@ function MessageBodyView({
       // run does not (never produced by the composer) renders as it is.
       const prefix = command ? `/${command.name}` : undefined
       const chip = prefix ? <span className="message__command">{prefix}</span> : null
-      if (body.rich) {
-        const rest = prefix ? richWithoutPrefix(body.rich, prefix) : undefined
-        return <RichText doc={rest ?? body.rich} lead={rest ? chip : undefined}
-          mention={(node, key) => <GroupMention key={key} node={node} context={groupMentions} />} />
+      const rich = body.rich
+      if (rich) {
+        const rest = prefix ? richWithoutPrefix(rich, prefix) : undefined
+        return <RichText doc={rest ?? rich} lead={rest ? chip : undefined}
+          mention={mention} />
       }
       return prefix && body.text.startsWith(prefix) ? (
         <span className="message__body">
           {chip}
-          {body.text.slice(prefix.length)}
+          <LinkedText text={body.text.slice(prefix.length)} />
         </span>
       ) : (
-        <span className="message__body">{body.text}</span>
+        <span className="message__body"><LinkedText text={body.text} /></span>
       )
     }
     case 'approval':
@@ -618,7 +679,7 @@ function MessageBodyView({
       if (body.voice && supportsVoicePlayback(body.mimetype)) {
         return <VoicePlayer key={body.media} mediaRef={body.media} durationMs={body.voice.durationMs} />
       }
-      return <FileBody body={body} />
+      return <FileBody key={body.media} body={body} />
     case 'unsupported':
       return <span className="message__body message__body--unsupported">{t('timeline.unsupported')}</span>
     // ADR-015: neutral product placeholder — no technical term ("encrypted", "key", "decrypt"
@@ -900,6 +961,7 @@ export function MessageRow({
     ) : (
       <MessageBodyView
         body={m.body}
+        authorName={author}
         groupMentions={groupMentions}
         usersById={usersById}
         selfId={selfId}
@@ -1357,6 +1419,22 @@ export function Timeline({
   }
   const anchorRef = useRef(anchor)
   anchorRef.current = anchor
+  const toggleResizes = useRef(new WeakMap<Element, number>())
+  const releaseCardAnchor = (line: HTMLButtonElement) => {
+    const group = line.closest('.message__group')
+    const before = group?.getBoundingClientRect().height
+    atBottom.current = false
+    return () => {
+      const el = scrollerRef.current
+      if (!el) return
+      if (group) {
+        const height = group.getBoundingClientRect().height
+        if (height !== before) toggleResizes.current.set(group, height)
+      }
+      lastTop.current = el.scrollTop
+      atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 1
+    }
+  }
   // Before paint, so a new message never flashes above the fold.
   useLayoutEffect(() => anchorRef.current(), [messages, exits])
   // Growth after render (image load, late decrypt, a reaction row) and viewport changes (composer
@@ -1365,7 +1443,16 @@ export function Timeline({
   const observer = useRef<ResizeObserver | null>(null)
   useEffect(() => {
     if (typeof ResizeObserver === 'undefined') return
-    const ro = new ResizeObserver(() => anchorRef.current())
+    const ro = new ResizeObserver((entries) => {
+      // The toggle's resize may arrive after its layout effect has restored the bottom anchor.
+      // Consume those entries and still handle any independent resize in the same delivery.
+      const ownResizes = entries.filter(({ target }) => {
+        const height = toggleResizes.current.get(target)
+        toggleResizes.current.delete(target)
+        return height !== undefined && height === target.getBoundingClientRect().height
+      })
+      if (!entries.length || ownResizes.length !== entries.length) anchorRef.current()
+    })
     observer.current = ro
     return () => {
       ro.disconnect()
@@ -1442,7 +1529,7 @@ export function Timeline({
   const dayCounts = new Map<string, number>()
   let previousDay: string | undefined
 
-  return (
+  const timeline = (
     <div className="timeline" role="log" aria-label={t('timeline.messages')} ref={scrollerRef} onScroll={onScroll}>
       {jumping && (
         <div className="timeline__jump" role="status">
@@ -1518,6 +1605,7 @@ export function Timeline({
       })}
     </div>
   )
+  return <CardToggleContext.Provider value={releaseCardAnchor}>{timeline}</CardToggleContext.Provider>
 }
 
 const voiceSupportByMime = new Map<string, boolean>()

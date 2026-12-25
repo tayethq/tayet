@@ -3,7 +3,8 @@ import { HOMESERVER } from '../test/support/synapse'
 import { CAUE, DINA } from './fixtures/users'
 import { expectNoProtocolLeak } from './support/assertions'
 import { ConsoleLedger, FIRST_LOGIN_404, recognizedSet404 } from './support/console'
-import { AGENTS, APPROVAL, MANAGE } from './support/labels'
+import { AGENTS, APPROVAL, MANAGE, TIMELINE } from './support/labels'
+import { captureChangedApproval } from './support/approval-fidelity'
 import { closeAdmin, openAdmin } from './support/admin'
 import { signIn } from './support/login'
 import { addMember, closePicker, createChannel, deleteSharedRooms, openManage } from './support/rooms'
@@ -24,10 +25,11 @@ test.use({ trace: 'off', video: 'off', screenshot: 'off' })
 
 const suffix = Math.random().toString(36).slice(2, 8)
 const NAME = `Quem responde ${suffix}`
-const CHANNEL = `quem-responde-${suffix}`
+const CHANNEL = `quem-responde-canal-${suffix}`
 const SEEN_MS = 60_000
 // The product's wire names (the E2E never imports the shared package's internals), literal here.
 const APPROVAL_TYPE = 'io.tayet.approval'
+const changedText = () => new RegExp(`^${APPROVAL.changed('\\d{2}:\\d{2}')}$`)
 const RESPONSE_REL = 'io.tayet.response'
 const OPTIONS = [
   { id: 'approve', label: 'Aprovar', style: 'primary' },
@@ -84,11 +86,25 @@ class Agent {
     const body = await this.call<{ joined?: Record<string, unknown> }>(`v3/rooms/${encodeURIComponent(room)}/joined_members`)
     return Object.keys(body.joined ?? {}).find((id) => id.startsWith(`@${username}:`))
   }
-  async card(room: string, text: string, answerers: string[], needed?: number): Promise<string> {
+  private async send(room: string, content: Record<string, unknown>): Promise<string> {
     this.txn += 1
     const path = `v3/rooms/${encodeURIComponent(room)}/send/m.room.message/answerers${this.txn}_${suffix}`
-    const content = { msgtype: APPROVAL_TYPE, body: text, [APPROVAL_TYPE]: { options: OPTIONS, answerers, ...(needed !== undefined && { needed }) } }
     return (await this.call<{ event_id: string }>(path, 'PUT', content)).event_id
+  }
+  card(room: string, text: string, answerers: string[], needed?: number): Promise<string> {
+    return this.send(room, { msgtype: APPROVAL_TYPE, body: text, [APPROVAL_TYPE]: { options: OPTIONS, answerers, ...(needed !== undefined && { needed }) } })
+  }
+  edit(room: string, target: string, text: string, answerers: string[], needed?: number, closed = false): Promise<string> {
+    const content = {
+      msgtype: APPROVAL_TYPE, body: text,
+      [APPROVAL_TYPE]: { options: OPTIONS, answerers, ...(needed !== undefined && { needed }), ...(closed && { closed }) },
+    }
+    return this.send(room, {
+      ...content, body: `* ${text}`, 'm.new_content': content, 'm.relates_to': { rel_type: 'm.replace', event_id: target },
+    })
+  }
+  barrier(room: string, text: string): Promise<string> {
+    return this.send(room, { msgtype: 'm.text', body: text })
   }
   async answers(room: string, anchor: string): Promise<unknown[]> {
     const path = `v1/rooms/${encodeURIComponent(room)}/relations/${encodeURIComponent(anchor)}/${encodeURIComponent(RESPONSE_REL)}?dir=f&limit=100`
@@ -222,8 +238,9 @@ test('a card that names who may answer it: the options of who is outside disable
     })
 
     // Case 5 ("Aguardando você") is agent-answerers.narrow.spec.ts's: the wide window has no such surface.
+    let card2 = ''
     await test.step('6. a card of two answers that names both: after dina answers, her line stands in the options’ place; caue keeps them active', async () => {
-      await agent.card(roomId, ask2, [ids.dina, ids.caue], 2)
+      card2 = await agent.card(roomId, ask2, [ids.dina, ids.caue], 2)
       await expect(who(card(dina, ask2))).toHaveText(APPROVAL.whoMany('você e caue'), { timeout: SEEN_MS })
       await expect(who(card(caue, ask2))).toHaveText(APPROVAL.whoMany('você e dina'), { timeout: SEEN_MS })
       await card(dina, ask2).getByRole('button', { name: 'Aprovar' }).click()
@@ -240,7 +257,29 @@ test('a card that names who may answer it: the options of who is outside disable
       await expect(who(c)).toHaveText(APPROVAL.whoMany('você e dina'))
     })
 
-    await test.step('7. no protocol on either screen', async () => {
+    await test.step('7. the agent changes the open request, then closes it', async () => {
+      const updated = `Assinar o aditivo revisado ${suffix}?`
+      await agent.edit(roomId, card2, updated, [ids.dina, ids.caue], 2)
+      const barrier = `Após a alteração ${suffix}`
+      await agent.barrier(roomId, barrier)
+      await expect(row(caue, barrier)).toBeVisible({ timeout: SEEN_MS })
+      const c = card(caue, updated)
+      const changed = c.locator('.approval__changed')
+      await expect(changed).toHaveText(changedText(), { timeout: SEEN_MS })
+      await expect(optionButtons(c)).toHaveCount(2)
+      for (const button of await optionButtons(c).all()) await expect(button).toBeEnabled()
+      await expect(row(caue, updated).getByText(TIMELINE.edited, { exact: true })).toHaveCount(0)
+      await captureChangedApproval(caue, c, 'wide')
+
+      await agent.edit(roomId, card2, updated, [ids.dina, ids.caue], 2, true)
+      const closedBarrier = `Após o encerramento ${suffix}`
+      await agent.barrier(roomId, closedBarrier)
+      await expect(row(caue, closedBarrier)).toBeVisible({ timeout: SEEN_MS })
+      await expect(c.getByText(APPROVAL.closed)).toBeVisible({ timeout: SEEN_MS })
+      await expect(changed).toHaveCount(0)
+    })
+
+    await test.step('8. no protocol on either screen', async () => {
       await expectNoProtocolLeak(...pages)
     })
 

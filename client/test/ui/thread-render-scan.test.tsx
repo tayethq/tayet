@@ -1,10 +1,15 @@
 // @vitest-environment jsdom
+import { structuredBodies } from '../support/card-blocks'
 import { describe, it, expect, afterEach, vi } from 'vitest'
-import { render, cleanup } from '@testing-library/react'
+import { render, cleanup, fireEvent, act } from '@testing-library/react'
 import { ThreadPanel } from '../../src/ui/components/ThreadPanel'
-import type { Message, User, ChannelId, UserId, MessageId, MediaRef } from '../../src/acl'
+import { MediaProvider } from '../../src/ui/MediaContext'
+import { saveFile } from '../../src/ui/save-file'
+import type { Message, User, ChannelId, UserId, MessageId, MediaRef, ResolvedMedia } from '../../src/acl'
 import { findProtocolLeaksInText } from '@tayet/shared/leak-scan'
-import { copy } from '../support/copy'
+import { copy, fill } from '../support/copy'
+
+vi.mock('../../src/ui/save-file', () => ({ saveFile: vi.fn() }))
 
 // P1 gate #2 for threads (PLANO-FASE-1-THREADS §5.2): the thread panel is a NEW P1 surface. Mount
 // it with fixtures whose ids carry REAL protocol shapes (the ADR-008 residual: the runtime id value
@@ -63,6 +68,21 @@ describe('Thread panel DOM render-scan (P1 on screen)', () => {
     },
   ]
 
+  it('renders the blocks of a card and an approval without protocol shapes', () => {
+    const agent: User = { id: uid('@a-abcdefghijkl:tayet.local'), displayName: 'Relatório', kind: 'agent' }
+    const rows = structuredBodies.map((body, index) => ({
+      ...replies[0]!, id: mid(`$card${index}:tayet.local`), author: agent.id, body,
+    }))
+    const { container } = render(<ThreadPanel root={root} messages={rows}
+      usersById={{ ...usersById, [agent.id]: agent }} onClose={() => {}} onSend={() => {}} />)
+    expect(container.querySelectorAll('.card__container-content')).toHaveLength(2)
+    expect(container.querySelectorAll('.card__fields')).toHaveLength(2)
+    expect(container.querySelectorAll('.card__context')).toHaveLength(2)
+    expect(container.querySelectorAll('[role="note"]')).toHaveLength(2)
+    expect(container.querySelector('.approval__slot--blocks')).toBeTruthy()
+    expect(findProtocolLeaksInText(container.innerHTML)).toEqual([])
+  })
+
   it('renders a voice reply through the shared row and scans the thread', () => {
     vi.spyOn(HTMLMediaElement.prototype, 'canPlayType').mockReturnValue('maybe')
     const voice: Message = {
@@ -74,6 +94,37 @@ describe('Thread panel DOM render-scan (P1 on screen)', () => {
     )
     expect(getByRole('group', { name: 'Mensagem de voz, 0:03' })).toBeTruthy()
     expect(findProtocolLeaksInText(container.innerHTML)).toEqual([])
+  })
+
+  it('renders a file reply through the shared row and scans the thread in each of its states', async () => {
+    const settle: Array<{ resolve: (m: ResolvedMedia) => void; reject: (e: Error) => void }> = []
+    const file: Message = {
+      ...replies[0]!,
+      body: { kind: 'file', media: 'mxc://tayet.local/file-secret' as MediaRef, name: 'nota.pdf', size: 84_000, mimetype: 'application/pdf' },
+    }
+    const { container, getByRole, getByText } = render(
+      <MediaProvider resolve={() => new Promise<ResolvedMedia>((resolve, reject) => settle.push({ resolve, reject }))}>
+        <ThreadPanel root={root} messages={[file]} usersById={usersById} onClose={() => {}} onSend={() => {}} />
+      </MediaProvider>,
+    )
+    const scan = () => {
+      expect(findProtocolLeaksInText(container.innerHTML)).toEqual([])
+      expect(container.innerHTML).not.toContain('file-secret')
+    }
+    const link = () => getByRole('link', { name: fill(copy.timeline.fileDownload, { name: 'nota.pdf' }) })
+    scan()
+    fireEvent.click(link())
+    // By its text: the panel's composer has a status of its own.
+    expect(getByText(copy.timeline.downloading).closest('.file-card [role="status"]')).not.toBeNull()
+    scan()
+    await act(async () => settle[0]!.reject(new Error('media fetch failed: mxc://tayet.local/file-secret')))
+    expect(getByRole('alert').textContent).toBe(copy.timeline.downloadFailed)
+    scan()
+    fireEvent.click(getByRole('button', { name: copy.timeline.retry }))
+    await act(async () => settle[1]!.resolve({ url: 'blob:tayet/file', release: () => {} }))
+    expect(link().getAttribute('href')).toBe('blob:tayet/file')
+    expect(saveFile).toHaveBeenCalledExactlyOnceWith('blob:tayet/file', 'nota.pdf')
+    scan()
   })
 
   it('renders root + replies and leaks NO protocol shape into the DOM', () => {

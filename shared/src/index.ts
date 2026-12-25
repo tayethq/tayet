@@ -11,6 +11,10 @@ export type {
   ApprovalOption,
   ApprovalState,
   Brand,
+  CardBlock,
+  CardInnerBlock,
+  CardTask,
+  CardText,
   Channel,
   ChannelId,
   Device,
@@ -56,6 +60,8 @@ export type { AclMode, AclTelemetry, ConceptKind, RosterEntry } from './acl-type
 export { parseCompose } from './markdown'
 export type { ComposeResult } from './markdown'
 export { safeHref } from './href'
+export { splitLinks } from './links'
+export type { LinkPiece } from './links'
 
 // ADR-094 (Proposto) dec. 7: the most others a group conversation can hold (the opener not counted).
 export { GROUP_MAX_OTHERS } from './conversation'
@@ -123,6 +129,7 @@ export {
   LogoFormatError,
   LogoTooLargeError,
   NameInUseError,
+  NicknameTooSoonError,
   TooManyMembersError,
   NotMemberError,
   NotOperatorError,

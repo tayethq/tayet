@@ -9,6 +9,7 @@ import { ReadError, type MessageQuery, type ReadFacade } from '../../src/core/re
 import { WriteError, type PostRequest, type UploadRequest, type WriteFacade } from '../../src/core/write'
 import type { SlackMethods } from '../../src/api/slack/router'
 import type { ApprovalFacade } from '../../src/core/approvals'
+import type { CardFacade } from '../../src/core/cards'
 import type { FormFacade } from '../../src/core/forms'
 import type { EventBus } from '../../src/api/bus'
 import type { SocketOptions } from '../../src/api/slack/socket'
@@ -266,6 +267,8 @@ export interface SlackStart {
   socket?: SocketOptions
   // The approval cards (A3-4): the facade, the layer's file, the bus (to read the unheard).
   approvals?: ApprovalFacade
+  // The structured cards.
+  cards?: CardFacade
   cardsFile?: string
   bus?: EventBus
   // The clicks over HTTP (`--slack-actions-url`) and the period of their redelivery.
@@ -286,6 +289,7 @@ export async function startSlack(opts: SlackStart = {}): Promise<SlackHarness> {
     listen: { host: '127.0.0.1', port: opts.port ?? 0 },
     log: (l) => logs.push(l),
     ...(opts.approvals !== undefined && { approvals: opts.approvals }),
+    ...(opts.cards !== undefined && { cards: opts.cards }),
     ...(opts.forms !== undefined && { forms: opts.forms }),
     ...(opts.bus !== undefined && { bus: opts.bus }),
     slack: {

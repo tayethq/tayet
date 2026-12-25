@@ -23,11 +23,15 @@
 //   that counts once its option is read, with `count` and `needed`; the seal only with `needed` answers read.
 //   What went out is kept per card as person token + instant (in memory and in the file, written AFTER the
 //   event): the boot emits only what is missing, and a stop between the event and the write repeats it.
+// - The writes of one card go one at a time (core/request-writes.ts): the edit, the close and the seal each read
+//   it, build the content and send it with no other write of that card in between. The watch is never awaited
+//   inside: it may seal, and the seal takes its own turn.
 // - Nothing of the protocol reaches a log line: reasons and counts only.
 import type { IEvent, MatrixClient, MatrixEvent, Room } from 'matrix-js-sdk'
 import { Direction, MatrixEventEvent, RelationType } from 'matrix-js-sdk'
 import { readFile } from 'node:fs/promises'
 import {
+  APPROVAL_BLOCK,
   APPROVAL_ANSWERERS_MAX,
   APPROVAL_LABEL_MAX,
   APPROVAL_MAX_OPTIONS,
@@ -38,16 +42,21 @@ import {
   RESPONSE_REL_TYPE,
   aggregateReactions,
   approvalClosed,
+  editKindMatches,
   approvalSettled,
   brandUserId,
   buildApprovalContent,
   buildApprovalEditContent,
+  CARD_MSGTYPE,
+  cardFallbackText,
+  checkCardEdit,
   displayedEdit,
   isAgentSender,
   mayAnswer,
   readApprovalAnswerers,
   readApprovalNeeded,
   readApprovalOptions,
+  readCardBlocks,
   resolveApproval,
   resolveMultiApproval,
   responseOption,
@@ -55,11 +64,14 @@ import {
   type ApprovalAccounts,
   type ApprovalAnswer,
 } from '@tayet/shared/internal'
-import type { ApprovalOption, ApprovalState, RichDoc, UserId } from '@tayet/shared'
+import type { ApprovalOption, ApprovalState, CardBlock, RichDoc, UserId } from '@tayet/shared'
 import type { ApiApproval, ApiApprovalAnswer, ApiApprovalStatus, ApiEvent, ApiMessage, ApiRich } from '../api/contract'
 import { PERSON_TOKEN, personToken } from '../api/ids'
 import { writeJsonAtomic } from '../store'
+import { cardBlocksView } from './card-blocks'
+import { CARD_EDIT_TARGET, cardProblemError } from './cards'
 import { infraAccounts, ReadError, type Resolver } from './read'
+import { createRequestWrites, type AcceptedWrite, type ReadEdit } from './request-writes'
 import { MENTIONS_MAX, WriteError, writeHelpers, type WriteDeps } from './write'
 import { createFetchedEvents, eligibleReplacement, fetchedEdit, fetchedRow, withFreshReplacement } from './fetched-events'
 
@@ -247,7 +259,7 @@ export function createCardReader(client: RelationsClient, accounts: () => Approv
       const first = page.events.find(({ ev, content }) => {
         if (ev.getSender() !== author() || unreadable(ev) || ev.isRedacted()) return false
         const next = (content['m.new_content'] ?? {}) as Record<string, unknown>
-        return approvalClosed(next)
+        return editKindMatches(next, { msgtype: APPROVAL_MSGTYPE }) && approvalClosed(next)
       })
       if (first !== undefined) {
         closedAt = first.ev.getTs()
@@ -329,11 +341,20 @@ export function createCardReader(client: RelationsClient, accounts: () => Approv
 }
 
 // ── The facade (the native routes and the MCP tools) ─────────────────────────────────────────────────
+// The blocks of a write, already converted: absent keeps the current ones, null removes them, a list
+// replaces all of them. A request is created with a list or with none.
+export type ApprovalBlocks = readonly CardBlock[] | null | undefined
+
 export interface ApprovalRequest {
+  // With blocks, the fallback a client that cannot draw them shows (may be empty); `rich` is not sent then.
   text: string
   rich?: RichDoc
+  blocks?: readonly CardBlock[]
   options: ApprovalOption[]
   thread?: string
+  // Instead of `thread`: the `ts` of the message whose place the request takes, in the same thread or at the
+  // top. The relation is the message's own; a thread whose first message cannot be found → message_not_found.
+  inPlaceOf?: string
   mentions?: string[]
   // ADR-104: how many answers the card asks for (2 to 10); absent → resolved by its first answer.
   needed?: number
@@ -341,13 +362,31 @@ export interface ApprovalRequest {
   answerers?: string[]
 }
 
+// The edit of a request that names its blocks (the message PATCH with `blocks`). Without `text`, a list
+// takes its generated fallback and null keeps the current text.
+export interface ApprovalEdit {
+  text?: string
+  rich?: RichDoc
+  blocks: readonly CardBlock[] | null
+}
+
+// A request that passed every check, ready to go: `send` sends what was checked, with no second look at the
+// people or at the thread.
+export interface PreparedRequest {
+  send(): Promise<ApiMessage>
+}
+
 export interface ApprovalFacade {
   request(conversation: string, req: ApprovalRequest): Promise<ApiMessage>
-  close(conversation: string, ts: string, text?: string, rich?: RichDoc): Promise<ApiMessage>
+  // Everything `request` checks (the options, the people against the server, the mentions, the size, the
+  // thread), with nothing sent: throws what `request` would throw.
+  prepare(conversation: string, req: ApprovalRequest): Promise<PreparedRequest>
+  // Without `text` nor `blocks` the request stays as it is.
+  close(conversation: string, ts: string, text?: string, rich?: RichDoc, blocks?: ApprovalBlocks): Promise<ApiMessage>
+  // The agent's own request, before any write: someone else's → not_own_message, a structured card →
+  // not_editable, any other message → not_approval.
+  edit(conversation: string, ts: string, req: ApprovalEdit): Promise<ApiMessage>
   state(conversation: string, ts: string): Promise<ApiApprovalStatus>
-  // The check `request` makes of `answerers` (the shape, then who is joined to the conversation now, read from
-  // the server), with nothing sent: resolves when a card could name them, throws what `request` would throw.
-  checkAnswerers(conversation: string, answerers: readonly string[]): Promise<void>
 }
 
 export interface ApprovalDeps extends WriteDeps {
@@ -410,17 +449,53 @@ function viewOf(options: readonly ApprovalOption[], state: ApprovalState, person
 const optionsView = (options: readonly ApprovalOption[]): ApiApproval['options'] =>
   options.map((o) => ({ id: o.id, label: o.label, ...(o.style !== undefined && { style: o.style }) }))
 
+const bodyOf = (shown: Record<string, unknown>): string => (typeof shown.body === 'string' ? shown.body : '')
+
+// The blocks a request shows now. Blocks that do not read count as none (the request shows its text), and
+// the next write keeps it that way. Never throws: the seal relies on it. `wire`: the stored list as it is (a
+// read and a new serialization are not byte for byte the same, so a write that keeps the blocks repeats these).
+function currentBlocks(shown: Record<string, unknown>): { blocks: CardBlock[]; wire: unknown[] } | undefined {
+  try {
+    const block = shown[APPROVAL_BLOCK]
+    if (!isRecord(block) || !Object.hasOwn(block, 'blocks') || !Array.isArray(block.blocks)) return undefined
+    const read = readCardBlocks(block.blocks)
+    return 'blocks' in read ? { blocks: read.blocks, wire: block.blocks as unknown[] } : undefined
+  } catch {
+    return undefined
+  }
+}
+
+// The content a write leaves: absent blocks keep the current ones, null removes them, a list replaces them.
+// A new list without text takes its fallback; no text otherwise keeps the current one. With blocks, no format.
+function nextContent(shown: Record<string, unknown>, text: string | undefined, rich: RichDoc | undefined, blocks: ApprovalBlocks) {
+  const kept = blocks === undefined ? currentBlocks(shown) : undefined
+  const next = kept?.blocks ?? (blocks ?? undefined)
+  const body = text ?? (blocks ? cardFallbackText(blocks) : bodyOf(shown))
+  const doc = next !== undefined ? undefined : text !== undefined ? rich : richFromContent(shown)
+  return { text: body, rich: doc, blocks: next, ...(kept !== undefined && { wire: kept.wire }) }
+}
+
+// The edit of a card with the content resolved: kept blocks go out as they were stored.
+function editContentOf(card: Card, next: ReturnType<typeof nextContent>, closed: boolean) {
+  const content = buildApprovalEditContent(next.text, next.rich, card.options, closed, card.eventId, card.needed, card.answerers?.map(brandUserId), next.blocks)
+  if (next.wire !== undefined) (content['m.new_content'][APPROVAL_BLOCK] as { blocks?: unknown }).blocks = structuredClone(next.wire)
+  return content
+}
+
 export function createApprovalCore(deps: ApprovalDeps): ApprovalCore {
   const { client, resolver, reader } = deps
   const h = writeHelpers(deps)
   const tokenOf = deps.personToken ?? personToken
+  const writes = createRequestWrites()
+  const lineOf = (room: Room, eventId: string): string => `${room.roomId} ${eventId}`
   // A card's list of who may answer, as person tokens, when it names any.
   const answerersView = (card: Card): { answerers?: string[] } =>
     card.answerers !== undefined ? { answerers: card.answerers.map((u) => resolver.tokenOfPerson(u)) } : {}
 
   // The agent's own card at a ts: own (not_own_message), a readable card (not_approval). An event read
   // from the server gets its latest edit applied — the author's only — as a listing page does.
-  const cardOf = async (eventId: string, ev: MatrixEvent, raw?: Partial<IEvent>): Promise<Card> => {
+  // What it shows starts from the last write the server accepted, also one the read does not have yet.
+  const cardOf = async (room: Room, eventId: string, ev: MatrixEvent, raw?: Partial<IEvent>): Promise<Card> => {
     h.owned(ev)
     if (ev.isDecryptionFailure()) throw new WriteError('not_approval')
     const original = ev.getOriginalContent()
@@ -432,14 +507,18 @@ export function createApprovalCore(deps: ApprovalDeps): ApprovalCore {
     // A list of who may answer that breaks the rule makes the card malformed the same way.
     const answerers = readApprovalAnswerers(original)
     if (answerers === null) throw new WriteError('not_approval')
-    const show = () => displayedEdit(ev).content
+    const show = (): Record<string, unknown> => {
+      const edit = ev.replacingEvent()
+      const applied: ReadEdit | undefined = edit === null || unreadable(edit) ? undefined : { id: edit.getId(), synced: edit.status === null, at: edit.getTs() }
+      return writes.shownOf(lineOf(room, eventId), displayedEdit(ev).content, applied)
+    }
     const shown = raw === undefined ? show() : withFreshReplacement(ev, raw, await fetchedEdit(h.fetched, raw), show)
     return { eventId, ev, options, ...(needed !== undefined && { needed }), ...(answerers !== undefined && { answerers }), shown }
   }
 
   const cardAt = async (room: Room, ts: string): Promise<Card> => {
     const { eventId, ev, raw } = await h.messageAt(room, ts)
-    return cardOf(eventId, ev, raw)
+    return cardOf(room, eventId, ev, raw)
   }
 
   const approvalOf = async (
@@ -486,15 +565,17 @@ export function createApprovalCore(deps: ApprovalDeps): ApprovalCore {
 
   // The card as an ApiMessage (the answers of close and PATCH). `state`: the one a reading just gave.
   const messageOf = async (room: Room, card: Card, shown: Record<string, unknown>, editedAt?: number, state?: ApprovalState): Promise<ApiMessage> => {
-    const rich = richFromContent(shown)
+    const blocks = currentBlocks(shown)?.blocks
+    const rich = blocks === undefined ? richFromContent(shown) : undefined
     const ts = resolver.tsOf(room.roomId, card.eventId, card.ev.getTs())
     if (ts === null) throw new WriteError('upstream_failed')
     return {
       id: ts,
       conversation: resolver.tokenOfRoom(room.roomId),
       author: resolver.tokenOfPerson(h.me()),
-      text: typeof shown.body === 'string' ? shown.body : '',
+      text: bodyOf(shown),
       ...(rich !== undefined && { rich: rich as unknown as ApiRich }),
+      ...(blocks !== undefined && { blocks: cardBlocksView(blocks) }),
       ...(await h.tsOfRelation(room, card.ev)),
       mentionsMe: false,
       reactions: aggregateReactions(room, card.eventId, h.me()).map((r) => ({ emoji: r.emoji, count: r.count, mine: r.mine })),
@@ -506,15 +587,46 @@ export function createApprovalCore(deps: ApprovalDeps): ApprovalCore {
     }
   }
 
-  // The close write (the agent's close and the seal): the request kept unless a new one is given. Returns
-  // the new content and the server's instant of the close event.
-  const writeClose = async (room: Room, card: Card, text?: string, rich?: RichDoc): Promise<{ shown: Record<string, unknown>; closedAt: number }> => {
-    const keep = text === undefined
-    const body = keep ? (typeof card.shown.body === 'string' ? card.shown.body : '') : text
-    const doc = keep ? richFromContent(card.shown) : rich
-    const content = buildApprovalEditContent(body, doc, card.options, true, card.eventId, card.needed, card.answerers?.map(brandUserId))
-    const editId = await h.run({ kind: 'content', channel: room.roomId, content }, 'approval-close')
-    return { shown: content['m.new_content'], closedAt: await h.instantOf(room, editId) }
+  // The largest content a request can become is its closing edit: with blocks, it must fit the card limits
+  // (the fallback, the blocks, the whole edit). `eventId` absent → a request not sent yet.
+  const checkClosing = (text: string, blocks: readonly CardBlock[] | undefined, options: readonly ApprovalOption[], needed: number | undefined, answerers: readonly UserId[] | undefined, eventId = CARD_EDIT_TARGET): void => {
+    if (blocks === undefined) return
+    const problem = checkCardEdit(buildApprovalEditContent(text, undefined, options, true, eventId, needed, answerers, blocks))
+    if (problem !== undefined) throw cardProblemError(problem)
+  }
+  const checkCard = (card: Card, next: ReturnType<typeof nextContent>): void => {
+    if (next.blocks === undefined) return
+    const problem = checkCardEdit(editContentOf(card, next, true))
+    if (problem !== undefined) throw cardProblemError(problem)
+  }
+
+  // Sends an edit of the card (only in its turn): from the acceptance on, the next write starts from it.
+  const send = async (room: Room, card: Card, next: ReturnType<typeof nextContent>, closed: boolean, op: string): Promise<AcceptedWrite> => {
+    const content = editContentOf(card, next, closed)
+    const sent: AcceptedWrite = { editId: await h.run({ kind: 'content', channel: room.roomId, content }, op), shown: content['m.new_content'] }
+    writes.accept(lineOf(room, card.eventId), sent)
+    return sent
+  }
+  // The server's instant of an accepted edit (out of its turn: the next write does not wait for it).
+  const instantOf = async (room: Room, sent: AcceptedWrite): Promise<number> => {
+    const at = await h.instantOf(room, sent.editId)
+    sent.at = at
+    return at
+  }
+
+  // An edit of the request: only the request changes (the original options and `needed`, and the close as it is).
+  const writeEdit = async (room: Room, eventId: string, text: string | undefined, rich: RichDoc | undefined, blocks: ApprovalBlocks): Promise<ApiMessage> => {
+    const { card, sent } = await writes.run(lineOf(room, eventId), async () => {
+      const { ev, raw } = await h.messageById(room, eventId)
+      h.owned(ev)
+      // A structured card has its own write.
+      if (!ev.isDecryptionFailure() && ev.getOriginalContent().msgtype === CARD_MSGTYPE) throw new WriteError('not_editable')
+      const card = await cardOf(room, eventId, ev, raw)
+      const next = nextContent(card.shown, text, rich, blocks)
+      checkCard(card, next)
+      return { card, sent: await send(room, card, next, approvalClosed(card.shown), 'approval-edit') }
+    })
+    return messageOf(room, card, sent.shown, await instantOf(room, sent))
   }
 
   // A settle whose read or seal failed: the close answers upstream_failed (the watch keeps trying).
@@ -524,34 +636,47 @@ export function createApprovalCore(deps: ApprovalDeps): ApprovalCore {
     return out
   }
 
-  const facade: ApprovalFacade = {
-    async request(conversation, req) {
-      const options = approvalOptionsOf(req.options)
-      if (req.text.trim() === '') throw new WriteError('invalid_argument')
-      const { needed } = req
-      if (needed !== undefined && !neededValid(needed)) throw new WriteError('invalid_argument')
-      const named = req.answerers !== undefined ? answerersOf(req.answerers, needed) : undefined
-      const asked = req.mentions ?? []
-      if (asked.length > MENTIONS_MAX || new Set(asked).size !== asked.length) throw new WriteError('invalid_argument')
-      const room = h.joined(conversation)
-      const asMentioned = asked.map((t) => brandUserId(resolver.userOf(t)))
-      // The people named are mentioned too, after the ones the agent asked for.
-      const answererIds = named !== undefined ? await answererIdsOf(room, named) : undefined
-      const answerers: UserId[] | undefined = answererIds?.map(brandUserId)
-      const mentions = [...asMentioned]
-      const tokens = [...asked]
-      for (const [i, id] of (answerers ?? []).entries()) {
-        if (mentions.includes(id)) continue
-        mentions.push(id)
-        tokens.push(named?.[i] as string)
-      }
-      let thread: string | undefined
-      let threadTs: string | undefined
-      if (req.thread !== undefined) {
-        thread = await h.threadRoot(room, req.thread)
+  // The request, checked and built; its send is the only effect.
+  const prepare = async (conversation: string, req: ApprovalRequest): Promise<PreparedRequest> => {
+    const options = approvalOptionsOf(req.options)
+    // With blocks the text is their fallback, which may be empty.
+    const { blocks } = req
+    if (blocks === undefined && req.text.trim() === '') throw new WriteError('invalid_argument')
+    const { needed } = req
+    if (needed !== undefined && !neededValid(needed)) throw new WriteError('invalid_argument')
+    const named = req.answerers !== undefined ? answerersOf(req.answerers, needed) : undefined
+    const asked = req.mentions ?? []
+    if (asked.length > MENTIONS_MAX || new Set(asked).size !== asked.length) throw new WriteError('invalid_argument')
+    const room = h.joined(conversation)
+    const asMentioned = asked.map((t) => brandUserId(resolver.userOf(t)))
+    // The people named are mentioned too, after the ones the agent asked for.
+    const answererIds = named !== undefined ? await answererIdsOf(room, named) : undefined
+    const answerers: UserId[] | undefined = answererIds?.map(brandUserId)
+    // Nothing is queued for a request that could not be closed.
+    checkClosing(req.text, blocks, options, needed, answerers)
+    const rich = blocks === undefined ? req.rich : undefined
+    const mentions = [...asMentioned]
+    const tokens = [...asked]
+    for (const [i, id] of (answerers ?? []).entries()) {
+      if (mentions.includes(id)) continue
+      mentions.push(id)
+      tokens.push(named?.[i] as string)
+    }
+    let thread: string | undefined
+    let threadTs: string | undefined
+    if (req.inPlaceOf !== undefined) {
+      thread = await h.threadOf(room, req.inPlaceOf)
+      if (thread !== undefined) {
+        await h.messageById(room, thread)
         threadTs = await resolver.tsOfRelated(room, thread)
+        if (threadTs === undefined) throw new ReadError('message_not_found')
       }
-      const content = buildApprovalContent(req.text, req.rich, options, mentions, thread, needed, answerers)
+    } else if (req.thread !== undefined) {
+      thread = await h.threadRoot(room, req.thread)
+      threadTs = await resolver.tsOfRelated(room, thread)
+    }
+    const content = buildApprovalContent(req.text, rich, options, mentions, thread, needed, answerers, blocks)
+    const send = async (): Promise<ApiMessage> => {
       const eventId = await h.run({ kind: 'content', channel: room.roomId, content, ...(thread !== undefined && { thread }) }, 'approval')
       const id = await h.acceptedTs(room, eventId)
       const token = resolver.tokenOfRoom(room.roomId)
@@ -564,7 +689,8 @@ export function createApprovalCore(deps: ApprovalDeps): ApprovalCore {
         conversation: token,
         author: resolver.tokenOfPerson(h.me()),
         text: req.text,
-        ...(req.rich !== undefined && { rich: req.rich as unknown as ApiRich }),
+        ...(rich !== undefined && { rich: rich as unknown as ApiRich }),
+        ...(blocks !== undefined && { blocks: cardBlocksView(blocks) }),
         ...(threadTs !== undefined && { thread: threadTs }),
         mentionsMe: false,
         ...(tokens.length > 0 && { mentions: tokens }),
@@ -574,10 +700,17 @@ export function createApprovalCore(deps: ApprovalDeps): ApprovalCore {
           ...(named !== undefined && { answerers: named }),
         },
       }
-    },
+    }
+    return { send }
+  }
+
+  const facade: ApprovalFacade = {
+    request: async (conversation, req) => (await prepare(conversation, req)).send(),
+
+    prepare,
 
     // The agent's close never hides a valid answer: read before the write, and once more after it.
-    async close(conversation, ts, text, rich) {
+    async close(conversation, ts, text, rich, blocks) {
       const room = h.joined(conversation)
       const card = await cardAt(room, ts)
       const tracked: TrackedCard = {
@@ -588,18 +721,36 @@ export function createApprovalCore(deps: ApprovalDeps): ApprovalCore {
         ...(card.answerers !== undefined && { named: true as const, answererIds: card.answerers }),
       }
       const where = { roomId: room.roomId, eventId: card.eventId }
-      if (approvalClosed(card.shown)) {
-        // Already closed: no write; an answer up to the close that was never reported goes out now.
-        const out = await settled(tracked, where)
-        return messageOf(room, card, card.shown, undefined, out.reading?.state)
+      // No write of this call: the request as it is after the answer check, an edit that completed meanwhile
+      // included.
+      const asItIs = async (out: Settled): Promise<ApiMessage> => {
+        const now = await cardAt(room, ts)
+        return messageOf(room, now, now.shown, undefined, out.reading?.state)
       }
+      // Already closed: no write; an answer up to the close that was never reported goes out now.
+      if (approvalClosed(card.shown)) return asItIs(await settled(tracked, where))
       const before = await settled(tracked, where)
       // A decided answer was there (with `needed`: all the answers, read): the event went out and the seal is
       // the close (no second close).
-      if (before.outcome === 'answered') return messageOf(room, card, card.shown, undefined, before.reading?.state)
-      const written = await writeClose(room, card, text, rich)
-      const after = await deps.watch.settle(tracked, where, written.closedAt)
-      return messageOf(room, card, written.shown, written.closedAt, after.reading?.state)
+      if (before.outcome === 'answered') return asItIs(before)
+      // Read again in its turn: an edit that completed during the answer check is what the close keeps.
+      const written = await writes.run(lineOf(room, card.eventId), async () => {
+        const current = await cardAt(room, ts)
+        if (approvalClosed(current.shown)) return undefined
+        const next = nextContent(current.shown, text, rich, blocks)
+        // Only new content can be too large: the request as it is always closes.
+        if (text !== undefined || blocks !== undefined) checkCard(current, next)
+        return { card: current, sent: await send(room, current, next, true, 'approval-close') }
+      })
+      if (written === undefined) return asItIs(await settled(tracked, where))
+      const closedAt = await instantOf(room, written.sent)
+      const after = await deps.watch.settle(tracked, where, closedAt)
+      return messageOf(room, written.card, written.sent.shown, closedAt, after.reading?.state)
+    },
+
+    async edit(conversation, ts, req) {
+      const room = h.joined(conversation)
+      return writeEdit(room, await resolver.eventOf(room, ts), req.text, req.rich, req.blocks)
     },
 
     async state(conversation, ts) {
@@ -610,11 +761,6 @@ export function createApprovalCore(deps: ApprovalDeps): ApprovalCore {
         id: ts,
         approval: await approvalOf(room.roomId, card.eventId, card.options, true, card.needed, card.answerers),
       }
-    },
-
-    async checkAnswerers(conversation, answerers) {
-      const named = answerersOf(answerers, undefined)
-      await answererIdsOf(h.joined(conversation), named)
     },
   }
 
@@ -634,20 +780,19 @@ export function createApprovalCore(deps: ApprovalDeps): ApprovalCore {
       if (!Array.isArray(list)) throw new CardListGoneError()
       return list
     },
-    async editCard(room, eventId, ev, text, rich, raw) {
-      const card = await cardOf(eventId, ev, raw)
-      // Only the request changes: the original options and `needed`, and the close as it is.
-      const content = buildApprovalEditContent(text, rich, card.options, approvalClosed(card.shown), eventId, card.needed, card.answerers?.map(brandUserId))
-      const editId = await h.run({ kind: 'content', channel: room.roomId, content }, 'approval-edit')
-      return messageOf(room, card, content['m.new_content'], await h.instantOf(room, editId))
-    },
+    // The text only: the request keeps its blocks.
+    editCard: (room, eventId, text, rich) => writeEdit(room, eventId, text, rich, undefined),
     async seal(roomId, eventId) {
       const room = client.getRoom(roomId)
       if (room === null || room.getMyMembership() !== 'join') throw new WriteError('not_member')
-      const loaded = await h.loadWithRaw(room, eventId)
-      if (loaded === null || loaded.ev.isRedacted()) throw new ReadError('message_not_found')
-      const card = await cardOf(eventId, loaded.ev, loaded.raw)
-      if (!approvalClosed(card.shown)) await writeClose(room, card)
+      const sent = await writes.run(lineOf(room, eventId), async () => {
+        const loaded = await h.loadWithRaw(room, eventId)
+        if (loaded === null || loaded.ev.isRedacted()) throw new ReadError('message_not_found')
+        const card = await cardOf(room, eventId, loaded.ev, loaded.raw)
+        // Never checked for size: a request that could not be sealed would keep accepting answers.
+        return approvalClosed(card.shown) ? undefined : send(room, card, nextContent(card.shown, undefined, undefined, undefined), true, 'approval-close')
+      })
+      if (sent !== undefined) await instantOf(room, sent)
     },
     approvalOf,
   }

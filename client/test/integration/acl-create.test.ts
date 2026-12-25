@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
+import { mintOidcSession } from '../support/mint-oidc'
 import { admitToOrg } from '../support/org-membership'
 import { createAcl } from '../../src/acl'
 import type { Acl, AclTelemetry, ChannelId, DomainEvent, UserId } from '../../src/acl'
@@ -53,7 +54,7 @@ describe.skipIf(!SYNAPSE)('gate criação/DM — seam S1 + idempotência (ADR-02
 
   beforeAll(async () => {
     for (const u of [aliceName, bobName]) await registerFresh(u)
-    aliceToken = await mintToken(aliceName)
+    aliceToken = (await mintOidcSession(aliceName, 'gatepass123')).accessToken
     const bobToken = await mintToken(bobName)
     bobId = (await whoami(bobToken)) as unknown as UserId
     await admitToOrg(aliceToken, bobToken) // Role deriva de kind (ADR-083 dec. 4).

@@ -1,8 +1,8 @@
-// Depositante da capability de custódia do escrow (contrato da PR-2, consumido — nunca
-// alterado): PUT /v1/sessions com o corpo allowlist { room_id, session_id, addressed,
-// session }. 201 created e 200 exists são AMBOS sucesso (write-once idempotente do
-// escrow); qualquer outro status vira erro para o retry do loop. O erro carrega só o
-// status — nunca corpo de resposta nem material (disciplina de log do escrow).
+// Depositor for the escrow's custody capability (the escrow's contract, consumed and never
+// changed here): PUT /v1/sessions with the allowlisted body { room_id, session_id, addressed,
+// session }. 201 created and 200 exists are BOTH success (the escrow's idempotent write-once);
+// any other status becomes an error for the loop's retry. The error carries only the status,
+// never a response body or key material (the escrow's log discipline).
 
 import type { SessionExportEntry } from './custody-loop.ts'
 

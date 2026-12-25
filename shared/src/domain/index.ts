@@ -3,6 +3,7 @@
 // consumers have a single import surface.
 export type { Brand } from './brand'
 export type { ChannelId, UserId, MentionGroupId, MessageId, DeviceId, MediaRef, AccessId, FormId } from './ids'
+export type { CardBlock, CardInnerBlock, CardTask, CardText } from './card'
 export type { RichInline, RichBlock, RichDoc } from './rich'
 export type {
   Timestamp,

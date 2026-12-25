@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, it, expect, beforeAll, afterAll } from 'vitest'
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest'
 import { render, act } from '@testing-library/react'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -12,6 +12,7 @@ import { findProtocolLeaks, findProtocolLeaksInText } from '@tayet/shared/leak-s
 import { HOMESERVER, synapseReachable, whoami, invite, join, leave } from '../support/synapse'
 import { spawnEscrow, readAudit, registerUser, type EscrowProcess } from '../support/escrow-harness'
 import { mintOidcSession } from '../support/mint-oidc'
+import { ESCROW_URL } from '../support/stack-env'
 import { until } from '../support/until'
 import { copy } from '../support/copy'
 
@@ -88,6 +89,15 @@ describe.skipIf(!SYNAPSE)('gate C2 — backup automático + cold start via escro
     // restaurado no teardown (as demais suítes rodam SEM escrow, por construção).
     prevEnv = process.env.TAYET_ESCROW_URL
     process.env.TAYET_ESCROW_URL = escrow.base
+    // The private escrow process owns the recovery fixtures. Names still use the real stack org.
+    const fetch = globalThis.fetch
+    vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+      const names = escrow.base + '/v1/org/names/'
+      if (typeof input === 'string' && input.startsWith(names)) {
+        return fetch(ESCROW_URL + input.slice(escrow.base.length), init)
+      }
+      return fetch(input, init)
+    })
 
     registerUser(userA)
     registerUser(userB)
@@ -195,6 +205,7 @@ describe.skipIf(!SYNAPSE)('gate C2 — backup automático + cold start via escro
         /* best-effort */
       }
     }
+    vi.unstubAllGlobals()
     await escrow?.kill()
     await rm(storeDir, { recursive: true, force: true }).catch(() => undefined)
     if (prevEnv === undefined) delete process.env.TAYET_ESCROW_URL

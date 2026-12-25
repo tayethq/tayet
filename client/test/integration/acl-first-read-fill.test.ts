@@ -100,7 +100,7 @@ describe.skipIf(!SYNAPSE)('first read of a room joined after the first sync: ACL
   // A channel of this kind with more than a page of history (45 messages: the window of 10 and a page of 30 do not
   // reach the start); B is added after its first sync. The live window's ids, and B's first read.
   async function joinedLate(kind: 'private' | 'public', prefix: [string, string]) {
-    const [a, b] = await freshUsers(prefix)
+    const [a, b] = await freshUsers(prefix, { oidc: [prefix[0]] })
     const mxidB = await whoami(b.token)
     const alice = gateway()
     await alice.connect(a.token as never)

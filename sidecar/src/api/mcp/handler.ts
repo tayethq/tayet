@@ -15,6 +15,7 @@ import { version } from '../../../package.json'
 import type { ReadFacade } from '../../core/read'
 import type { WriteFacade } from '../../core/write'
 import type { ApprovalFacade } from '../../core/approvals'
+import type { CardFacade } from '../../core/cards'
 import type { PanelFacade } from '../../core/panels'
 import type { CommandsFacade } from '../../core/commands'
 import type { EventBus } from '../bus'
@@ -36,8 +37,10 @@ export interface McpLayerOptions {
   write: WriteFacade
   log: Log
   bus: EventBus
-  // The approval cards (A3-3b); absent → the card tools answer `unavailable`.
+  // The approval cards (A3-3b); absent → the approval tools answer `unavailable`.
   approvals?: ApprovalFacade
+  // The structured cards; absent → send_card and update_card answer `unavailable`.
+  cards?: CardFacade
   // The pinned panel (A3-6); absent → the panel tools answer `unavailable`.
   panels?: PanelFacade
   // The agent's commands (A4-2a); absent → the command tools answer `unavailable`.
@@ -69,7 +72,8 @@ export function instructionsOf(me: ApiMe | null): string {
   const who = me !== null ? `Você é o agente "${me.name}" (${me.id}) no workspace ${me.workspace}; kind: ${me.kind}. ` : ''
   return (
     `${who}Ids são opacos; \`conversation\` e \`cursor\` vêm das próprias respostas. ` +
-    'Para pedir uma decisão a uma pessoa, use request_approval e espere a resposta com wait_for_approval (chame de novo enquanto vier timedOut).'
+    'Para pedir uma decisão a uma pessoa, use request_approval e espere a resposta com wait_for_approval (chame de novo enquanto vier timedOut). ' +
+    'Para um relatório ou um andamento que muda, use send_card e depois update_card no mesmo cartão.'
   )
 }
 
@@ -102,7 +106,7 @@ export function createMcpLayer(opts: McpLayerOptions): McpLayer {
     async () => {
       // `listChanged: false`: the tool set never changes (the SDK turns it on by default on registerTool).
       const server = new McpServer({ name: SERVER_NAME, version }, { instructions: instructionsOf(await me()), capabilities: { tools: { listChanged: false } } })
-      registerTools(server, { read: opts.read, write: opts.write, log, waits, ...(opts.approvals !== undefined && { approvals: opts.approvals }), ...(opts.panels !== undefined && { panels: opts.panels }), ...(opts.commands !== undefined && { commands: opts.commands }) })
+      registerTools(server, { read: opts.read, write: opts.write, log, waits, ...(opts.approvals !== undefined && { approvals: opts.approvals }), ...(opts.cards !== undefined && { cards: opts.cards }),...(opts.panels !== undefined && { panels: opts.panels }), ...(opts.commands !== undefined && { commands: opts.commands }) })
       return server
     },
     {

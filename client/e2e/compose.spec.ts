@@ -149,9 +149,9 @@ test('compose: formatting, edit, reply, reactions, thread and mention between tw
       await expectNoProtocolLeak(pageA, pageB)
     })
 
+    // The reply's row also quotes the formatted message's text.
+    const target = (page: Page) => row(page, bold).filter({ hasNot: page.getByRole('button', { name: TIMELINE.repliedMessage }) })
     await test.step('4. zoe reacts 👍 and 🎉 to yan’s message; the chips are pressed only for her; she takes 🎉 back', async () => {
-      // The edited message's row: the reply's row also quotes its text, so it is excluded.
-      const target = (page: Page) => row(page, bold).filter({ hasNot: page.getByRole('button', { name: TIMELINE.repliedMessage }) })
       // The first through the bar's "Reagir", the second through the `+` of the line it opened
       // (the same picker, manifest workspace.md §11 item 3).
       const react = async (emoji: string) => {
@@ -179,6 +179,34 @@ test('compose: formatting, edit, reply, reactions, thread and mention between tw
       await expectNoProtocolLeak(pageA, pageB)
     })
 
+    await test.step('4a. the 👍 chip survives when yan’s second edit syncs to both pages', async () => {
+      const suffix = ` com reação ${ts}`
+      const barrier = `depois da edição ${ts}`
+      await target(pageA).hover()
+      await target(pageA).getByRole('button', { name: TIMELINE.edit }).click()
+      const editor = messages(pageA).getByRole('textbox', { name: COMPOSER.editor, exact: true })
+      const last = editor.getByRole('listitem').last()
+      const box = (await last.boundingBox())!
+      await last.click({ position: { x: box.width - 2, y: box.height / 2 } })
+      await editor.pressSequentially(suffix)
+      await messages(pageA).getByRole('button', { name: COMPOSER.save, exact: true }).click()
+      await expect(editor).toHaveCount(0)
+
+      // Wait for a later send to sync before checking the chip on the author's page.
+      await send(pageA, barrier)
+      for (const page of [pageA, pageB]) {
+        await expect(row(page, barrier)).toBeVisible({ timeout: 60_000 })
+      }
+      await expect(row(pageA, barrier)).not.toHaveAttribute('aria-busy', 'true', { timeout: 60_000 })
+      for (const [page, mine] of [[pageA, 'false'], [pageB, 'true']] as const) {
+        await expect(target(page)).toContainText(suffix.trim())
+        await expect(target(page).locator('strong')).toHaveText(bold)
+        await expect(chip(target(page), '👍')).toHaveText(/^👍\s*1$/u)
+        await expect(chip(target(page), '👍')).toHaveAttribute('aria-pressed', mine)
+      }
+      await expectNoProtocolLeak(pageA, pageB)
+    })
+
     await test.step('5. yan opens a thread on zoe’s message and replies twice: "2 replies" on both; zoe’s unread marker clears when she opens it', async () => {
       const root = row(pageA, answer)
       await root.hover()
@@ -198,6 +226,47 @@ test('compose: formatting, edit, reply, reactions, thread and mention between tw
       await row(pageB, answer).getByRole('button', { name: new RegExp(TIMELINE.replies(2)) }).click()
       await expect(threadPanel(pageB).getByRole('log', { name: THREAD.replies })).toContainText(threadReplies[1]!)
       await expect(dot).toHaveCount(0)
+
+      await test.step('5a. the 👍 chip survives when yan’s reply edit syncs to both panels', async () => {
+        await row(pageA, answer).getByRole('button', { name: new RegExp(TIMELINE.replies(2)) }).click()
+        const replies = (page: Page) => threadPanel(page).getByRole('log', { name: THREAD.replies })
+        const replyRow = (page: Page, text: string) => replies(page).locator('article').filter({ hasText: text })
+        const firstReply = threadReplies[0]!
+        const editedReply = `${firstReply} revisto`
+        const barrier = `fio três ${ts}`
+
+        const readerRow = replyRow(pageB, firstReply)
+        await readerRow.hover()
+        await readerRow.getByRole('button', { name: TIMELINE.reactOpen, exact: true }).first().click()
+        await readerRow.getByRole('button', { name: TIMELINE.react('👍') }).click()
+        for (const page of [pageA, pageB]) {
+          await expect(chip(replyRow(page, firstReply), '👍')).toHaveText(/^👍\s*1$/u, { timeout: 60_000 })
+        }
+
+        const authorRow = replyRow(pageA, firstReply)
+        await authorRow.hover()
+        await authorRow.getByRole('button', { name: TIMELINE.edit }).click()
+        const editor = replies(pageA).getByRole('textbox', { name: COMPOSER.editor, exact: true })
+        await editor.press('ControlOrMeta+a')
+        await editor.press('Backspace')
+        await expect(editor).toHaveText('')
+        await editor.fill(editedReply)
+        await replies(pageA).getByRole('button', { name: COMPOSER.save, exact: true }).click()
+        await expect(editor).toHaveCount(0)
+
+        await panel.getByRole('textbox', { name: COMPOSER.editor, exact: true }).fill(barrier)
+        await panel.getByRole('button', { name: COMPOSER.send }).click()
+        for (const page of [pageA, pageB]) {
+          await expect(replyRow(page, barrier)).toBeVisible({ timeout: 60_000 })
+        }
+        await expect(replyRow(pageA, barrier)).not.toHaveAttribute('aria-busy', 'true', { timeout: 60_000 })
+        for (const page of [pageA, pageB]) {
+          await expect(chip(replyRow(page, editedReply), '👍')).toHaveText(/^👍\s*1$/u)
+          await expect(row(page, answer).getByRole('button', { name: new RegExp(TIMELINE.replies(3)) })).toBeVisible({ timeout: 60_000 })
+        }
+      })
+
+      await panel.getByRole('button', { name: THREAD.close }).click()
       await threadPanel(pageB).getByRole('button', { name: THREAD.close }).click()
       await expectNoProtocolLeak(pageA, pageB)
     })

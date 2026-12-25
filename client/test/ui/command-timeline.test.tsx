@@ -55,6 +55,22 @@ describe('command message on the timeline (§21.1 item 8)', () => {
     expect(findProtocolLeaksInText(container.innerHTML)).toEqual([])
   })
 
+  it('links the plain command suffix in both the timeline and the thread without losing the chip', () => {
+    const address = 'https://example.com'
+    const root = msg({ id: mid('$root:tayet.local'), command: undefined, body: { kind: 'text', text: 'raiz' } })
+    const reply = msg({ threadParent: root.id, body: { kind: 'text', text: `/status ${address}.` } })
+    const timeline = render(<Timeline messages={[reply]} usersById={usersById} />)
+    const thread = render(<ThreadPanel root={root} messages={[reply]} usersById={usersById} onClose={() => {}} onSend={() => {}} />)
+    for (const { container } of [timeline, thread]) {
+      const body = container.querySelector('.message__command')?.parentElement
+      expect(body?.textContent).toBe(`/status ${address}.`)
+      const link = body!.querySelector('a')!
+      expect(link.getAttribute('href')).toBe(address)
+      expect(link.getAttribute('target')).toBe('_blank')
+      expect(link.getAttribute('rel')).toBe('noopener noreferrer nofollow')
+    }
+  })
+
   it('a rich command message keeps the chip at the start of its first paragraph', () => {
     const rich = msg({
       body: {

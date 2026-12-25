@@ -84,6 +84,8 @@ export interface ApiMessage {
   // An approval card (ADR-091, A3-3): the request is `text`/`rich`; the options always. `state` and
   // `answer` come only on the agent's OWN cards — another agent's card carries the options alone.
   approval?: ApiApproval
+  // Structured cards and approvals with blocks carry their fallback in `text`.
+  blocks?: ApiCardBlock[]
   // A `/` command for THIS agent (ADR-093, PLANO-AGENTES §0.3.23 items 1–6): a person's message whose
   // command names this agent, among its mentions, with a name in the set the agent declared now. `name`
   // without the slash; `args` the plain text after "/name", leading whitespace removed ('' with none) — the
@@ -94,6 +96,53 @@ export interface ApiMessage {
 export interface ApiMessageCommand {
   name: string
   args: string
+}
+
+export interface ApiCardText {
+  text: string
+  rich?: ApiRich
+}
+
+export type ApiCardInnerBlock =
+  | { type: 'header'; text: string; level?: 1 | 2 | 3 | 4 }
+  | { type: 'section'; text?: ApiCardText; fields?: ApiCardText[] }
+  | { type: 'context'; elements: (({ type: 'text' } & ApiCardText) | { type: 'image'; alt_text: string })[] }
+
+export interface ApiCardTask {
+  task_id: string
+  title: string
+  status: 'pending' | 'in_progress' | 'complete' | 'error'
+  details?: ApiCardText
+  output?: ApiCardText
+}
+
+export type ApiCardBlock =
+  | ApiCardInnerBlock
+  | { type: 'alert'; text: string; level: 'default' | 'info' | 'warning' | 'error' | 'success' }
+  | { type: 'container'; title: string; subtitle?: string; child_blocks: ApiCardInnerBlock[]; is_collapsible?: true; default_collapsed?: true }
+  | ({ type: 'task_card' } & ApiCardTask)
+  | { type: 'plan'; title: string; tasks: ApiCardTask[] }
+
+export interface ApiPutCard {
+  blocks: unknown[]
+  text?: string
+  markdown?: boolean
+}
+
+export interface ApiPostCard extends ApiPutCard {
+  thread?: string
+  mentions?: string[]
+}
+
+export interface ApiCardAccepted {
+  conversation: string
+  id: string
+  pending: true
+}
+
+export interface ApiCardStatus {
+  message: ApiMessage
+  pending: boolean
 }
 
 // ── Approval cards (ADR-091 (Proposto), A3-3) ─────────────────────────────────────────────────────
@@ -211,7 +260,15 @@ export interface ApiHealth {
 export interface ApiError {
   // `retryAfterMs` comes with `rate_limited` (429), next to the `Retry-After` header in seconds.
   // `refused` comes with `content_refused` (422): what to rephrase.
-  error: { code: ApiErrorCode; message: string; retryAfterMs?: number; refused?: ApiRefused[] }
+  error: {
+    code: ApiErrorCode
+    message: string
+    retryAfterMs?: number
+    refused?: ApiRefused[]
+    path?: string
+    bytes?: number
+    max?: number
+  }
 }
 
 // A write refused before any effect because what the caller sent looks like an internal id: `field` is where
@@ -241,8 +298,12 @@ export interface ApiPostMessage {
 // message POST), `options` 1–25 (ApiApprovalOption; more than one `primary` is refused, never demoted),
 // `needed` 2–10: the card asks for that many answers (absent: resolved by its first answer). `answerers`
 // 1–25 people (`U…`) of the conversation: only their answers count, and they are mentioned.
+// `blocks`: the structured card's blocks (the limits of POST …/cards), drawn above the options; then `text` is
+// optional and plain, the fallback a client that cannot draw blocks shows (generated from the blocks when
+// absent), and `markdown` formats the strings of the blocks. `blocks: null` is refused here.
 export interface ApiPostApproval {
-  text: string
+  text?: string
+  blocks?: unknown[]
   markdown?: boolean
   options: ApiApprovalOption[]
   thread?: string
@@ -251,10 +312,12 @@ export interface ApiPostApproval {
   answerers?: string[]
 }
 
-// POST /v1/conversations/:id/approvals/:ts/close — closes the agent's own card; without `text` the
-// request stays as it is. A card already closed answers as it is, with no new write.
+// POST /v1/conversations/:id/approvals/:ts/close — closes the agent's own card; without `text` nor `blocks`
+// the request stays as it is. `blocks` as in the PATCH: absent keeps the current ones, null removes them, a
+// list replaces them. A card already closed answers as it is, with no new write.
 export interface ApiCloseApproval {
   text?: string
+  blocks?: unknown[] | null
   markdown?: boolean
 }
 
@@ -273,11 +336,12 @@ export interface ApiPutCommands {
 }
 
 // PATCH /v1/conversations/:id/messages/:ts — only the agent's own text messages and approval cards (a
-// card keeps its options and its close: only the request changes). `markdown` as in POST.
-export interface ApiEditMessage {
-  text: string
-  markdown?: boolean
-}
+// card keeps its options and its close: only the request changes). `markdown` as in POST. `blocks` only on
+// an approval card: null removes its blocks, a list replaces them (then `text` is optional: absent, the
+// fallback is generated). Without `blocks` the card keeps its blocks and `text` changes only their fallback.
+export type ApiEditMessage =
+  | { text: string; markdown?: boolean; blocks?: null }
+  | { text?: string; markdown?: boolean; blocks: unknown[] }
 
 export type ApiErrorCode =
   | 'unauthorized'
@@ -294,6 +358,9 @@ export type ApiErrorCode =
   | 'not_own_message'
   | 'not_editable'
   | 'not_approval'
+  | 'not_card'
+  | 'invalid_blocks'
+  | 'card_too_large'
   | 'rate_limited'
   | 'payload_too_large'
   | 'file_too_large'

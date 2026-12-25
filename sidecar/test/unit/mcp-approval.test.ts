@@ -1,11 +1,15 @@
 import { describe, it, expect, afterEach } from 'vitest'
+import { parseCompose } from '@tayet/shared'
+import { buildApprovalEditContent, CARD_FALLBACK_MAX_BYTES, CARD_MAX_BYTES } from '@tayet/shared/internal'
+import { approvalBlocksOf, CARD_EDIT_TARGET } from '../../src/core/cards'
 import { EventBus } from '../../src/api/bus'
 import { createWaits, type SetTimer } from '../../src/api/mcp/wait'
 import type { ApiApprovalStatus, ApiMessage } from '../../src/api/contract'
 import { ReadError } from '../../src/core/read'
 import { WriteError } from '../../src/core/write'
 import type { ApprovalFacade, ApprovalRequest } from '../../src/core/approvals'
-import { ALICE, GENERAL, ME, message } from '../support/slack-world'
+import { ALICE, GENERAL, ME, TOKEN, message } from '../support/slack-world'
+import { approvalCoreWorld, contentOf } from '../support/approval-core'
 import { callTool, idShapeLeaks, startMcp, type Era, type McpHarness, type ToolAnswer } from '../support/mcp-world'
 
 // The approval card tools (A3-3b; ADR-091, Proposto; PLANO-AGENTES §0.3.16 item 13): request_approval,
@@ -48,7 +52,7 @@ function fakeApprovals(initial: ApiApprovalStatus = OPEN) {
   let failState: Error | undefined
   const card = (over: Partial<ApiMessage> = {}): ApiMessage => message({ id: CARD, author: ME.id, text: 'Publicar?', approval: { options: OPTIONS, state: 'open' }, ...over })
   const approvals: ApprovalFacade = {
-    checkAnswerers: () => Promise.resolve(),
+    prepare: () => Promise.reject(new Error('unused')),
     request: (c, r: ApprovalRequest) => {
       calls.push(['request', c, r])
       return Promise.resolve(card({ conversation: c, text: r.text }))
@@ -58,6 +62,7 @@ function fakeApprovals(initial: ApiApprovalStatus = OPEN) {
       if (current.approval.state === 'open') current = CLOSED
       return Promise.resolve(card({ id: ts, approval: current.approval }))
     },
+    edit: () => Promise.reject(new Error('unused')),
     state: (c, ts) => {
       calls.push(['state', c, ts])
       if (failState !== undefined) return Promise.reject(failState)
@@ -440,5 +445,288 @@ describe.each<Era>(['legacy', 'modern'])('request_approval with `answerers` (%s 
     const tool = tools.find((x) => x.name === 'request_approval')
     expect(tool?.description).toMatch(/answerers/)
     expect(JSON.stringify(tool?.inputSchema)).toMatch(/only people/)
+  })
+})
+
+// The real core under the tools: close_approval over a request created with blocks by the native API keeps
+// the blocks, with or without a new text; a text over the fallback limit is the size code, not `internal`.
+describe('close_approval over a request with blocks', () => {
+  it('keeps the blocks; an over-long fallback → card_too_large with its size, nothing written', async () => {
+    const w = await approvalCoreWorld({ conversation: GENERAL.id, meToken: ME.id })
+    h = await startMcp({ approvals: w.core.facade })
+    const create = async (): Promise<string> => {
+      const res = await fetch(`${h!.url}/v1/conversations/${GENERAL.id}/approvals`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ blocks: [{ type: 'header', text: 'Deploy 42' }, { type: 'section', text: 'Muda **o banco**' }], markdown: true, options: OPTIONS }),
+      })
+      expect(res.status).toBe(200)
+      return ((await res.json()) as { id: string }).id
+    }
+    const [a, b, c3] = [await create(), await create(), await create()]
+    const created = contentOf(w.jobs[0])['io.tayet.approval'] as { blocks: unknown }
+    expect(created.blocks).toBeDefined()
+    const c = await h.client()
+    const withText = ok(await callTool(c, 'close_approval', { conversation: GENERAL.id, id: a, text: 'Encerrado *hoje*' }))
+    expect(withText).toMatchObject({ id: a, approval: { state: 'open' } })
+    expect(contentOf(w.jobs[3])).toEqual({ msgtype: 'io.tayet.approval', body: 'Encerrado *hoje*', 'io.tayet.approval': { options: OPTIONS, blocks: created.blocks, closed: true } })
+    ok(await callTool(c, 'close_approval', { conversation: GENERAL.id, id: b }))
+    expect(contentOf(w.jobs[4])).toEqual({ msgtype: 'io.tayet.approval', body: contentOf(w.jobs[1]).body,'io.tayet.approval': { options: OPTIONS, blocks: created.blocks, closed: true } })
+    const tooLong = await callTool(c, 'close_approval', { conversation: GENERAL.id, id: c3, text: 'x'.repeat(5 * 1024) })
+    expect(refused(tooLong)).toBe('card_too_large: text (5120 bytes, at most 4096)')
+    expect(tooLong.structuredContent).toEqual({ code: 'card_too_large', path: 'text', bytes: 5120, max: 4096 })
+    expect(w.jobs).toHaveLength(5)
+    expect(h.logs.some((l) => l.evt === 'mcp-error')).toBe(false)
+    await w.cleanup()
+  })
+})
+
+// ── `blocks` in request_approval and close_approval ─────────────────────────────────────────────────
+
+const BLOCKS = [{ type: 'header', text: 'Deploy 42' }, { type: 'section', text: 'Muda **o banco**' }]
+const FALLBACK = 'Deploy 42\n\nMuda **o banco**'
+const LITERAL = [{ kind: 'header', text: 'Deploy 42' }, { kind: 'section', text: { text: 'Muda **o banco**' } }]
+const FORMATTED = [{ kind: 'header', text: 'Deploy 42' }, { kind: 'section', text: { text: 'Muda **o banco**', rich: parseCompose('Muda **o banco**').rich } }]
+
+// The calls with every argument as it was given, so that a call with one more argument is another call.
+function recording() {
+  const calls: unknown[][] = []
+  const f = fakeApprovals()
+  f.approvals.request = (...args) => {
+    calls.push(['request', ...args])
+    return Promise.resolve(message({ id: CARD, conversation: args[0], author: ME.id, text: args[1].text, approval: { options: OPTIONS, state: 'open' } }))
+  }
+  f.approvals.close = (...args) => {
+    calls.push(['close', ...args])
+    return Promise.resolve(message({ id: args[1], author: ME.id, approval: CLOSED.approval }))
+  }
+  return { approvals: f.approvals, calls }
+}
+
+// The arguments each tool needs besides the content.
+const REST = {
+  request_approval: { conversation: GENERAL.id, options: OPTIONS },
+  close_approval: { conversation: GENERAL.id, id: CARD },
+}
+type BlocksTool = keyof typeof REST
+const BLOCKS_TOOLS: BlocksTool[] = ['request_approval', 'close_approval']
+
+async function openApprovals(era: Era = 'legacy') {
+  const r = recording()
+  h = await startMcp({ approvals: r.approvals })
+  const client = await h.client(era)
+  return { ...r, client, call: (tool: BlocksTool, args: Record<string, unknown>) => callTool(client, tool, { ...REST[tool], ...args }) }
+}
+
+describe.each<Era>(['legacy', 'modern'])('approval tools with `blocks` (%s era)', (era) => {
+  it('request_approval: the blocks and the text reach the facade, never a format of the text; without a text, the one made from the blocks', async () => {
+    const { call, calls } = await openApprovals(era)
+    ok(await call('request_approval', { blocks: BLOCKS }))
+    ok(await call('request_approval', { blocks: BLOCKS, text: '**Publicar?**', thread: '1730000100.000100', mentions: [ALICE.id], needed: 2 }))
+    expect(calls).toEqual([
+      ['request', GENERAL.id, { text: FALLBACK, blocks: FORMATTED, options: OPTIONS }],
+      ['request', GENERAL.id, { text: '**Publicar?**', blocks: FORMATTED, options: OPTIONS, thread: '1730000100.000100', mentions: [ALICE.id], needed: 2 }],
+    ])
+  })
+
+  it('close_approval: a list replaces, null removes, absent is the call it was; the answer is the state', async () => {
+    const { call, calls } = await openApprovals(era)
+    const rich = parseCompose('**Fim**').rich
+    for (const args of [{ blocks: BLOCKS }, { blocks: BLOCKS, text: '**Fim**' }, { blocks: null }, { blocks: null, text: '**Fim**' }, { blocks: null, text: '**Fim**', markdown: false }, {}, { text: '**Fim**' }]) {
+      expect(ok(await call('close_approval', args))).toEqual(CLOSED)
+    }
+    const at = ['close', GENERAL.id, CARD]
+    // Strict: an absent fifth argument is not an undefined one.
+    expect(calls).toStrictEqual([
+      [...at, FALLBACK, undefined, FORMATTED],
+      [...at, '**Fim**', undefined, FORMATTED],
+      [...at, undefined, undefined, null],
+      [...at, '**Fim**', rich, null],
+      [...at, '**Fim**', undefined, null],
+      [...at, undefined, undefined],
+      [...at, '**Fim**', rich],
+    ])
+  })
+})
+
+describe('approval tools with `blocks`: arguments and errors', () => {
+  it.each(BLOCKS_TOOLS)('%s: the blocks are Markdown unless `markdown` is false', async (tool) => {
+    const { call, calls } = await openApprovals()
+    for (const [markdown, blocks] of [[undefined, FORMATTED], [true, FORMATTED], [false, LITERAL]] as const) {
+      ok(await call(tool, { blocks: BLOCKS, ...(markdown !== undefined && { markdown }) }))
+      const last = calls.at(-1)?.at(-1)
+      expect(tool === 'request_approval' ? (last as { blocks: unknown }).blocks : last, String(markdown)).toEqual(blocks)
+    }
+  })
+
+  it('request_approval: without blocks a text is required; a blank text and one over 32 KiB are refused with them too; null is no list', async () => {
+    const { call, calls } = await openApprovals()
+    for (const args of [{}, { text: ' ' }, { text: ' ', blocks: BLOCKS }]) expect(refused(await call('request_approval', args)), JSON.stringify(args)).toBe('invalid_argument')
+    for (const args of [{}, { blocks: BLOCKS }]) {
+      const answer = await call('request_approval', { ...args, text: 'x'.repeat(32 * 1024 + 1) })
+      expect(refused(answer)).toBe('payload_too_large')
+      expect(answer.structuredContent).toEqual({ code: 'payload_too_large' })
+    }
+    expect(refused(await call('request_approval', { text: 'Publicar?', blocks: null }))).toMatch(/blocks/)
+    expect(calls).toEqual([])
+    ok(await call('request_approval', { text: 'x'.repeat(32 * 1024) }))
+    expect(calls).toHaveLength(1)
+  })
+
+  it('close_approval: a blank text and one over 32 KiB are refused with a list, with null and without', async () => {
+    const { call, calls } = await openApprovals()
+    for (const extra of [{}, { blocks: null }, { blocks: BLOCKS }]) {
+      expect(refused(await call('close_approval', { ...extra, text: ' ' }))).toBe('invalid_argument')
+      expect(refused(await call('close_approval', { ...extra, text: 'x'.repeat(32 * 1024 + 1) }))).toBe('payload_too_large')
+    }
+    expect(calls).toEqual([])
+  })
+
+  it.each(BLOCKS_TOOLS)('%s: invalid blocks are refused at their position, with nothing the caller sent, before the facade', async (tool) => {
+    const { call, calls } = await openApprovals()
+    const MARK = 'MARCA7f3'
+    for (const [blocks, path] of [
+      [[], 'blocks'],
+      [[{ type: 'header', text: 'a', [MARK]: MARK }], 'blocks[0]'],
+      [[BLOCKS[0], { type: 'section', fields: [MARK.repeat(300)] }], 'blocks[1].fields[0]'],
+      [[{ type: 'alert', text: 'a', level: MARK }], 'blocks[0].level'],
+      [[{ type: MARK }], 'blocks[0].type'],
+    ] as Array<[unknown[], string]>) {
+      const answer = await call(tool, { blocks })
+      expect(refused(answer)).toBe(`invalid_blocks: ${path}`)
+      expect(answer.structuredContent).toEqual({ code: 'invalid_blocks', path })
+      expect(JSON.stringify(answer)).not.toContain(MARK)
+    }
+    expect(JSON.stringify(h!.logs)).not.toContain(MARK)
+    expect(h!.logs.some((l) => l.evt === 'mcp-error')).toBe(false)
+    expect(calls).toEqual([])
+  })
+
+  it.each(BLOCKS_TOOLS)('%s: a field named __proto__ is refused at its object too, before the facade', async (tool) => {
+    const { call, calls } = await openApprovals()
+    for (const [blocks, path] of [
+      ['[{"type":"header","text":"a","__proto__":{"MARCA7f3":1}}]', 'blocks[0]'],
+      ['[{"type":"container","title":"a","child_blocks":[{"type":"header","text":"a","__proto__":{"MARCA7f3":1}}]}]', 'blocks[0].child_blocks[0]'],
+    ] as const) {
+      const answer = await call(tool, { blocks: JSON.parse(blocks) as unknown, text: 'Pedido' })
+      expect(refused(answer)).toBe(`invalid_blocks: ${path}`)
+      expect(answer.structuredContent).toEqual({ code: 'invalid_blocks', path })
+      expect(JSON.stringify([answer, h!.logs])).not.toContain('MARCA7f3')
+    }
+    expect(calls).toEqual([])
+  })
+
+  it('close_approval: the description of `text` says when an absent one stays and when it is made again', async () => {
+    const { client, call, calls } = await openApprovals()
+    const { properties } = (await client.listTools()).tools.find((t) => t.name === 'close_approval')!.inputSchema
+    expect((properties as Record<string, { description?: string }>).text?.description).toContain(
+      'Absent: the current text stays, except when `blocks` is a list: then it is made again from those blocks.',
+    )
+    for (const args of [{}, { blocks: null }, { blocks: BLOCKS }]) ok(await call('close_approval', args))
+    expect(calls.map((c) => c[3])).toEqual([undefined, undefined, FALLBACK])
+  })
+
+  it.each(BLOCKS_TOOLS)('%s: an id shape in a block, in the text or only in the text made from the blocks is refused before the facade', async (tool) => {
+    const { call, calls } = await openApprovals()
+    const cut = [{ type: 'section', text: 'a'.repeat(2000) }, { type: 'section', text: `${'b'.repeat(2046)} $${'Q'.repeat(60)}` }]
+    for (const [args, refusals] of [
+      [{ blocks: [{ type: 'section', fields: ['ok', '**@alice:tayet.local**'] }] }, [{ field: 'blocks[0].fields[1]', pattern: 'user_id' }]],
+      [{ blocks: BLOCKS, text: 'com @alice:tayet.local' }, [{ field: 'text', pattern: 'user_id' }]],
+      [{ blocks: [{ type: 'section', text: '_$' + 'Q'.repeat(43) + '_' }], text: 'Pedido' }, [{ field: 'blocks[0].text', pattern: 'message_id' }]],
+      [{ blocks: cut }, [{ field: 'text', pattern: 'message_id' }]],
+    ] as Array<[Record<string, unknown>, unknown[]]>) {
+      const answer = await call(tool, args)
+      expect(refused(answer)).toBe('content_refused')
+      expect(answer.structuredContent).toEqual({ code: 'content_refused', refused: refusals })
+      expect(JSON.stringify([answer, h!.logs])).not.toMatch(/alice|QQQQ/)
+    }
+    expect(calls).toEqual([])
+    // With a text of its own, the cut one is not used.
+    ok(await call(tool, { blocks: cut, text: 'Pedido' }))
+    expect(calls).toHaveLength(1)
+  })
+
+  it('request_approval: an option is still probed beside blocks; close_approval with null probes the formatted text', async () => {
+    const { call, calls } = await openApprovals()
+    const inLabel = await call('request_approval', { blocks: BLOCKS, options: [{ id: 'a', label: '@bob:tayet.local' }] })
+    expect(inLabel.structuredContent).toEqual({ code: 'content_refused', refused: [{ field: 'approval.options[0].label', pattern: 'user_id' }] })
+    const inRich = await call('close_approval', { blocks: null, text: '_$' + 'Q'.repeat(43) + '_' })
+    expect(inRich.structuredContent).toEqual({ code: 'content_refused', refused: [{ field: 'text', pattern: 'message_id' }] })
+    expect(calls).toEqual([])
+  })
+
+  it('approvals without cards: the card tools answer unavailable and the approval tools take blocks', async () => {
+    const { client, call } = await openApprovals()
+    for (const tool of ['send_card', 'update_card']) {
+      const answer = await callTool(client, tool, { conversation: GENERAL.id, id: CARD, blocks: BLOCKS })
+      expect(refused(answer)).toBe('unavailable')
+      expect(answer.structuredContent).toEqual({ code: 'unavailable' })
+    }
+    for (const tool of BLOCKS_TOOLS) ok(await call(tool, { blocks: BLOCKS }))
+  })
+})
+
+// The size of a request with blocks is the core's to check, on its closing edit: over it, nothing is written.
+describe('approval tools with `blocks` over the real core: the size', () => {
+  // Blocks whose closing edit (for `target`) has exactly `bytes`: Markdown and two-byte characters included.
+  const sized = (bytes: number, target: string): unknown[] => {
+    const make = (n: number, pad: number) => [
+      { type: 'header', text: 'h'.repeat(1 + pad) },
+      ...Array.from({ length: 9 }, () => ({ type: 'section', text: 'a'.repeat(2900) })),
+      { type: 'section', text: `**é** ${'b'.repeat(n)}` },
+    ]
+    const size = (raw: unknown[]): number => Buffer.byteLength(JSON.stringify(buildApprovalEditContent('Pedido', undefined, OPTIONS, true, target, undefined, undefined, approvalBlocksOf(raw, true))))
+    const left = bytes - size(make(1, 0))
+    const raw = make(1 + Math.floor(left / 2), left % 2)
+    expect(size(raw)).toBe(bytes)
+    return raw
+  }
+  const expectTooLarge = (answer: ToolAnswer, path: string, max: number): void => {
+    expect(refused(answer)).toBe(`card_too_large: ${path} (${max + 1} bytes, at most ${max})`)
+    expect(answer.structuredContent).toEqual({ code: 'card_too_large', path, bytes: max + 1, max })
+  }
+
+  it('request_approval: at the limits it is sent; one byte above, nothing is written and no card is watched', async () => {
+    const w = await approvalCoreWorld({ conversation: GENERAL.id, meToken: ME.id })
+    h = await startMcp({ approvals: w.core.facade })
+    const c = await h.client()
+    const call = (args: Record<string, unknown>) => callTool(c, 'request_approval', { ...REST.request_approval, ...args })
+    expectTooLarge(await call({ blocks: sized(CARD_MAX_BYTES + 1, CARD_EDIT_TARGET), text: 'Pedido' }), 'blocks', CARD_MAX_BYTES)
+    expectTooLarge(await call({ blocks: BLOCKS, text: 'é'.repeat(2048) + 'x' }), 'text', CARD_FALLBACK_MAX_BYTES)
+    expect(w.jobs).toEqual([])
+    expect(w.watch.size).toBe(0)
+    ok(await call({ blocks: sized(CARD_MAX_BYTES, CARD_EDIT_TARGET), text: 'Pedido' }))
+    ok(await call({ blocks: BLOCKS, text: 'é'.repeat(2048) }))
+    expect(w.jobs).toHaveLength(2)
+    expect(h.logs.some((l) => l.evt === 'mcp-error')).toBe(false)
+    await w.cleanup()
+  })
+
+  it('close_approval: at the limits it is written; one byte above, nothing is written', async () => {
+    const open = (id: string) => ({ id, original: { msgtype: 'io.tayet.approval', body: 'Pedido', 'io.tayet.approval': { options: OPTIONS } } })
+    const w = await approvalCoreWorld({ conversation: GENERAL.id, meToken: ME.id, events: [open('$c'), open('$d')] })
+    h = await startMcp({ approvals: w.core.facade })
+    const c = await h.client()
+    const call = (id: string, args: Record<string, unknown>) => callTool(c, 'close_approval', { conversation: GENERAL.id, id: w.tsOf(id), ...args })
+    expectTooLarge(await call('$c', { blocks: sized(CARD_MAX_BYTES + 1, '$c'), text: 'Pedido' }), 'blocks', CARD_MAX_BYTES)
+    expectTooLarge(await call('$c', { blocks: BLOCKS, text: 'é'.repeat(2048) + 'x' }), 'text', CARD_FALLBACK_MAX_BYTES)
+    expect(w.jobs).toEqual([])
+    ok(await call('$c', { blocks: sized(CARD_MAX_BYTES, '$c'), text: 'Pedido' }))
+    ok(await call('$d', { blocks: BLOCKS, text: 'é'.repeat(2048) }))
+    expect(w.jobs).toHaveLength(2)
+    expect(h.logs.some((l) => l.evt === 'mcp-error')).toBe(false)
+    await w.cleanup()
+  })
+
+  it('null takes the blocks out and the text comes back with its format', async () => {
+    const w = await approvalCoreWorld({ conversation: GENERAL.id, meToken: ME.id })
+    h = await startMcp({ approvals: w.core.facade })
+    const c = await h.client()
+    const { id } = ok(await callTool(c, 'request_approval', { ...REST.request_approval, blocks: BLOCKS }))
+    ok(await callTool(c, 'close_approval', { conversation: GENERAL.id, id, blocks: null, text: 'Encerrado **hoje**' }))
+    const shown = contentOf(w.jobs[1])
+    expect(shown).toMatchObject({ body: 'Encerrado **hoje**', formatted_body: expect.stringContaining('<strong>hoje</strong>') as unknown, 'io.tayet.approval': { closed: true } })
+    expect(shown['io.tayet.approval']).not.toHaveProperty('blocks')
+    await w.cleanup()
   })
 })

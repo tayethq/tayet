@@ -3,7 +3,7 @@ import { describe, it, expect, afterEach, vi } from 'vitest'
 import { render, cleanup, fireEvent, waitFor, within } from '@testing-library/react'
 import { InvitePersonDialog } from '../../src/ui/components/InvitePersonDialog'
 import { OrgAdmin } from '../../src/ui/components/OrgAdmin'
-import { PeopleUnavailableError, PersonExistsError } from '../../src/acl'
+import { NameInUseError, PeopleUnavailableError, PersonExistsError } from '../../src/acl'
 import type { Channel, ChannelId, NewPerson, Person, PersonInvite, UserId } from '../../src/acl'
 import { findProtocolLeaksInText } from '@tayet/shared/leak-scan'
 import { copy, fill } from '../support/copy'
@@ -150,6 +150,30 @@ describe('InvitePersonDialog', () => {
     expect(ui.queryByRole('alert')).toBeNull()
     type(copy.people.fieldEmail, 'outra@campos.com')
     expect(ui.queryByText(copy.people.emailTaken)).toBeNull()
+  })
+
+  it('marks only the name and replaces a previous collision on retry', async () => {
+    const invite = vi.fn()
+      .mockRejectedValueOnce(new NameInUseError())
+      .mockRejectedValueOnce(new PeopleUnavailableError())
+      .mockRejectedValueOnce(new NameInUseError())
+    const { ui, fillForm, submit, type, onClose } = open(invite)
+    fillForm()
+    submit()
+    const alert = await ui.findByRole('alert')
+    const input = ui.getByLabelText(copy.people.fieldName)
+    expect(alert.textContent).toBe(copy.names.inUse)
+    expect(input.getAttribute('aria-invalid')).toBe('true')
+    expect(input.getAttribute('aria-describedby')).toBe(alert.id)
+    expect(ui.getByLabelText(copy.people.fieldEmail).getAttribute('aria-invalid')).toBe('false')
+    expect(onClose).not.toHaveBeenCalled()
+    submit()
+    await ui.findByText(copy.people.inviteError)
+    expect(ui.queryByText(copy.names.inUse)).toBeNull()
+    submit()
+    await ui.findByText(copy.names.inUse)
+    type(copy.people.fieldName, 'Another name')
+    expect(ui.queryByRole('alert')).toBeNull()
   })
 
   it('erroGeral: indisponibilidade é alert no fim do corpo, e o formulário segue vivo', async () => {

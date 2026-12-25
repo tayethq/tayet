@@ -90,7 +90,7 @@ describe.skipIf(!SYNAPSE)('gate nascimento com cobertura — ACL ↔ stack real 
   let peerId: UserId
 
   beforeAll(async () => {
-    const [creator, peer] = await freshUsers(['cba', 'cbb'])
+    const [creator, peer] = await freshUsers(['cba', 'cbb'], { oidc: ['cba'] })
     creatorToken = creator.token
     peerId = (await whoami(peer.token)) as UserId
     acl = createAcl({ mode: 'strict', telemetry: noopTelemetry, serverUrl: HOMESERVER })

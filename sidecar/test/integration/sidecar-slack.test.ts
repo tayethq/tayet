@@ -7,7 +7,8 @@ import { WebClient } from '@slack/web-api'
 import { ESCROW_URL, HS_URL, joinOrgChannel, mintOidcSession, stackUp, startWellKnown, until, whoamiStatus } from '../support/stack'
 import { evt, startSidecar, type SidecarProcess } from '../support/sidecar-process'
 import { startHuman, type Human } from '../support/human'
-import { idLeaks } from '../support/slack-world'
+import { open } from '../support/slack-socket'
+import { idLeaks, type SlackHarness } from '../support/slack-world'
 import { conversationToken, personToken } from '../../src/api/ids'
 import type { EncryptedFile } from '@tayet/shared/internal/attachment-crypto'
 
@@ -21,6 +22,8 @@ import type { EncryptedFile } from '@tayet/shared/internal/attachment-crypto'
 // S-f3: she sends a PNG → the agent sees the F… in conversations.history, calls files.info and fetches
 // its url_private with the Bearer (same sha256); users.list carries her; she opens a DM with the agent
 // and conversations.open with her U… answers that D….
+// Structured blocks: the agent posts a card and replaces it, the read giving the blocks back both times; a
+// request with blocks and a button, which she answers, and the click carries the blocks.
 // Every Slack answer and every log line goes through the leak-scan. The one `a-` account is deleted at
 // the end.
 
@@ -51,6 +54,8 @@ describe.skipIf(!STACK)('sidecar S-f1a/S-f1b ↔ stack: the Slack Web API (§0.3
   let replyEvent = ''
   let local = ''
   let dm = ''
+  let cardEvent = ''
+  let requestEvent = ''
   const name = `Sidecar Slack ${rand()}`
 
   const escrow = (method: string, path: string, body?: unknown): Promise<Response> =>
@@ -68,7 +73,7 @@ describe.skipIf(!STACK)('sidecar S-f1a/S-f1b ↔ stack: the Slack Web API (§0.3
     expect(JSON.stringify(res)).not.toContain(person.userId)
     return res
   }
-  type SlackMsg = { ts: string; user: string; text: string; thread_ts?: string }
+  type SlackMsg = { ts: string; user: string; text: string; thread_ts?: string; blocks?: unknown[] }
   const history = async (): Promise<SlackMsg[]> => (await ok('conversations.history', { channel: conv })).messages as SlackMsg[]
 
   beforeAll(async () => {
@@ -245,9 +250,49 @@ describe.skipIf(!STACK)('sidecar S-f1a/S-f1b ↔ stack: the Slack Web API (§0.3
     expect((await ok('conversations.open', { users: aliceU, return_im: true })).channel).toMatchObject({ id: d, is_im: true, user: aliceU })
   }, 120_000)
 
-  it('13. the leak-scan over the log: no protocol id of anyone in a default line', () => {
+  // Structured blocks: a card, its replacement, and a request with blocks.
+  const alert = (text: string, level: string) => ({ type: 'alert', text: { type: 'plain_text', text }, level })
+  const blocksAt = async (ts: string): Promise<unknown> => (await history()).find((m) => m.ts === ts)?.blocks
+
+  it('13. chat.postMessage with a structured block: alice decrypts a card and the read gives the blocks back; chat.update replaces them', async () => {
+    const marker = rand()
+    const table = { type: 'section', fields: [{ type: 'mrkdwn', text: '*Serviço*\napi' }, { type: 'mrkdwn', text: `*Versão*\n${marker}` }] }
+    const res = await ok('chat.postMessage', { channel: conv, text: `cartão ${marker}`, blocks: [alert('Em curso', 'info'), table] })
+    const got = await person.waitForMessage((m) => m.sender === agent!.userId && m.body === `cartão ${marker}`, 60_000)
+    cardEvent = got.eventId
+    expect(got.wireType).toBe('m.room.encrypted')
+    expect(got.content.msgtype).toBe('io.tayet.card')
+    const ts = res.ts as string
+    expect(await until(() => blocksAt(ts), 60_000, 'the card in conversations.history')).toEqual([alert('Em curso', 'info'), table])
+    const next = [alert('Pronto', 'success'), table]
+    expect(await ok('chat.update', { channel: conv, ts, text: `pronto ${marker}`, blocks: next })).toMatchObject({ ts, message: { blocks: next } })
+    // The replacement is queued: the read shows it once the server took it.
+    await until(async () => (JSON.stringify(await blocksAt(ts)) === JSON.stringify(next) ? true : undefined), 90_000, 'the new blocks in conversations.history')
+  }, 240_000)
+
+  it('14. buttons and a structured block: a request with blocks; alice answers and the click carries the blocks', async () => {
+    const marker = rand()
+    const s = await open({ client: () => slack } as unknown as SlackHarness)
+    try {
+      const button = { type: 'button', text: { type: 'plain_text', text: 'Publicar' }, action_id: 'publish' }
+      const res = await ok('chat.postMessage', { channel: conv, text: `publicar ${marker}?`, blocks: [alert('Três serviços mudam', 'warning'), { type: 'actions', elements: [button] }] })
+      const got = await person.waitForMessage((m) => m.sender === agent!.userId && m.body === `publicar ${marker}?`, 60_000)
+      requestEvent = got.eventId
+      expect(got.content.msgtype).toBe('io.tayet.approval')
+      expect(Object.keys(got.content['io.tayet.approval'] as object).sort()).toEqual(['blocks', 'options'])
+      await person.answerApproval(room, requestEvent, 'publish', 'Publicar')
+      const frame = await s.next((f) => f.type === 'interactive', 90_000)
+      s.send({ envelope_id: frame.envelope_id })
+      expect(idLeaks(frame)).toEqual([])
+      expect(frame.payload).toMatchObject({ user: { id: aliceU }, message: { ts: res.ts, blocks: [alert('Três serviços mudam', 'warning')] }, actions: [{ action_id: 'publish' }] })
+    } finally {
+      s.ws.terminate()
+    }
+  }, 240_000)
+
+  it('15. the leak-scan over the log: no protocol id of anyone in a default line', () => {
     const out = p!.stdout()
-    for (const id of [agent!.userId, person.userId, room, rootEvent, replyEvent, dm]) expect(out).not.toContain(id)
+    for (const id of [agent!.userId, person.userId, room, rootEvent, replyEvent, dm, cardEvent, requestEvent]) expect(out.includes(id)).toBe(false)
     expect(idLeaks(p!.lines.map((l) => ({ ...l, ts: undefined })))).toEqual([])
   })
 })

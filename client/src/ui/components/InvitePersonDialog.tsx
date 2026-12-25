@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { PersonExistsError } from '@tayet/client'
+import { NameInUseError, PersonExistsError } from '@tayet/client'
 import type { Channel, ChannelId, NewPerson, PersonInvite } from '@tayet/client'
 import { Button, Dialog, Field, Segmented } from '../primitives'
 import { ChannelLabel, PrivateLock, PrivateMarkSpace, bareName } from './ChannelLabel'
@@ -34,6 +34,7 @@ export function InvitePersonDialog({
   const [selected, setSelected] = useState<ChannelId[]>([])
 
   const [sending, setSending] = useState(false)
+  const [nameTaken, setNameTaken] = useState(false)
   const [emailTaken, setEmailTaken] = useState(false)
   const [failed, setFailed] = useState(false)
   const [noChannel, setNoChannel] = useState(false)
@@ -69,6 +70,7 @@ export function InvitePersonDialog({
       return
     }
     setSending(true)
+    setNameTaken(false)
     setEmailTaken(false)
     setFailed(false)
     try {
@@ -87,7 +89,8 @@ export function InvitePersonDialog({
         failed: offered.filter((c) => failedChannels.includes(c.id)).map((c) => c.name),
       })
     } catch (error) {
-      if (error instanceof PersonExistsError) setEmailTaken(true)
+      if (error instanceof NameInUseError) setNameTaken(true)
+      else if (error instanceof PersonExistsError) setEmailTaken(true)
       else setFailed(true)
     } finally {
       setSending(false)
@@ -151,7 +154,15 @@ export function InvitePersonDialog({
             label={t('people.fieldName')}
             htmlFor="invite-name"
             inputRef={nameRef}
-            inputProps={{ value: name, autoComplete: 'off', onChange: (e) => setName(e.target.value) }}
+            error={nameTaken ? t('names.inUse') : undefined}
+            inputProps={{
+              value: name,
+              autoComplete: 'off',
+              onChange: (e) => {
+                setName(e.target.value)
+                setNameTaken(false)
+              },
+            }}
           />
           <div className="invite-person__field">
             <Field

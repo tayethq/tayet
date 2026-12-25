@@ -40,6 +40,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Duplex } from 'node:stream'
 import type { ApprovalFacade } from '../../core/approvals'
+import { CardWriteError, type CardFacade } from '../../core/cards'
 import type { FormFacade } from '../../core/forms'
 import { ReadError, type ReadFacade } from '../../core/read'
 import { WriteError, type WriteFacade } from '../../core/write'
@@ -91,6 +92,9 @@ export interface SlackLayerOptions {
   // The approval cards (A3-4; core/approvals.ts), as the server hands them to the MCP: an `actions` block
   // becomes a card and its click a `block_actions`. Absent → `actions` is dropped, as before.
   approvals?: ApprovalFacade
+  // The structured cards (core/cards.ts): a call with a structured block becomes one, and its update replaces the
+  // content. Absent → the blocks are flattened into the text, as before.
+  structured?: CardFacade
   // `<store>/slack-cards.json` (slack/cards.ts); absent → memory only (tests).
   cardsFile?: string
   // The clicks over HTTP (`--slack-actions-url`; slack/http-actions.ts): the destination and the signing secret
@@ -127,6 +131,8 @@ export interface SlackCtx {
   tickets: SocketTickets
   // The approval cards (A3-4); undefined → no card.
   approvals: ApprovalFacade | undefined
+  // The structured cards; undefined → no card with blocks.
+  structured: CardFacade | undefined
   // The layer's file of cards (slack/cards.ts).
   cards: SlackCards
 }
@@ -142,6 +148,17 @@ export type SlackMethods = Readonly<Record<string, SlackMethod>>
 // The core's errors → Slack's codes (a method maps its own context first: `cant_update_message`, …).
 export function slackCodeOf(err: unknown): SlackError | null {
   if (err instanceof SlackError) return err
+  if (err instanceof CardWriteError) {
+    switch (err.problem.code) {
+      case 'invalid':
+        return new SlackError('invalid_blocks')
+      case 'too_large':
+        return new SlackError('msg_blocks_too_long')
+      // A text over the fallback limit of a card that keeps its blocks.
+      case 'fallback_too_large':
+        return new SlackError('msg_too_long')
+    }
+  }
   if (err instanceof ReadError) {
     switch (err.code) {
       case 'conversation_not_found':
@@ -165,6 +182,7 @@ export function slackCodeOf(err: unknown): SlackError | null {
       case 'not_own_message':
       case 'not_editable':
       case 'not_approval':
+      case 'not_card':
         return new SlackError('cant_update_message')
       case 'invalid_argument':
         return new SlackError('invalid_arguments')
@@ -345,6 +363,7 @@ const UPLOAD_STATUS: Partial<Record<SlackErrorCode, number>> = {
   markdown_text_conflict: 400,
   no_text: 400,
   msg_too_long: 400,
+  msg_blocks_too_long: 400,
   cant_update_message: 400,
   message_not_found: 404,
   channel_not_found: 404,
@@ -519,6 +538,7 @@ export function createSlackLayer(opts: SlackLayerOptions, families: readonly Sla
     staging,
     tickets,
     approvals,
+    structured: opts.structured,
     cards,
     me,
     native,

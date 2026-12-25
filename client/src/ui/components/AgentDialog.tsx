@@ -135,6 +135,7 @@ function ColorPicker({ value, onChange, labelId }: { value: AgentColor; onChange
 }
 
 export function AgentDialog({
+  returnFocus,
   mode,
   operatorName,
   operators,
@@ -149,6 +150,7 @@ export function AgentDialog({
   onBusyChange,
   onClose,
 }: {
+  returnFocus?: HTMLElement | null
   mode: AgentDialogMode
   // The admin's own name: the operator of an agent they create (the `criado` header line).
   operatorName?: string
@@ -350,6 +352,7 @@ export function AgentDialog({
       })
     return (
       <Dialog
+        returnFocus={returnFocus}
         role="alertdialog"
         size="gestao"
         ariaLabel={title}
@@ -411,6 +414,7 @@ export function AgentDialog({
       })
     return (
       <Dialog
+        returnFocus={returnFocus}
         role="alertdialog"
         size="gestao"
         ariaLabel={title}
@@ -454,6 +458,7 @@ export function AgentDialog({
     const command = agentCommand(window.location.origin, step.token)
     return (
       <Dialog
+        returnFocus={returnFocus}
         className="compose-dialog agent-dialog"
         title={step.generated ? t('agent.generatedTitle') : step.reissued ? t('agent.reissuedTitle') : t('agent.createdTitle')}
         onClose={onClose}
@@ -506,6 +511,7 @@ export function AgentDialog({
   const colorLabelId = 'agent-dialog-color'
   return (
     <Dialog
+      returnFocus={returnFocus}
       className="compose-dialog agent-dialog"
       title={editing ? t('agent.editTitle') : t('agent.createTitle')}
       onClose={guard}

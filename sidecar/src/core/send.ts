@@ -57,6 +57,7 @@ export type WriteJob =
   // ADR-093 (A4-2a): the commands manifest's message or its edit (shared builders), sent and handed back like
   // `panel`; its scheduler is the panel's (core/anchored.ts).
   | { kind: 'commands'; channel: string; content: Record<string, unknown> }
+  | { kind: 'card'; channel: string; content: Record<string, unknown> }
 
 export const jobChannel = (job: WriteJob): string => (job.kind === 'text' ? job.req.channel : job.channel)
 
@@ -163,6 +164,7 @@ export function attemptJob(gateway: WriteGateway, job: WriteJob, txnId: string):
       return gateway.sendAttachment(job.channel, job.content, job.thread, txnId)
     case 'panel':
     case 'commands':
+    case 'card':
       return gateway.sendAttachment(job.channel, job.content, undefined, txnId)
   }
 }

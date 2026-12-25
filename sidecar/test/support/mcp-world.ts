@@ -1,11 +1,14 @@
 // The MCP server's unit harness (S-g1, PLANO-AGENTES §0.3.13): the Slack tests' in-memory facades
 // (slack-world.ts), the real local API server with `/mcp` on an ephemeral port, and the real MCP client
 // (`Client` + `StreamableHTTPClientTransport`) in either protocol era.
+import { isDeepStrictEqual } from 'node:util'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { PROTOCOL_PATTERNS } from '@tayet/shared/leak-scan'
 import { createApiServer, type ApiServer } from '../../src/api/server'
+import type { McpErrorCode } from '../../src/api/mcp/contract'
 import type { SetTimer } from '../../src/api/mcp/wait'
 import type { ApprovalFacade } from '../../src/core/approvals'
+import type { CardFacade } from '../../src/core/cards'
 import type { PanelFacade } from '../../src/core/panels'
 import type { CommandsFacade } from '../../src/core/commands'
 import { createWorld, TOKEN, type World } from './slack-world'
@@ -27,7 +30,7 @@ export interface McpHarness {
   close(): Promise<void>
 }
 
-export async function startMcp(opts: { world?: World; setTimer?: SetTimer; approvals?: ApprovalFacade; panels?: PanelFacade; commands?: CommandsFacade } = {}): Promise<McpHarness> {
+export async function startMcp(opts: { world?: World; setTimer?: SetTimer; approvals?: ApprovalFacade; cards?: CardFacade; panels?: PanelFacade; commands?: CommandsFacade } = {}): Promise<McpHarness> {
   const world = opts.world ?? createWorld()
   const logs: Array<Record<string, unknown>> = []
   const api = createApiServer({
@@ -38,6 +41,7 @@ export async function startMcp(opts: { world?: World; setTimer?: SetTimer; appro
     listen: { host: '127.0.0.1', port: 0 },
     log: (l) => logs.push(l),
     ...(opts.approvals !== undefined && { approvals: opts.approvals }),
+    ...(opts.cards !== undefined && { cards: opts.cards }),
     ...(opts.panels !== undefined && { panels: opts.panels }),
     ...(opts.commands !== undefined && { commands: opts.commands }),
     mcp: { ...(opts.setTimer !== undefined && { setTimer: opts.setTimer }) },
@@ -98,6 +102,60 @@ export interface ToolAnswer {
   isError?: boolean
   content: Array<{ type: string; text: string }>
   structuredContent?: Record<string, unknown>
+}
+
+// Every code a tool can refuse with (the type keeps the list complete): the only words of an answer a failure prints.
+const ERROR_CODES: Record<McpErrorCode, true> = {
+  conversation_not_found: true,
+  user_not_found: true,
+  message_not_found: true,
+  invalid_cursor: true,
+  invalid_argument: true,
+  not_member: true,
+  not_own_message: true,
+  not_editable: true,
+  not_approval: true,
+  not_card: true,
+  invalid_blocks: true,
+  card_too_large: true,
+  rate_limited: true,
+  payload_too_large: true,
+  file_too_large: true,
+  file_not_found: true,
+  upstream_failed: true,
+  revoked: true,
+  unavailable: true,
+  content_refused: true,
+  internal: true,
+}
+
+// The value of a good answer, for a run whose log must carry no message, id or token: a failure says the tool and
+// the kind of failure, never the answer nor what it was checked against.
+export function quietValue(tool: string, a: ToolAnswer, ids: readonly string[]): Record<string, unknown> {
+  const fail = (kind: string): Error => new Error(`${tool}: ${kind}`)
+  if (a.isError === true) {
+    const code = a.structuredContent?.code
+    throw fail(`refused (${typeof code === 'string' && Object.hasOwn(ERROR_CODES, code) ? code : 'no known code'})`)
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(a.content[0]?.text ?? 'null')
+  } catch {
+    throw fail('the text is not JSON')
+  }
+  if (a.structuredContent === undefined || !isDeepStrictEqual(parsed, a.structuredContent)) throw fail('the text and the structured content differ')
+  if (idShapeLeaks(a.structuredContent).length > 0) throw fail('an id shape in the answer')
+  const raw = JSON.stringify(a)
+  if (ids.some((id) => raw.includes(id))) throw fail('a protocol id in the answer')
+  return a.structuredContent
+}
+
+// One call and its quietValue. What a rejected call says can carry what the server answered: it is not repeated.
+export async function quietCall(client: Pick<Client, 'callTool'>, tool: string, args: Record<string, unknown>, ids: readonly string[]): Promise<Record<string, unknown>> {
+  const a = await client.callTool({ name: tool, arguments: args }).catch(() => {
+    throw new Error(`${tool}: the call failed`)
+  })
+  return quietValue(tool, a as unknown as ToolAnswer, ids)
 }
 
 export async function callTool(client: Client, name: string, args: Record<string, unknown> = {}): Promise<ToolAnswer> {

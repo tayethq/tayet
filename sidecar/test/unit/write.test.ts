@@ -1,9 +1,10 @@
 import { describe, it, expect, vi } from 'vitest'
+import { CARD_MSGTYPE } from '@tayet/shared/internal'
 import { encryptAttachment } from '@tayet/shared/internal/attachment-crypto'
 import { ReadError, type FileRef, type Resolver } from '../../src/core/read'
 import type { SendResult } from '../../src/core/queue'
 import type { WriteJob } from '../../src/core/send'
-import { createWriteFacade, UPLOAD_CEILING, WriteError, writeErrorOf, type WriteClient } from '../../src/core/write'
+import { createWriteFacade, UPLOAD_CEILING, WriteError, writeErrorOf, type WriteClient, type WriteDeps } from '../../src/core/write'
 
 // The write facade (core/write.ts, §0.3.7 items 2–8) over fakes: tokens in, raw ids to the queue,
 // tokens out; the targets (thread promotion, thread + replyTo, mentions), the owner rule, the
@@ -20,6 +21,7 @@ interface Ev {
   id: string
   sender: string
   type?: string
+  original?: Record<string, unknown>
   content?: Record<string, unknown>
   wire?: Record<string, unknown>
   redacted?: boolean
@@ -33,6 +35,7 @@ function event(e: Ev) {
     getId: () => e.id,
     getSender: () => e.sender,
     getType: () => e.type ?? 'm.room.message',
+    getOriginalContent: () => e.original ?? e.content ?? { msgtype: 'm.text' },
     getContent: () => e.content ?? { msgtype: 'm.text', body: 'x' },
     getWireContent: () => e.wire ?? e.content ?? {},
     isRedacted: () => e.redacted === true,
@@ -45,6 +48,7 @@ function event(e: Ev) {
 }
 
 interface Setup {
+  editCard?: WriteDeps['editCard']
   events?: Ev[]
   reactions?: Ev[]
   encrypted?: boolean
@@ -119,6 +123,7 @@ function setup(s: Setup = {}) {
   let n = 0
   const revokes = { n: 0 }
   const facade = createWriteFacade({
+    editCard: s.editCard,
     client,
     resolver,
     enqueue: (job) => {
@@ -207,6 +212,14 @@ describe('write facade: post (§0.3.7 items 1, 5, 6)', () => {
 })
 
 describe('write facade: edit and removal — only the agent’s own (§0.3.7 items 2, 3)', () => {
+  it.each(['m.text', 'io.tayet.approval'])('refuses PATCH even if the displayed card claims to be %s', async (msgtype) => {
+    const editCard = vi.fn<NonNullable<WriteDeps['editCard']>>()
+    const { facade, jobs } = setup({ editCard, events: [{ id: '$card', sender: ME, original: { msgtype: CARD_MSGTYPE }, content: { msgtype } }] })
+    await expect(facade.edit(CONV, 'ts-$card', 'new')).rejects.toMatchObject({ code: 'not_editable' })
+    expect(editCard).not.toHaveBeenCalled()
+    expect(jobs).toEqual([])
+  })
+
   const events: Ev[] = [
     { id: '$mine', sender: ME },
     { id: '$theirs', sender: ALICE },

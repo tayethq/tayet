@@ -130,6 +130,7 @@ export function OrgAdmin({
   // V3: it always opens on the Visão geral (the shell mounts again on every opening).
   const [page, setPage] = useState<Page>({ page: 'overview' })
   const [view, setView] = useState<'people' | 'invite' | 'agent' | 'removePerson'>('people')
+  const dialogOpener = useRef<HTMLButtonElement | null | undefined>(undefined)
   // ADR-086: what the AgentDialog opens on (create, or edit/remove of an agent of the list).
   const [agentMode, setAgentMode] = useState<AgentDialogMode>({ kind: 'create' })
   const [removing, setRemoving] = useState<Person | undefined>(undefined)
@@ -216,12 +217,14 @@ export function OrgAdmin({
 
   const addAgent = onCreateAgent
     ? (): void => {
+        dialogOpener.current = undefined
         setAgentMode({ kind: 'create' })
         setView('agent')
       }
     : undefined
 
-  const onAction = (person: Person, action: RowAction): void => {
+  const onAction = (person: Person, action: RowAction, opener: HTMLButtonElement | null): void => {
+    dialogOpener.current = opener
     switch (action) {
       case 'makeAdmin':
       case 'dropAdmin':
@@ -298,6 +301,7 @@ export function OrgAdmin({
     const danger = confirm.kind === 'demoteSelf'
     dialog = (
       <Dialog
+        returnFocus={dialogOpener.current}
         role="alertdialog"
         size="gestao"
         ariaLabel={copy.title}
@@ -363,6 +367,7 @@ export function OrgAdmin({
     }
     dialog = (
       <Dialog
+        returnFocus={dialogOpener.current}
         role="alertdialog"
         size="gestao"
         ariaLabel={t('admin.transferTitle', { name })}
@@ -424,6 +429,7 @@ export function OrgAdmin({
   } else if (view === 'agent' && onCreateAgent && onUpdateAgent && onReissueAgent && onRemoveAgent) {
     dialog = (
       <AgentDialog
+        returnFocus={dialogOpener.current}
         mode={agentMode}
         operatorName={displayName}
         operators={agentMode.kind === 'create' ? candidatesWithout() : undefined}
@@ -532,6 +538,7 @@ export function OrgAdmin({
     )
     dialog = (
       <Dialog
+        returnFocus={dialogOpener.current}
         role="alertdialog"
         size="gestao"
         ariaLabel={title}

@@ -447,7 +447,9 @@ export function Workspace({
   // Drill-in de perfil-de-outro (ADR-043): qual perfil está aberto (UserId opaco) ou null. Espelha
   // o padrão de estado local de `composing`/`accountOpen`. Gated por onLoadUserProfile (App liga; o
   // harness bare omite → a sub-tela nunca monta). Os entry points o setam no Commit 3.
-  const [openProfile, setOpenProfile] = useState<UserId | null>(null)
+  const [openProfile, setOpenProfile] = useState<{ user: UserId; opener?: HTMLButtonElement } | null>(null)
+  const profileUser = openProfile?.user
+  const showProfile = (user: UserId, opener?: HTMLButtonElement) => setOpenProfile({ user, opener })
   // The compose entry + dialog appear only when all three verbs are wired (App), never in the bare
   // render-scan harness mount.
   const canCompose = Boolean(onCreateChannel && onOpenDirectMessage && onOpenGroupConversation && loadKnownContacts)
@@ -459,9 +461,9 @@ export function Workspace({
   const canDm = Boolean(
     onOpenDirectMessage &&
       currentUser?.id &&
-      openProfile &&
-      openProfile !== currentUser.id &&
-      (usersById[openProfile]?.kind !== 'agent' || isOwnAgent?.(openProfile) === true),
+      profileUser &&
+      profileUser !== currentUser.id &&
+      (usersById[profileUser]?.kind !== 'agent' || isOwnAgent?.(profileUser) === true),
   )
   // Same gate for the identity footer + account modal: both verbs must be wired (App). The bare
   // render-scan harness omits them, so the footer never renders there.
@@ -1190,7 +1192,7 @@ export function Workspace({
           onEdit={editWired}
           onDelete={onDelete}
           onReply={replyWired}
-          onOpenProfile={onLoadUserProfile ? (u) => setOpenProfile(u) : undefined}
+          onOpenProfile={onLoadUserProfile ? showProfile : undefined}
           presenceOf={presenceOf}
           threadUnreadOf={threadUnreadByRoot ? (root) => threadUnreadByRoot[root.id]?.unread === true : undefined}
           onLoadOlder={onLoadOlder}
@@ -1263,7 +1265,7 @@ export function Workspace({
           onReact={onReact}
           onEdit={editWired}
           onDelete={onDelete}
-          onOpenProfile={onLoadUserProfile ? (u) => setOpenProfile(u) : undefined}
+          onOpenProfile={onLoadUserProfile ? showProfile : undefined}
           disabled={connection === 'offline'}
           postingClosed={!canPost}
           highlight={highlight}
@@ -1284,7 +1286,7 @@ export function Workspace({
           members={members ?? []}
           onConvertToChannel={onConvertToChannel}
           onLeaveChannel={onLeaveChannel}
-          onOpenProfile={onLoadUserProfile ? (u) => setOpenProfile(u) : undefined}
+          onOpenProfile={onLoadUserProfile ? showProfile : undefined}
           presenceOf={presenceOf}
           onClose={onCloseManage}
           narrow={narrow}
@@ -1315,7 +1317,7 @@ export function Workspace({
           onRemoveMember={onRemoveMember}
           onSetRole={onSetRole}
           loadCandidates={loadCandidates}
-          onOpenProfile={onLoadUserProfile ? (u) => setOpenProfile(u) : undefined}
+          onOpenProfile={onLoadUserProfile ? showProfile : undefined}
           presenceOf={presenceOf}
           onClose={onCloseManage}
           narrow={narrow}
@@ -1373,8 +1375,9 @@ export function Workspace({
         // && onLoadUserProfile) não inclui o verbo, então a não-nulidade NÃO está garantida aqui.
         // Prop ausente → o Dialog não põe CTA.
         <UserProfileDialog
-          key={openProfile}
-          userId={openProfile}
+          key={openProfile.user}
+          userId={openProfile.user}
+          returnFocus={openProfile.opener}
           onLoadUserProfile={onLoadUserProfile}
           onLoadCommonChannels={onLoadCommonChannels}
           onSelectChannel={onSelectChannel}

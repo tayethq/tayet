@@ -6,7 +6,8 @@
 // pushes only the `approval.answered` while no socket is open. Each mapped event goes to every open socket as an `events_api` envelope
 // (slack/socket.ts, slack/envelopes.ts), each envelope through the Slack edge.
 //
-//   message.received → `message` (channel, channel_type, user, text in mrkdwn, ts, thread_ts, files, event_ts)
+//   message.received → `message` (channel, channel_type, user, text in mrkdwn, blocks of a card or of a request,
+//                      ts, thread_ts, files, event_ts)
 //   message.edited   → `message` + `subtype: 'message_changed'`, `message` (the new one), `previous_message: { ts }`
 //   message.removed  → `message` + `subtype: 'message_deleted'`, `deleted_ts`
 //   mention          → `app_mention` (the core publishes it right after its message.received: the order on
@@ -25,12 +26,10 @@
 import type { BusEntry } from '../bus'
 import type { ApiEvent, ApiMe, ApiMessage } from '../contract'
 import { slackEventToken } from '../ids'
-import { slackMentionMode } from '../internal'
 import type { ReadFacade } from '../../core/read'
 import type { SlackChannelType, SlackEvent, SlackEventCallback, SlackMessageEvent } from './contract'
 import { nameOf } from './emoji'
-import { richToMrkdwn } from './mrkdwn'
-import { slackMessage, tsOfMs, type MessageView } from './translate'
+import { slackMessage, slackTextOf, tsOfMs, type MessageView } from './translate'
 
 type Log = (line: Record<string, unknown>) => void
 
@@ -80,6 +79,7 @@ export function slackEventsOf(entry: BusEntry, me: ApiMe, bot: string, view: Mes
       channel_type: channelType(read, conversation),
       user: s.user,
       text: s.text,
+      ...(s.blocks !== undefined && { blocks: s.blocks }),
       ts: s.ts,
       ...(m.thread !== undefined && { thread_ts: m.thread }),
       ...(s.files !== undefined && { files: s.files }),
@@ -108,12 +108,14 @@ export function slackEventsOf(entry: BusEntry, me: ApiMe, bot: string, view: Mes
       return [{ type: 'message', subtype: 'message_deleted', channel: e.conversation, channel_type: channelType(read, e.conversation), deleted_ts: e.id, ts: at, event_ts: at }]
     case 'mention': {
       const m = e.message
+      const { text, blocks } = slackMessage(m, view)
       return [
         {
           type: 'app_mention',
           channel: e.conversation,
           user: m.author,
-          text: view.text(m),
+          text,
+          ...(blocks !== undefined && { blocks }),
           ts: m.id,
           ...(m.thread !== undefined && { thread_ts: m.thread }),
           event_ts: m.id,
@@ -142,7 +144,7 @@ export function createSlackEvents(opts: SlackEventsOptions): SlackEvents {
     if (stopped) return
     const me = await opts.me()
     const bot = read.bot()
-    const view: MessageView = { me: me.id, text: (m) => richToMrkdwn(m.text, m.rich, m.mentions ?? [], { person }, slackMentionMode(m)), reaction: nameOf, base: opts.baseUrl?.() ?? null }
+    const view: MessageView = { me: me.id, text: (m) => slackTextOf(m, person), reaction: nameOf, base: opts.baseUrl?.() ?? null }
     if (entry.event.type === 'approval.answered') {
       if (opts.answered !== undefined) await opts.answered(entry.event, me, bot, view)
       return

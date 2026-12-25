@@ -6,7 +6,7 @@ import { signIn } from './support/login'
 import { setHidden, VISIBILITY_SHIM } from './support/visibility'
 import { png } from './support/media'
 import { closePicker, createChannel, deleteSharedRooms } from './support/rooms'
-import { channelRow, conversations, dmWith, expectTabTitle, messages, row, send, threadPanel, title } from './support/workspace'
+import { captureHeaderLine, channelRow, conversations, dmWith, expectHeaderLine, expectTabTitle, messages, row, send, threadPanel, title } from './support/workspace'
 import { COMPOSER, LIST, MANAGE, NEW_CONVERSATION, THREAD, TIMELINE } from './support/labels'
 
 // PLANO-RELEASE-PUBLICA §8.27 (ROTEIRO-U2 2.6, achados A e B). Par próprio do tier: mia (A) escreve
@@ -159,6 +159,9 @@ test('a DM with an image opens at its latest message; a thread reply shows on th
       // noa's own reply: the root shows the summary, and no unread marker for the author.
       await expect(row(pageB, rootText).getByRole('button', { name: TIMELINE.replies(1) })).toBeVisible()
       await expect(row(pageB, rootText).getByLabel(TIMELINE.unreadReplies)).toHaveCount(0)
+      // header-line: a direct conversation with the thread open, the three blocks share one bottom line.
+      await expectHeaderLine(pageB, { thread: true })
+      await captureHeaderLine(pageB, 'dm-thread')
     })
 
     // ADR-066/067 in the DM: the root carries "1 reply" and the "Unread replies" dot. mia has never

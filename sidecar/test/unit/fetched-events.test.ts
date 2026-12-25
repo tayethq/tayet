@@ -207,8 +207,9 @@ describe('fetched event identity and fresh server data', () => {
     const edit = { ...target, room_id: undefined, event_id: '$close', origin_server_ts: AT + 1, content: {
       'm.relates_to': { rel_type: RelationType.Replace, event_id: TARGET },
     } }
-    fetchEvent.mockResolvedValueOnce({ ...card, unsigned: { 'm.relations': { [RelationType.Replace]: edit } } })
-      .mockResolvedValueOnce(root).mockResolvedValueOnce(card).mockResolvedValueOnce(root)
+    // Each edit reads the card, reads it again in its turn, and reads its own instant.
+    const bundled = { ...card, unsigned: { 'm.relations': { [RelationType.Replace]: edit } } }
+    for (const raw of [bundled, bundled, root, card, card, root, card, card, root]) fetchEvent.mockResolvedValueOnce(raw)
     fetchRelations.mockResolvedValue({ chunk: [] })
     decrypt.mockImplementation((ev) => {
       if (ev.getId() === '$close') {
@@ -225,11 +226,14 @@ describe('fetched event identity and fresh server data', () => {
       return Promise.resolve({ ok: true, messageId: '$sent' })
     }
     const reader = createCardReader(client, () => ({}), () => ME, undefined, fetched)
-    const approval = createApprovalCore({ ...deps, enqueue, reader, watch: {} as ApprovalWatch })
-    const write = createWriteFacade({ ...deps, enqueue, editCard: approval.editCard })
+    const writer = () => createWriteFacade({ ...deps, enqueue, editCard: createApprovalCore({ ...deps, enqueue, reader, watch: {} as ApprovalWatch }).editCard })
+    const write = writer()
     await write.edit(channel, TARGET_TS, 'first')
+    // The same writer keeps the close it has just written, though this read of the server does not show it; a
+    // writer that wrote nothing takes only what the server shows, and nothing stays on the shared object.
     await write.edit(channel, TARGET_TS, 'second')
-    expect(closed).toEqual([true, false])
+    await writer().edit(channel, TARGET_TS, 'third')
+    expect(closed).toEqual([true, true, false])
   })
 
   it('uses the fresh history envelope for an unavailable row already in the registry', async () => {

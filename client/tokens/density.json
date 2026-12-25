@@ -17,6 +17,10 @@
       "$description": "Narrow shell (the stack below the width breakpoint): screen header, list top and footer, tall rows.",
       "row-height": { "$value": "56px", "$type": "dimension" }
     },
+    "header": {
+      "$description": "The top blocks of the wide window (organization, conversation, thread) share one bottom line.",
+      "height": { "$value": "56px", "$type": "dimension" }
+    },
     "touch-floor": {
       "$value": "44px",
       "$type": "dimension",

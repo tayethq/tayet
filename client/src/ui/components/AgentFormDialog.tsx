@@ -5,6 +5,7 @@ import { Button, Dialog, Field, ScreenHeader, type FieldA11y } from '../primitiv
 import { useCoveringScreen } from '../covering-screen'
 import { AgentAvatar, agentColorOf } from './AgentAvatar'
 import { RichText } from './RichText'
+import { LinkedText } from './LinkedText'
 import { t } from '../i18n'
 
 // ADR-103 (Proposto); workspace.md §25.5, §26 and §27. The agent's form. On a narrow window (`narrow`;
@@ -202,7 +203,7 @@ export function AgentFormDialog({
       {fields.map((f, i) =>
         f.kind === 'context' ? (
           <div key={`context-${i}`} className="agent-form__context">
-            {f.rich ? <RichText doc={f.rich} /> : <p className="agent-form__context-text">{f.text}</p>}
+            {f.rich ? <RichText doc={f.rich} /> : <p className="agent-form__context-text"><LinkedText text={f.text} /></p>}
           </div>
         ) : (
           <FieldControl

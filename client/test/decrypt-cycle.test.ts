@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { RoomEvent, MatrixEventEvent, ThreadEvent } from 'matrix-js-sdk'
+import { EventType, MatrixEvent, MatrixEventEvent, RelationType, RoomEvent, ThreadEvent } from 'matrix-js-sdk'
 import { DecryptionFailureCode } from 'matrix-js-sdk/lib/crypto-api'
 import { MatrixGateway } from '../src/acl/internal/matrix-client'
 import { CustodyReconsult } from '../src/acl/internal/key-recovery'
@@ -56,7 +56,7 @@ function fakeEncryptedEvent(opts: {
 }): FakeEncrypted {
   let phase: 'decrypting' | 'failed' | 'clear' = 'decrypting'
   let clearContent: Record<string, unknown> = {}
-  let replacement: Record<string, unknown> | undefined
+  let replacement: MatrixEvent | null = null
   const retries: unknown[] = []
   const wire: Record<string, unknown> = {
     algorithm: 'm.megolm.v1.aes-sha2',
@@ -79,7 +79,8 @@ function fakeEncryptedEvent(opts: {
     },
     getWireContent: () => wire,
     getType: () => (phase === 'decrypting' ? 'm.room.encrypted' : 'm.room.message'),
-    getContent: () => phase === 'clear' && replacement ? replacement : content(),
+    getContent: () => phase === 'clear' && replacement ? replacement.getContent()['m.new_content'] : content(),
+    getClearContent: () => phase === 'decrypting' ? null : content(),
     getOriginalContent: content,
     isRedacted: () => false,
     getId: () => opts.id,
@@ -87,9 +88,7 @@ function fakeEncryptedEvent(opts: {
     getSender: () => opts.sender ?? '@other:tayet.local',
     getRoomId: () => ROOM_ID,
     getTs: () => 1000,
-    replacingEvent: () => phase === 'clear' && replacement
-      ? { getSender: ev.getSender, getDate: () => new Date(2000) }
-      : null,
+    replacingEvent: () => phase === 'clear' ? replacement : null,
     replacingEventDate: () => undefined,
     getServerAggregatedRelation: () => undefined,
     getRelation: () => (wire['m.relates_to'] as object | undefined) ?? null,
@@ -104,7 +103,17 @@ function fakeEncryptedEvent(opts: {
     settleClear: (c, replacedWith) => {
       phase = 'clear'
       clearContent = c
-      replacement = replacedWith
+      replacement = replacedWith ? new MatrixEvent({
+        type: EventType.RoomMessage,
+        event_id: `${opts.id}-replacement`,
+        room_id: ROOM_ID,
+        sender: ev.getSender(),
+        origin_server_ts: 2000,
+        content: {
+          'm.relates_to': { rel_type: RelationType.Replace, event_id: opts.id },
+          'm.new_content': replacedWith,
+        },
+      }) : null
     },
     settleFailure: () => {
       phase = 'failed'

@@ -424,8 +424,8 @@ describe('write queue: mixed kinds share one line', () => {
 
 // ADR-091 dec. 13 (A3-6): the panel's writes are handed back — no 30 s deadline, the server's limit returned
 // at once (its scheduler keeps the version, core/panels.ts).
-describe('write queue: the panel job is handed back', () => {
-  const job: WriteJob = { kind: 'panel', channel: ROOM, content: { msgtype: 'io.tayet.panel' } }
+describe.each(['panel', 'commands', 'card'] as const)('write queue: the %s job is handed back', (kind) => {
+  const job: WriteJob = { kind, channel: ROOM, content: { body: 'Update' } }
   const queueOf = (g: ReturnType<typeof fakeGateway>) => createWriteQueue({ gateway: g.gateway, makeTxnId: () => `t${Math.random()}`, onRevoked: () => {}, log: () => {} })
 
   it('a 429 → `rate-limited` at once with the server’s wait (one attempt, cancelled), even inside the deadline', async () => {

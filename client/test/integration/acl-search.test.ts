@@ -1,3 +1,4 @@
+import type { MatrixClient } from 'matrix-js-sdk'
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { MatrixGateway } from '../../src/acl/internal/matrix-client'
 import { memorySearchDbNames, searchDbName } from '../../src/acl/internal/search-store'
@@ -62,11 +63,13 @@ describe.skipIf(!SYNAPSE)('ACL search (integration, ADR-074)', () => {
     let roomIdRaw: string
     let aliceToken: string
     let bobToken: string
+    let bobName: string
 
     beforeAll(async () => {
-      const [a, b] = await freshUsers(['sra', 'srb'])
+      const [a, b] = await freshUsers(['sra', 'srb'], { oidc: ['sra'] })
       aliceToken = a.token
       bobToken = b.token
+      bobName = b.name
       alice = new MatrixGateway(OPTS)
       await alice.connect(asSession(aliceToken))
       bob = new MatrixGateway(OPTS)
@@ -122,6 +125,54 @@ describe.skipIf(!SYNAPSE)('ACL search (integration, ADR-074)', () => {
         return h.length > 0 ? h : undefined
       })
       expect(own[0]!.message.mine).toBe(true)
+    }, 180_000)
+
+    it.skipIf(!ADMIN)('a second device backfills only the edited text of an old encrypted message', async () => {
+      const admin = mintAdminToken(PROBE_USER)
+      try {
+        await liftMessageRatelimit(admin, await whoami(aliceToken))
+      } finally {
+        killSessions(PROBE_USER)
+      }
+      const original = `originalbusca${nonce}`
+      const edited = `editadabusca${nonce}`
+      const barrier = `barreirabusca${nonce}`
+      const id = await alice.sendMessage(channelId, { kind: 'text', text: original })
+      const incoming = await until('bob reads the original', async () => (await bob.searchMessages(original))[0])
+      await alice.editMessage(id, { kind: 'text', text: edited })
+      for (let i = 0; i < 33; i++) {
+        await alice.sendMessage(channelId, { kind: 'text', text: `enchimento ${i} ${nonce}` })
+      }
+      await alice.sendMessage(channelId, { kind: 'text', text: barrier })
+      const barrierHits = () => bob.searchMessages(barrier, { channel: channelId })
+      await until(
+        'bob reads the barrier',
+        async () => (await barrierHits()).find(({ message }) => message.body.kind === 'text' && message.body.text === barrier),
+        { snapshot: async () => `hits=${(await barrierHits()).length}` },
+      )
+
+      const clientOf = (gateway: MatrixGateway) => (gateway as unknown as { client: MatrixClient }).client
+      const keys = await clientOf(bob).getCrypto()!.exportRoomKeys()
+      // Use a fresh device and an empty device index, as a browser on another machine would.
+      const secondToken = await mintToken(bobName)
+      await bob.signOut()
+      bobToken = secondToken
+      const second = new MatrixGateway(OPTS)
+      try {
+        await second.connect(asSession(secondToken))
+        const room = clientOf(second).getRoom(roomIdRaw)!
+        expect(room.findEventById(incoming.message.id)).toBeUndefined()
+        await clientOf(second).getCrypto()!.importRoomKeys(keys)
+        const hits = await until('second device backfills edited text', async () => {
+          const found = await second.searchMessages(edited, { channel: channelId })
+          return found.length > 0 ? found : undefined
+        }, { timeoutMs: 90_000 })
+        expect(hits.map((hit) => hit.message.body)).toEqual([{ kind: 'text', text: edited }])
+        expect(await second.searchMessages(original, { channel: channelId })).toEqual([])
+        assertNoLeak(hits[0]!)
+      } finally {
+        await second.disconnect()
+      }
     }, 180_000)
   })
 

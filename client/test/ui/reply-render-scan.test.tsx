@@ -38,14 +38,14 @@ const target: Message = {
   author: alice.id,
   body: {
     kind: 'text',
-    text: 'shall we **ship** it?',
+    text: 'shall we **ship** https://example.com?',
     rich: [
       {
         t: 'p',
         children: [
           { t: 'text', text: 'shall we ' },
           { t: 'strong', children: [{ t: 'text', text: 'ship' }] },
-          { t: 'text', text: ' it?' },
+          { t: 'text', text: ' https://example.com?' },
         ],
       },
     ],
@@ -99,14 +99,17 @@ describe('Reply preview DOM render-scan (P1 on screen)', () => {
 
     const text = container.textContent ?? ''
     // Positive controls — the preview DOES show clean content:
-    expect(text).toContain('shall we ship it?') // quoted excerpt of the rich target (plain text)
+    expect(text).toContain('shall we ship https://example.com?') // quoted excerpt of the rich target (plain text)
     expect(text).toContain('Alice Anderson') // quoted author (display name, never the id)
     expect(text).toContain('yes, ship it') // the reply itself
     expect(text).toContain(copy.timeline.earlierMessage) // degraded preview label
     expect(text).toContain(copy.composer.replyingTo) // composer reply mode indicator
 
     // The loaded preview is clickable; the degraded one is NOT (no button).
-    expect(container.querySelector('button.message__quote')).toBeTruthy()
+    const quote = container.querySelector('button.message__quote')!
+    expect(quote.textContent).toContain('https://example.com?')
+    expect(quote.querySelector('a')).toBeNull()
+    expect(container.querySelector('.rich a')?.textContent).toBe('https://example.com')
     const unavailable = container.querySelector('.message__quote--unavailable')
     expect(unavailable).toBeTruthy()
     expect(unavailable!.tagName).not.toBe('BUTTON')

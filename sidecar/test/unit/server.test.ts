@@ -1,5 +1,8 @@
 import { describe, it, expect, afterEach, vi } from 'vitest'
 import { request } from 'node:http'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { connect, createServer as createTcp, type Socket } from 'node:net'
 import { createApiServer, type ApiServer } from '../../src/api/server'
 import { AddressInUseError, startLocalApi } from '../../src/api/start'
@@ -8,6 +11,7 @@ import type { ApiEvent, ApiMessage } from '../../src/api/contract'
 import type { Core } from '../../src/core/handle'
 import { WriteError, type WriteFacade } from '../../src/core/write'
 import type { ApprovalFacade } from '../../src/core/approvals'
+import { approvalBlocksOf, approvalFallbackOf, CardWriteError, type CardFacade } from '../../src/core/cards'
 import type { PanelFacade } from '../../src/core/panels'
 import type { CommandsFacade } from '../../src/core/commands'
 
@@ -888,14 +892,18 @@ describe('write routes: approval cards (A3-3)', () => {
   const fakeApprovals = () => {
     const calls: unknown[] = []
     const approvals: ApprovalFacade = {
-      checkAnswerers: () => Promise.resolve(),
+      prepare: () => Promise.reject(new Error('unused')),
       request: (c, r) => {
         calls.push(['request', c, r])
         return Promise.resolve(card({ text: r.text }))
       },
-      close: (c, ts, text, rich) => {
-        calls.push(['close', c, ts, text, rich])
-        return Promise.resolve(card({ id: ts, approval: { options: [{ id: 'ok', label: 'Verificar' }], state: 'closed' } }))
+      close: (c, ts, text, rich, blocks) => {
+        calls.push(blocks === undefined ? ['close', c, ts, text, rich] : ['close', c, ts, text, rich, blocks])
+        return Promise.resolve(card({ id: ts, text: text ?? 'Publicar?', approval: { options: [{ id: 'ok', label: 'Verificar' }], state: 'closed' } }))
+      },
+      edit: (c, ts, req) => {
+        calls.push(['edit', c, ts, req])
+        return Promise.resolve(card({ id: ts, text: req.text ?? 'Publicar?', editedAt: 7 }))
       },
       state: (c, ts) => {
         calls.push(['state', c, ts])
@@ -1306,12 +1314,13 @@ describe('write routes: a card that asks for several answers (ADR-104)', () => {
   const fakeApprovals = () => {
     const calls: unknown[] = []
     const approvals: ApprovalFacade = {
-      checkAnswerers: () => Promise.resolve(),
+      prepare: () => Promise.reject(new Error('unused')),
       request: (c, r) => {
         calls.push(['request', c, r])
         return Promise.resolve(msg({ id: '1.000002', text: r.text, approval: { options, needed: r.needed, answers: [], state: 'open' } }))
       },
       close: () => Promise.reject(new Error('unused')),
+      edit: () => Promise.reject(new Error('unused')),
       state: () => Promise.reject(new Error('unused')),
     }
     return { approvals, calls }
@@ -1373,12 +1382,13 @@ describe('write routes: a card that names who may answer', () => {
   const fakeApprovals = () => {
     const calls: unknown[] = []
     const approvals: ApprovalFacade = {
-      checkAnswerers: () => Promise.resolve(),
+      prepare: () => Promise.reject(new Error('unused')),
       request: (c, r) => {
         calls.push(['request', c, r])
         return Promise.resolve(msg({ id: '1.000002', text: r.text, approval: { options, state: 'open', ...(r.answerers !== undefined && { answerers: r.answerers }) } }))
       },
       close: () => Promise.reject(new Error('unused')),
+      edit: () => Promise.reject(new Error('unused')),
       state: () => Promise.reject(new Error('unused')),
     }
     return { approvals, calls }
@@ -1405,6 +1415,324 @@ describe('write routes: a card that names who may answer', () => {
       const r2 = await send(port, path, { method: 'POST', ...json({ text: 'x', options, answerers, ...(needed !== undefined && { needed }) }) })
       expect([r2.status, errCode(r2)], JSON.stringify(answerers)).toEqual([400, 'invalid_argument'])
     }
+    expect(a.calls).toHaveLength(1)
+  })
+})
+
+describe('structured card routes', () => {
+  const collection = '/v1/conversations/CAAAAAAAAAA/cards'
+  const path = collection + '/1730900000.100123'
+  const blocks = [{ type: 'header' as const, text: 'Build' }]
+  const withBlocks = msg({ text: 'Build', blocks })
+  const cardApi = () => ({
+    create: vi.fn(() => Promise.resolve(withBlocks)),
+    replace: vi.fn(() => Promise.resolve({ conversation: withBlocks.conversation, id: withBlocks.id, pending: true as const })),
+    get: vi.fn(() => Promise.resolve({ message: withBlocks, pending: false })),
+  })
+
+  it('returns the accepted message, the pending receipt and the current message', async () => {
+    const cards = cardApi()
+    const { port } = await start(fakeRead().read, { cards })
+    expect(await send(port, collection, { method: 'POST', ...json({ blocks, markdown: false, thread: '1.000001', mentions: ['UAAAAAAAAAA'] }) })).toMatchObject({ status: 200, body: withBlocks })
+    expect(cards.create).toHaveBeenCalledWith(withBlocks.conversation, { text: 'Build', blocks: [{ kind: 'header', text: 'Build' }], thread: '1.000001', mentions: ['UAAAAAAAAAA'] })
+    expect(await send(port, path, { method: 'PUT', ...json({ blocks }) })).toMatchObject({ status: 202, body: { conversation: withBlocks.conversation, id: withBlocks.id, pending: true } })
+    expect(await call(port, path)).toMatchObject({ status: 200, body: { message: withBlocks, pending: false } })
+  })
+
+  it('withholds only the message in the GET and preserves pending', async () => {
+    const cards = cardApi()
+    cards.get.mockResolvedValue({ message: msg({ blocks: [{ type: 'header', text: '@alice:tayet.local' }] }), pending: true })
+    const { port } = await start(fakeRead().read, { cards })
+    const answer = await call(port, path)
+    expect(answer).toMatchObject({ status: 200, body: { message: { text: '', unavailable: true }, pending: true } })
+    expect(answer.body.message).not.toHaveProperty('blocks')
+  })
+
+  it('returns stable errors in validation order without reflecting input', async () => {
+    const cards = cardApi()
+    const { port } = await start(fakeRead().read, { cards })
+    for (const body of [{ blocks, unknownSecret: 'marker' }, { blocks, text: ' ' }, { text: 'Build' },
+      { blocks: null, markdown: 'true' }, { blocks: null, thread: 1 }, { blocks: null, mentions: [1] }]) {
+      const res = await send(port, collection, { method: 'POST', ...json(body) })
+      expect([res.status, errCode(res)]).toEqual([400, 'invalid_argument'])
+      expect(res.raw.toString()).not.toMatch(/unknownSecret|marker/)
+    }
+    for (const [body, field] of [
+      [{ blocks: [{ type: 'header', text: 'marker', unknownSecret: true }] }, 'blocks[0]'],
+      [{ blocks: [{ type: 'section', text: null }] }, 'blocks[0].text'],
+    ] as const) {
+      const res = await send(port, collection, { method: 'POST', ...json(body) })
+      expect(res).toMatchObject({ status: 400, body: { error: { code: 'invalid_blocks', path: field } } })
+      expect(res.raw.toString()).not.toMatch(/unknownSecret|marker/)
+    }
+    for (const body of [{ blocks, mentions: [] }, { blocks, thread: '1.000001' }, { blocks, markdown: null }, { blocks, text: ' ' }, {}]) {
+      const res = await send(port, path, { method: 'PUT', ...json(body) })
+      expect([res.status, errCode(res)]).toEqual([400, 'invalid_argument'])
+    }
+    const bigBlocks = Array.from({ length: 14 }, () => ({ type: 'section', text: 'a'.repeat(2900) }))
+    for (const [body, field, max] of [[{ blocks: bigBlocks }, 'blocks', 32768], [{ blocks, text: '@alice:tayet.local ' + 'b'.repeat(4097) }, 'text', 4096]] as const) {
+      const res = await send(port, path, { method: 'PUT', ...json(body) })
+      expect(res).toMatchObject({ status: 413, body: { error: { code: 'card_too_large', path: field, max } } })
+      expect((res.body.error as { bytes: number }).bytes).toBeGreaterThan(max)
+    }
+    expect(cards.create).not.toHaveBeenCalled()
+    expect(cards.replace).not.toHaveBeenCalled()
+    cards.get.mockRejectedValue(new WriteError('not_card'))
+    expect(await call(port, path)).toMatchObject({ status: 400, body: { error: { code: 'not_card' } } })
+  })
+
+  it.each(['POST', 'PUT'])('refuses content before the %s facade call', async (method) => {
+    const cards = cardApi()
+    const { port } = await start(fakeRead().read, { cards })
+    const res = await send(port, method === 'POST' ? collection : path, {
+      method, ...json({ blocks: [{ type: 'section', text: '**@alice:tayet.local**' }], text: 'Build', markdown: true }),
+    })
+    expect(res).toMatchObject({ status: 422, body: { error: { code: 'content_refused', refused: [{ field: 'blocks[0].text', pattern: 'user_id' }] } } })
+    expect(cards.create).not.toHaveBeenCalled()
+    expect(cards.replace).not.toHaveBeenCalled()
+  })
+
+  it('is wired through startLocalApi', async () => {
+    const cards = cardApi()
+    const storeDir = await mkdtemp(join(tmpdir(), 'card-api-'))
+    try {
+      const core = { read: fakeRead().read, write: fakeWrite().write, cards, state: () => 'online',
+        localToken: TOKEN, storeDir, productUrl: 'https://tayet.example' } as unknown as Core
+      const api = await startLocalApi(core, { host: '127.0.0.1', port: 0 }, () => {})
+      servers.push(api)
+      expect((await call(Number(new URL(api.url!).port), path)).status).toBe(200)
+    } finally {
+      await rm(storeDir, { recursive: true, force: true })
+    }
+  })
+
+  it('returns 404 without the facade and 405 with each route’s Allow', async () => {
+    const { port } = await start(fakeRead().read)
+    expect((await call(port, path)).status).toBe(404)
+    expect((await send(port, collection, { method: 'POST', ...json({ blocks }) })).status).toBe(404)
+    expect((await send(port, path, { method: 'PUT', ...json({ blocks }) })).status).toBe(404)
+    expect(await call(port, collection)).toMatchObject({ status: 405, headers: { allow: 'POST' } })
+    expect(await call(port, path, { method: 'DELETE' })).toMatchObject({ status: 405, headers: { allow: 'GET, PUT' } })
+  })
+})
+
+// Blocks in an approval request: the creation, the close and the message PATCH, over a fake facade — the
+// conversion, the fallback, the probe before the facade, and the errors, none of which echoes the caller.
+describe('write routes: approval blocks', () => {
+  const conversation = 'CAAAAAAAAAA'
+  const path = `/v1/conversations/${conversation}/approvals`
+  const message = `/v1/conversations/${conversation}/messages/1.000001`
+  const options = [{ id: 'ok', label: 'Verificar' }]
+  const blocks = [{ type: 'header', text: 'Deploy 42' }, { type: 'section', text: 'Muda **o banco**' }]
+  const plain = [{ kind: 'header', text: 'Deploy 42' }, { kind: 'section', text: { text: 'Muda **o banco**' } }]
+  const view = [{ type: 'header', text: 'Deploy 42' }, { type: 'section', text: { text: 'Muda **o banco**' } }]
+  const fallback = 'Deploy 42\n\nMuda **o banco**'
+  const world = () => {
+    const calls: unknown[] = []
+    const answer = (over: Partial<ApiMessage> = {}): ApiMessage => msg({ id: '1.000001', text: fallback, blocks: view as never, approval: { options, state: 'open' }, ...over })
+    // As the facade answers: `null` removes the blocks, and the text is the given one or the current one.
+    const removed = (ts: string, text: string | undefined, editedAt?: number): ApiMessage => {
+      const out = answer({ id: ts, text: text ?? 'Publicar?', ...(editedAt !== undefined && { editedAt }) })
+      delete out.blocks
+      return out
+    }
+    const approvals: ApprovalFacade = {
+      prepare: () => Promise.reject(new Error('unused')),
+      request: (c, r) => (calls.push(['request', c, r]), Promise.resolve(answer({ text: r.text }))),
+      close: (c, ts, text, rich, b) => (calls.push(['close', c, ts, text, rich, b]), Promise.resolve(b === null ? removed(ts, text) : answer({ id: ts }))),
+      edit: (c, ts, r) => (calls.push(['edit', c, ts, r]), Promise.resolve(r.blocks === null ? removed(ts, r.text, 7) : answer({ id: ts, editedAt: 7 }))),
+      state: () => Promise.reject(new Error('unused')),
+    }
+    const w = fakeWrite()
+    return { approvals, calls, w }
+  }
+
+  it('POST with blocks: text optional and plain, `markdown` formats the blocks, the answer carries them', async () => {
+    const a = world()
+    const { port } = await start(fakeRead().read, { approvals: a.approvals })
+    const r = await send(port, path, { method: 'POST', ...json({ blocks, options }) })
+    expect(r).toMatchObject({ status: 200, body: { text: fallback, blocks: view } })
+    expect(a.calls[0]).toEqual(['request', conversation, { text: fallback, options, blocks: plain }])
+    await send(port, path, { method: 'POST', ...json({ text: '**Publicar?**', blocks, options, markdown: true }) })
+    const [, , req] = a.calls[1] as [string, string, { text: string; rich?: unknown; blocks: Array<{ text?: { rich?: unknown } }> }]
+    expect(req.text).toBe('**Publicar?**')
+    expect(req).not.toHaveProperty('rich')
+    expect(req.blocks[1]?.text?.rich).toBeDefined()
+    // A list whose fallback is empty is still a request.
+    await send(port, path, { method: 'POST', ...json({ blocks: [{ type: 'context', elements: [] }], options }) })
+    expect(a.calls[2]).toEqual(['request', conversation, { text: '', options, blocks: [{ kind: 'context', items: [] }] }])
+  })
+
+  it('POST errors: blocks null, no text without blocks, a blank text, an unknown field, invalid blocks — nothing echoed, nothing sent', async () => {
+    const a = world()
+    const { port } = await start(fakeRead().read, { approvals: a.approvals })
+    for (const body of [{ blocks: null, text: 'x', options }, { options }, { text: ' ', options }, { blocks, text: ' ', options }, { blocks, options, secretKey: 'marker' }]) {
+      const r = await send(port, path, { method: 'POST', ...json(body) })
+      expect([r.status, errCode(r)], JSON.stringify(body)).toEqual([400, 'invalid_argument'])
+      expect(r.raw.toString()).not.toMatch(/secretKey|marker/)
+    }
+    const bad = await send(port, path, { method: 'POST', ...json({ blocks: [{ type: 'section', text: 'marker', secretKey: 1 }], options }) })
+    expect(bad).toMatchObject({ status: 400, body: { error: { code: 'invalid_blocks', path: 'blocks[0]' } } })
+    expect(bad.raw.toString()).not.toMatch(/secretKey|marker/)
+    expect(a.calls).toEqual([])
+  })
+
+  it('the facade’s size refusals: 413 card_too_large with the path, the bytes and the limit, and no value', async () => {
+    const a = world()
+    const { port } = await start(fakeRead().read, { approvals: a.approvals, write: a.w.write })
+    a.approvals.request = () => Promise.reject(new CardWriteError({ code: 'too_large', bytes: 40_000, max: 32_768 }))
+    a.approvals.close = () => Promise.reject(new CardWriteError({ code: 'fallback_too_large', bytes: 5_120, max: 4_096 }))
+    a.approvals.edit = () => Promise.reject(new CardWriteError({ code: 'invalid', path: 'blocks[0].text' }))
+    expect(await send(port, path, { method: 'POST', ...json({ blocks, options }) })).toMatchObject({ status: 413, body: { error: { code: 'card_too_large', path: 'blocks', bytes: 40_000, max: 32_768 } } })
+    const long = 'marker'.repeat(900)
+    const closed = await send(port, `${path}/1.000001/close`, { method: 'POST', ...json({ text: long }) })
+    expect(closed).toMatchObject({ status: 413, body: { error: { code: 'card_too_large', path: 'text', bytes: 5_120, max: 4_096 } } })
+    expect(closed.raw.toString()).not.toContain('marker')
+    expect(await send(port, message, { method: 'PATCH', ...json({ blocks }) })).toMatchObject({ status: 400, body: { error: { code: 'invalid_blocks', path: 'blocks[0].text' } } })
+    // The PATCH without blocks reaches write.edit, whose card edit has the same refusal.
+    a.w.write.edit = () => Promise.reject(new CardWriteError({ code: 'fallback_too_large', bytes: 5_400, max: 4_096 }))
+    expect(await send(port, message, { method: 'PATCH', ...json({ text: long }) })).toMatchObject({ status: 413, body: { error: { code: 'card_too_large', path: 'text' } } })
+  })
+
+  it('close: `{}` keeps the request, a list replaces (fallback generated), null removes (text absent keeps it; a text keeps its format)', async () => {
+    const a = world()
+    const { port } = await start(fakeRead().read, { approvals: a.approvals })
+    const close = `${path}/1.000001/close`
+    expect((await send(port, close, { method: 'POST', ...json({}) })).status).toBe(200)
+    expect((await send(port, close, { method: 'POST', ...json({ blocks }) })).body).toMatchObject({ blocks: view })
+    const gone = await send(port, close, { method: 'POST', ...json({ blocks: null }) })
+    expect(gone).toMatchObject({ status: 200, body: { text: 'Publicar?' } })
+    expect(gone.body).not.toHaveProperty('blocks')
+    const ended = await send(port, close, { method: 'POST', ...json({ blocks: null, text: '**Fim**', markdown: true }) })
+    expect(ended).toMatchObject({ status: 200, body: { text: '**Fim**' } })
+    expect(ended.body).not.toHaveProperty('blocks')
+    expect((await send(port, close, { method: 'POST', ...json({ blocks: 'x' }) })).body).toMatchObject({ error: { code: 'invalid_blocks', path: 'blocks' } })
+    expect(a.calls[0]).toEqual(['close', conversation, '1.000001', undefined, undefined, undefined])
+    expect(a.calls[1]).toEqual(['close', conversation, '1.000001', fallback, undefined, plain])
+    expect(a.calls[2]).toEqual(['close', conversation, '1.000001', undefined, undefined, null])
+    expect(a.calls[3]).toMatchObject(['close', conversation, '1.000001', '**Fim**', [{ t: 'p' }], null])
+    expect(a.calls).toHaveLength(4)
+  })
+
+  it('PATCH: a list or null goes to the approval facade; no blocks → write.edit; `{}` and null without text → 400', async () => {
+    const a = world()
+    const { port } = await start(fakeRead().read, { approvals: a.approvals, write: a.w.write })
+    expect(await send(port, message, { method: 'PATCH', ...json({ blocks }) })).toMatchObject({ status: 200, body: { blocks: view, editedAt: 7 } })
+    expect(a.calls[0]).toEqual(['edit', conversation, '1.000001', { text: fallback, blocks: plain }])
+    const gone = await send(port, message, { method: 'PATCH', ...json({ text: '**Só texto**', markdown: true, blocks: null }) })
+    expect(gone).toMatchObject({ status: 200, body: { text: '**Só texto**', editedAt: 7 } })
+    expect(gone.body).not.toHaveProperty('blocks')
+    expect(a.calls[1]).toMatchObject(['edit', conversation, '1.000001', { text: '**Só texto**', rich: [{ t: 'p' }], blocks: null }])
+    await send(port, message, { method: 'PATCH', ...json({ text: 'Plano', blocks, markdown: true }) })
+    expect(a.calls[2]).toMatchObject(['edit', conversation, '1.000001', { text: 'Plano' }])
+    expect((a.calls[2] as [string, string, string, object])[3]).not.toHaveProperty('rich')
+    await send(port, message, { method: 'PATCH', ...json({ text: 'Novo' }) })
+    expect(a.w.calls).toEqual([['edit', conversation, '1.000001', 'Novo']])
+    for (const body of [{}, { blocks: null }, { markdown: true }, { text: 'x', secretKey: 'marker' }]) {
+      const r = await send(port, message, { method: 'PATCH', ...json(body) })
+      expect([r.status, errCode(r)], JSON.stringify(body)).toEqual([400, 'invalid_argument'])
+      expect(r.raw.toString()).not.toMatch(/secretKey|marker/)
+    }
+    expect(a.calls).toHaveLength(3)
+  })
+
+  it('PATCH with blocks on a message that is not the agent’s request: not_approval, not_editable, not_own_message', async () => {
+    const a = world()
+    const { port } = await start(fakeRead().read, { approvals: a.approvals })
+    for (const [err, status] of [['not_approval', 400], ['not_editable', 400], ['not_own_message', 403]] as const) {
+      a.approvals.edit = () => Promise.reject(new WriteError(err))
+      const r = await send(port, message, { method: 'PATCH', ...json({ blocks: null, text: 'marker' }) })
+      expect([r.status, errCode(r)]).toEqual([status, err])
+      expect(r.raw.toString()).not.toContain('marker')
+    }
+    // Without the facade nothing is an approval request.
+    const { port: bare } = await start(fakeRead().read)
+    expect(errCode(await send(bare, message, { method: 'PATCH', ...json({ blocks }) }))).toBe('not_approval')
+  })
+
+  it.each([
+    ['POST', path, { options }],
+    ['PATCH', message, {}],
+    ['POST', `${path}/1.000001/close`, {}],
+  ] as const)('%s %s: an id shape in a block is refused before the facade, by the caller’s path; “Verificar” passes', async (method, at, extra) => {
+    const a = world()
+    const { port } = await start(fakeRead().read, { approvals: a.approvals, write: a.w.write })
+    const r = await send(port, at, { method, ...json({ ...extra, blocks: [{ type: 'section', fields: ['ok', '**@alice:tayet.local**'] }], markdown: true }) })
+    expect(r).toMatchObject({ status: 422, body: { error: { code: 'content_refused', refused: [{ field: 'blocks[0].fields[1]', pattern: 'user_id' }] } } })
+    expect(r.raw.toString()).not.toContain('@alice')
+    expect(a.calls).toEqual([])
+    expect(a.w.calls).toEqual([])
+    expect((await send(port, at, { method, ...json({ ...extra, blocks: [{ type: 'header', text: 'Verificar' }] }) })).status).toBe(200)
+    expect(a.calls).toHaveLength(1)
+  })
+
+  it.each([
+    ['POST', path, { options }],
+    ['PATCH', message, {}],
+    ['POST', `${path}/1.000001/close`, {}],
+    ['POST', `/v1/conversations/${conversation}/cards`, {}],
+    ['PUT', `/v1/conversations/${conversation}/cards/1.000001`, {}],
+  ] as const)('%s %s: an id shape only the converted Markdown has is refused before the facade, once, by the caller’s path', async (method, at, extra) => {
+    const hidden = '_$' + 'Q'.repeat(43) + '_'
+    const a = world()
+    const cards = { create: vi.fn<CardFacade['create']>(), replace: vi.fn<CardFacade['replace']>(), get: vi.fn<CardFacade['get']>() }
+    const { port } = await start(fakeRead().read, { approvals: a.approvals, write: a.w.write, cards })
+    const body = { ...extra, text: 'Pedido', blocks: [{ type: 'section', text: 'ok' }, { type: 'context', elements: [{ type: 'text', text: hidden }] }], markdown: true }
+    const r = await send(port, at, { method, ...json(body) })
+    expect([r.status, r.body]).toMatchObject([422, { error: { code: 'content_refused', refused: [{ field: 'blocks[1].elements[0].text', pattern: 'message_id' }] } }])
+    expect((r.body as { error: { refused: unknown[] } }).error.refused).toHaveLength(1)
+    expect(r.raw.toString()).not.toContain('QQQQ')
+    expect([a.calls, a.w.calls, cards.create.mock.calls, cards.replace.mock.calls]).toEqual([[], [], [], []])
+  })
+
+  it.each([
+    ['POST', path, { options }],
+    ['PATCH', message, {}],
+    ['PATCH', message, { blocks: null }],
+    ['POST', `${path}/1.000001/close`, {}],
+  ] as const)('%s %s %j: the same for the formatted text of a request without blocks', async (method, at, extra) => {
+    const a = world()
+    const { port } = await start(fakeRead().read, { approvals: a.approvals, write: a.w.write })
+    const r = await send(port, at, { method, ...json({ ...extra, text: '_$' + 'Q'.repeat(43) + '_', markdown: true }) })
+    expect(r).toMatchObject({ status: 422, body: { error: { code: 'content_refused', refused: [{ field: 'text', pattern: 'message_id' }] } } })
+    expect([a.calls, a.w.calls]).toEqual([[], []])
+  })
+
+  it.each([
+    ['PATCH', message],
+    ['POST', `${path}/1.000001/close`],
+  ] as const)('%s %s: only a text, on a request that keeps its blocks: its formatted text is not in the answer, so it refuses nothing', async (method, at) => {
+    const body = { text: '_$' + 'Q'.repeat(43) + '_', markdown: true }
+    const a = world()
+    const read = fakeRead().read
+    read.message = (_c, ts) => Promise.resolve(msg({ id: ts, text: fallback, blocks: view as never }))
+    const { port } = await start(read, { approvals: a.approvals, write: a.w.write })
+    expect((await send(port, at, { method, ...json(body) })).status).toBe(200)
+    expect([...a.calls, ...a.w.calls]).toHaveLength(1)
+    // A shape in the string itself is still refused; so is a target that cannot be read.
+    expect((await send(port, at, { method, ...json({ ...body, text: '@alice:tayet.local' }) })).status).toBe(422)
+    read.message = () => Promise.reject(new Error('marker'))
+    expect((await send(port, at, { method, ...json(body) })).status).toBe(422)
+    expect([...a.calls, ...a.w.calls]).toHaveLength(1)
+  })
+
+  it.each([
+    ['POST', path, { options }],
+    ['PATCH', message, {}],
+    ['POST', `${path}/1.000001/close`, {}],
+  ] as const)('%s %s: a generated fallback whose cut forms an event id is refused before the facade; a text of its own passes', async (method, at, extra) => {
+    // The fallback is cut at 4 KiB: the 43 characters after the `$` that are kept become an event id's shape.
+    const tail = 'Q'.repeat(60)
+    const cut = [{ type: 'section', text: 'a'.repeat(2000) }, { type: 'section', text: `${'b'.repeat(2046)} $${tail}` }]
+    expect(approvalFallbackOf(approvalBlocksOf(cut, false))).toMatch(/ \$Q{43}…$/)
+    const a = world()
+    const { port } = await start(fakeRead().read, { approvals: a.approvals, write: a.w.write })
+    const r = await send(port, at, { method, ...json({ ...extra, blocks: cut }) })
+    expect(r).toMatchObject({ status: 422, body: { error: { code: 'content_refused', refused: [{ field: 'text' }] } } })
+    expect(r.raw.toString()).not.toContain('QQQQ')
+    expect(a.calls).toEqual([])
+    expect(a.w.calls).toEqual([])
+    expect((await send(port, at, { method, ...json({ ...extra, text: 'Pedido', blocks: cut }) })).status).toBe(200)
     expect(a.calls).toHaveLength(1)
   })
 })

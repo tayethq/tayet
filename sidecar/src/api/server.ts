@@ -1,17 +1,26 @@
 // The local HTTP API of the sidecar (ADR-087 dec. 5(a); PLANO-AGENTES §0.3.6 adjs. 1, 2, 4, 7, 8, 11, 12;
 // §0.3.7). `node:http` only (adj. 1). Read routes (S-c1) and write routes (S-c2):
 //   POST   /v1/conversations/:id/messages                     { text, thread?, replyTo?, mentions? } → 200
-//   PATCH  /v1/conversations/:id/messages/:ts                 { text } → 200 (own text messages)
+//   PATCH  /v1/conversations/:id/messages/:ts                 { text, markdown?, blocks? } → 200 (own text messages; `blocks` only on approval cards)
 //   DELETE /v1/conversations/:id/messages/:ts                 → 204 (own messages)
 //   PUT    /v1/conversations/:id/messages/:ts/reactions/:emoji → 204 (idempotent)
 //   DELETE /v1/conversations/:id/messages/:ts/reactions/:emoji → 204 (idempotent)
 //   POST   /v1/conversations/:id/files?name=&thread=          body = the bytes → 200
 //   GET    /v1/files/:id                                       → the decrypted bytes
 // Approval cards (ADR-091, A3-3; core/approvals.ts), when the core hands the facade:
-//   POST   /v1/conversations/:id/approvals        { text, markdown?, options, thread?, mentions?, needed?, answerers? } → 200
-//   POST   /v1/conversations/:id/approvals/:ts/close  { text?, markdown? } → 200 (own cards; idempotent)
+//   POST   /v1/conversations/:id/approvals        { text, blocks?, markdown?, options, thread?, mentions?, needed?, answerers? } → 200
+//   POST   /v1/conversations/:id/approvals/:ts/close  { text?, blocks?, markdown? } → 200 (own cards; idempotent)
 //   GET    /v1/conversations/:id/approvals/:ts    → { conversation, id, approval } (own cards)
-// The PATCH of a message also edits the agent's own card (the request only). No route answers a card.
+// Message PATCH can change the request of the agent's own approval. `blocks` are a structured card's blocks
+// shown with the request: in the PATCH and the close, absent keeps them, null removes them, a list replaces
+// them; with a list `text` may be absent (the fallback is generated) and is plain, and `markdown` formats the
+// blocks' strings. `blocks` on another message: not_approval, or not_editable on a structured card. With blocks,
+// the request's closing edit must fit the card limits (400 `invalid_blocks`, 413 `card_too_large`); the
+// order is the body, the conversion, the fallback, the probe of the edge, the facade.
+// Structured cards, when the core hands the facade.
+//   POST   /v1/conversations/:id/cards           { blocks, text?, markdown?, thread?, mentions? } → 200
+//   PUT    /v1/conversations/:id/cards/:ts       { blocks, text?, markdown? } → 202
+//   GET    /v1/conversations/:id/cards/:ts       → { message, pending }
 // The pinned panel (ADR-091 dec. 13, A3-6; core/panels.ts), when the core hands the facade:
 //   PUT    /v1/conversations/:id/panel            { text, markdown?, title? } → 202 { conversation, pending }
 //   DELETE /v1/conversations/:id/panel            → 202 { conversation, pending }; 204 with nothing to clear
@@ -72,15 +81,16 @@ import { WriteError, type WriteFacade } from '../core/write'
 import { answerersOf, approvalOptionsOf, type ApprovalFacade } from '../core/approvals'
 import { APPROVAL_NEEDED_MAX, APPROVAL_NEEDED_MIN } from '../core/approval-limits'
 import type { FormFacade } from '../core/forms'
+import { approvalBlocksOf, approvalFallbackOf, CardWriteError, cardWriteOf, type CardFacade, type CardWrite } from '../core/cards'
 import { PANEL_TEXT_MAX, type PanelFacade } from '../core/panels'
 import { validateCommands, type CommandsFacade } from '../core/commands'
-import { parseCompose, type RichDoc } from '@tayet/shared'
+import { parseCompose, type CardBlock, type RichDoc } from '@tayet/shared'
 import { EventBus, type BusEntry } from './bus'
-import type { ApiCloseApproval, ApiCommand, ApiEditMessage, ApiError, ApiErrorCode, ApiEvent, ApiPostApproval, ApiPostMessage, ApiPutPanel, ApiRefused } from './contract'
+import type { ApiCommand, ApiError, ApiErrorCode, ApiEvent, ApiPostApproval, ApiPostMessage, ApiPutPanel, ApiRefused } from './contract'
 import { MIMETYPE, sendDownload } from './download'
 import { isEmojiArgument } from './emoji'
 import { dropInternal } from './internal'
-import { logLeaks, refusedOf, type EdgeLeak, scanApprovalProbe, scanCommandsProbe, scanEdge, scanPanelProbe, scanReactionProbe, scanWriteProbe, withheld, withholdMessages } from './edge'
+import { logLeaks, refusedOf, type EdgeLeak, scanApprovalProbe, scanCardProbe, scanCommandsProbe, scanEdge, scanPanelProbe, scanReactionProbe, scanWriteProbe, withheld, withholdMessages } from './edge'
 import { createMcpLayer, type McpLayer } from './mcp/handler'
 import type { SetTimer } from './mcp/wait'
 import { createSlackLayer, type SlackLayer, type SlackMethods } from './slack/router'
@@ -109,6 +119,7 @@ export interface ApiServerOptions {
   forms?: FormFacade
   // The pinned panel (A3-6): absent → its routes answer 404, as the cards'.
   panels?: PanelFacade
+  cards?: CardFacade
   // The agent's commands (A4-2a): absent → their routes answer 404, as the panel's.
   commands?: CommandsFacade
   state: () => CoreState
@@ -152,6 +163,9 @@ const STATUS: Record<ApiErrorCode, number> = {
   not_own_message: 403,
   not_editable: 400,
   not_approval: 400,
+  not_card: 400,
+  invalid_blocks: 400,
+  card_too_large: 413,
   rate_limited: 429,
   payload_too_large: 413,
   file_too_large: 413,
@@ -178,6 +192,9 @@ const MESSAGES: Record<ApiErrorCode, string> = {
   not_own_message: 'only the agent’s own messages can be changed',
   not_editable: 'only text messages and approval cards can be edited',
   not_approval: 'the message is not one of the agent’s approval cards',
+  not_card: 'the message is not a structured card',
+  invalid_blocks: 'invalid card blocks',
+  card_too_large: 'the card exceeds its size limit',
   rate_limited: 'the server is limiting the agent; retry later',
   payload_too_large: 'the request body is too large',
   file_too_large: 'the file is larger than the upload limit',
@@ -204,9 +221,12 @@ function send(res: ServerResponse, status: number, body: unknown, headers: Recor
   res.end(raw)
 }
 
-function fail(res: ServerResponse, code: ApiErrorCode, headers?: Record<string, string>, retryAfterMs?: number, refused?: readonly ApiRefused[]): void {
+function fail(
+  res: ServerResponse, code: ApiErrorCode, headers?: Record<string, string>,
+  retryAfterMs?: number, refused?: readonly ApiRefused[], detail?: Pick<ApiError['error'], 'path' | 'bytes' | 'max'>,
+): void {
   const body: ApiError = {
-    error: { code, message: MESSAGES[code], ...(retryAfterMs !== undefined && { retryAfterMs }), ...(refused !== undefined && { refused: [...refused] }) },
+    error: { code, message: MESSAGES[code], ...detail, ...(retryAfterMs !== undefined && { retryAfterMs }), ...(refused !== undefined && { refused: [...refused] }) },
   }
   send(res, STATUS[code], body, headers)
 }
@@ -236,6 +256,8 @@ type Route =
   | { name: 'approvals'; id: string }
   | { name: 'approval'; id: string; ts: string }
   | { name: 'approvalClose'; id: string; ts: string }
+  | { name: 'cards'; id: string }
+  | { name: 'card'; id: string; ts: string }
   | { name: 'panel'; id: string }
   | { name: 'commands' }
   | { name: 'events' }
@@ -256,6 +278,8 @@ const ALLOW: Record<Route['name'], readonly string[]> = {
   approvals: ['POST'],
   approval: ['GET'],
   approvalClose: ['POST'],
+  cards: ['POST'],
+  card: ['GET', 'PUT'],
   panel: ['GET', 'PUT', 'DELETE'],
   commands: ['GET', 'PUT', 'DELETE'],
   events: ['GET'],
@@ -296,6 +320,10 @@ function route(path: string): Route | null {
   if (m !== null) return { name: 'approval', id: segment(m[1] as string), ts: segment(m[2] as string) }
   m = /^\/v1\/conversations\/([^/]+)\/approvals\/([^/]+)\/close$/.exec(path)
   if (m !== null) return { name: 'approvalClose', id: segment(m[1] as string), ts: segment(m[2] as string) }
+  m = /^\/v1\/conversations\/([^/]+)\/cards$/.exec(path)
+  if (m !== null) return { name: 'cards', id: segment(m[1] as string) }
+  m = /^\/v1\/conversations\/([^/]+)\/cards\/([^/]+)$/.exec(path)
+  if (m !== null) return { name: 'card', id: segment(m[1] as string), ts: segment(m[2] as string) }
   m = /^\/v1\/conversations\/([^/]+)\/panel$/.exec(path)
   if (m !== null) return { name: 'panel', id: segment(m[1] as string) }
   m = /^\/v1\/people\/([^/]+)$/.exec(path)
@@ -372,6 +400,12 @@ function markdownOf(body: Record<string, unknown>): boolean | undefined {
   return v
 }
 
+function mentionsOf(value: unknown): string[] | undefined {
+  if (value === undefined) return undefined
+  if (!Array.isArray(value) || !value.every((entry): entry is string => typeof entry === 'string')) throw new ApiFail('invalid_argument')
+  return value
+}
+
 function postOf(raw: Buffer): ApiPostMessage {
   const body = jsonObject(raw, ['text', 'thread', 'replyTo', 'mentions', 'markdown'])
   const out: ApiPostMessage = { text: textOf(body) }
@@ -382,25 +416,45 @@ function postOf(raw: Buffer): ApiPostMessage {
   if (thread !== undefined && replyTo !== undefined) throw new ApiFail('invalid_argument')
   if (thread !== undefined) out.thread = thread
   if (replyTo !== undefined) out.replyTo = replyTo
-  if (body.mentions !== undefined) {
-    if (!Array.isArray(body.mentions) || !body.mentions.every((m): m is string => typeof m === 'string')) throw new ApiFail('invalid_argument')
-    out.mentions = body.mentions
-  }
+  const mentions = mentionsOf(body.mentions)
+  if (mentions !== undefined) out.mentions = mentions
   return out
 }
 
-function editOf(raw: Buffer): ApiEditMessage {
-  const body = jsonObject(raw, ['text', 'markdown'])
-  const out: ApiEditMessage = { text: textOf(body) }
-  const markdown = markdownOf(body)
-  if (markdown !== undefined) out.markdown = markdown
-  return out
+// The content of an approval write. `blocks`: absent, null or converted (`markdown` formats their strings).
+// With a list the top-level text is plain, and `text` is what the caller sent (absent → the fallback).
+interface ApprovalContent {
+  text?: string
+  rich?: RichDoc
+  blocks?: CardBlock[] | null
+  fallback?: string
+}
+
+// After the rest of the body: the conversion, then the fallback.
+function approvalContentOf(body: Record<string, unknown>, markdown: boolean | undefined): ApprovalContent {
+  const text = body.text !== undefined ? textOf(body) : undefined
+  if (!Object.hasOwn(body, 'blocks') || body.blocks === null) {
+    const rich = text !== undefined ? richOf(text, markdown) : undefined
+    return { ...(text !== undefined && { text }), ...(rich !== undefined && { rich }), ...(Object.hasOwn(body, 'blocks') && { blocks: null }) }
+  }
+  const blocks = approvalBlocksOf(body.blocks, markdown === true)
+  return { ...(text !== undefined && { text }), blocks, ...(text === undefined && { fallback: approvalFallbackOf(blocks) }) }
+}
+
+function editOf(raw: Buffer): ApprovalContent {
+  const body = jsonObject(raw, ['text', 'markdown', 'blocks'])
+  // `text` is optional only beside a list of blocks.
+  if (!Array.isArray(body.blocks)) textOf(body)
+  return approvalContentOf(body, markdownOf(body))
 }
 
 // ADR-091 (A3-3): the card's body. `options` are checked by the core's rule (the same one the MCP uses).
-function postApprovalOf(raw: Buffer): ApiPostApproval {
-  const body = jsonObject(raw, ['text', 'markdown', 'options', 'thread', 'mentions', 'needed', 'answerers'])
-  const out: ApiPostApproval = { text: textOf(body), options: approvalOptionsOf(body.options) }
+function postApprovalOf(raw: Buffer): Omit<ApiPostApproval, 'blocks' | 'markdown'> & ApprovalContent {
+  const body = jsonObject(raw, ['text', 'blocks', 'markdown', 'options', 'thread', 'mentions', 'needed', 'answerers'])
+  // Without blocks, a text; a request never removes blocks.
+  if (body.blocks === null) throw new ApiFail('invalid_argument')
+  if (!Object.hasOwn(body, 'blocks')) textOf(body)
+  const out: Omit<ApiPostApproval, 'blocks' | 'markdown'> = { options: approvalOptionsOf(body.options) }
   if (body.needed !== undefined) {
     // ADR-104: an integer from 2 to 10.
     const n = body.needed
@@ -410,24 +464,29 @@ function postApprovalOf(raw: Buffer): ApiPostApproval {
   // The list's shape here; who the people are is the core's (the same one the MCP uses).
   if (body.answerers !== undefined) out.answerers = answerersOf(body.answerers, out.needed)
   const markdown = markdownOf(body)
-  if (markdown !== undefined) out.markdown = markdown
   const thread = optionalString(body.thread)
   if (thread !== undefined) out.thread = thread
-  if (body.mentions !== undefined) {
-    if (!Array.isArray(body.mentions) || !body.mentions.every((m): m is string => typeof m === 'string')) throw new ApiFail('invalid_argument')
-    out.mentions = body.mentions
-  }
-  return out
+  const mentions = mentionsOf(body.mentions)
+  if (mentions !== undefined) out.mentions = mentions
+  return { ...out, ...approvalContentOf(body, markdown) }
 }
 
-function closeApprovalOf(raw: Buffer): ApiCloseApproval {
-  // An empty body is `{}`.
-  const body = raw.length === 0 ? {} : jsonObject(raw, ['text', 'markdown'])
-  const out: ApiCloseApproval = {}
-  if (body.text !== undefined) out.text = textOf(body)
+function cardOf(raw: Buffer, create: boolean): CardWrite & { thread?: string; mentions?: string[] } {
+  const body = jsonObject(raw, create ? ['blocks', 'text', 'markdown', 'thread', 'mentions'] : ['blocks', 'text', 'markdown'])
+  const text = body.text
+  if (!Object.hasOwn(body, 'blocks') || (text !== undefined && (typeof text !== 'string' || !text.trim()))) {
+    throw new ApiFail('invalid_argument')
+  }
   const markdown = markdownOf(body)
-  if (markdown !== undefined) out.markdown = markdown
-  return out
+  const thread = optionalString(body.thread)
+  const mentions = mentionsOf(body.mentions)
+  return { ...cardWriteOf(body.blocks, markdown === true, text), ...(thread !== undefined && { thread }), ...(mentions !== undefined && { mentions }) }
+}
+
+function closeApprovalOf(raw: Buffer): ApprovalContent {
+  // An empty body is `{}`.
+  const body = raw.length === 0 ? {} : jsonObject(raw, ['text', 'blocks', 'markdown'])
+  return approvalContentOf(body, markdownOf(body))
 }
 
 // ADR-091 dec. 13 (A3-6): the panel's body. `thread` and `mentions` are unknown fields (400); the title's
@@ -496,6 +555,16 @@ function failWith(res: ServerResponse, err: unknown): boolean {
     fail(res, err.code, undefined, undefined, err.refused)
     return true
   }
+  if (err instanceof CardWriteError) {
+    const problem = err.problem
+    if (problem.code === 'invalid') {
+      fail(res, 'invalid_blocks', undefined, undefined, undefined, { path: problem.path })
+    } else {
+      const { bytes, max } = problem
+      fail(res, 'card_too_large', undefined, undefined, undefined, { path: problem.code === 'too_large' ? 'blocks' : 'text', bytes, max })
+    }
+    return true
+  }
   if (err instanceof ReadError) {
     fail(res, err.code)
     return true
@@ -524,6 +593,39 @@ function refuse(log: Log, where: string, leaks: readonly EdgeLeak[]): never {
 function preflight(log: Log, where: string, conversation: string, text: string, fileName?: string): void {
   const leaks = scanWriteProbe(conversation, text, fileName)
   if (leaks.length > 0) refuse(log, where, leaks)
+}
+
+// The probe of an approval write with blocks: the caller's text, options and blocks by the caller's paths;
+// when those are clean and the text is generated, the generated fallback too (its cut can form a shape that
+// no block has).
+function blocksProbe(conversation: string, c: ApprovalContent, options: ReadonlyArray<{ id: string; label: string; style?: string }>, blocks: readonly CardBlock[]): EdgeLeak[] {
+  const leaks = scanApprovalProbe(conversation, c.text ?? '', options, blocks)
+  if (leaks.length > 0 || c.text !== undefined || c.fallback === undefined) return leaks
+  return scanApprovalProbe(conversation, c.fallback, options, blocks)
+}
+
+// The probe of a PATCH or a close: with blocks, `blocksProbe`; otherwise the text and its formatted text. With
+// `blocks` absent, a request that has blocks keeps them and drops the format: a finding only in the formatted text
+// counts unless the target, read now, shows blocks (a target that cannot be read counts as having none).
+async function approvalProbe(log: Log, where: string, r: { id: string; ts: string }, c: ApprovalContent, read: Pick<ReadFacade, 'message'>): Promise<void> {
+  if (c.blocks) {
+    const leaks = blocksProbe(r.id, c, [], c.blocks)
+    if (leaks.length > 0) refuse(log, where, leaks)
+    return
+  }
+  if (c.text === undefined) return
+  preflight(log, where, r.id, c.text)
+  if (c.rich === undefined) return
+  const leaks = scanApprovalProbe(r.id, c.text, [], undefined, c.rich)
+  if (leaks.length === 0) return
+  const target = c.blocks === undefined ? await read.message(r.id, r.ts).catch(() => undefined) : undefined
+  if (target?.blocks === undefined) refuse(log, where, leaks)
+}
+
+// What the approval facade takes: the caller's text, else the generated fallback.
+function approvalWrite(c: ApprovalContent): { text?: string; rich?: RichDoc; blocks?: CardBlock[] | null } {
+  const text = c.text ?? c.fallback
+  return { ...(text !== undefined && { text }), ...(c.rich !== undefined && { rich: c.rich }), ...(c.blocks !== undefined && { blocks: c.blocks }) }
 }
 
 export function createApiServer(opts: ApiServerOptions): ApiServer {
@@ -635,6 +737,7 @@ export function createApiServer(opts: ApiServerOptions): ApiServer {
             bus,
             // The approval cards (A3-4): an `actions` block becomes a card, its click a `block_actions`.
             ...(opts.approvals !== undefined && { approvals: opts.approvals }),
+            ...(opts.cards !== undefined && { structured: opts.cards }),
             ...(opts.forms !== undefined && { forms: opts.forms }),
             ...(opts.slack.cardsFile !== undefined && { cardsFile: opts.slack.cardsFile }),
             ...(opts.slack.now !== undefined && { now: opts.slack.now }),
@@ -646,7 +749,7 @@ export function createApiServer(opts: ApiServerOptions): ApiServer {
         )
       : null
 
-  const mcp: McpLayer | null = opts.mcp !== undefined ? createMcpLayer({ read: opts.read, write: opts.write, log, bus, setTimer: opts.mcp.setTimer, ...(opts.approvals !== undefined && { approvals: opts.approvals }), ...(opts.panels !== undefined && { panels: opts.panels }), ...(opts.commands !== undefined && { commands: opts.commands }) }) : null
+  const mcp: McpLayer | null = opts.mcp !== undefined ? createMcpLayer({ read: opts.read, write: opts.write, log, bus, setTimer: opts.mcp.setTimer, ...(opts.approvals !== undefined && { approvals: opts.approvals }), ...(opts.cards !== undefined && { cards: opts.cards }),...(opts.panels !== undefined && { panels: opts.panels }), ...(opts.commands !== undefined && { commands: opts.commands }) }) : null
 
   const handle = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     if (expectedHost !== null && req.headers.host !== expectedHost) return fail(res, 'misdirected')
@@ -715,6 +818,10 @@ export function createApiServer(opts: ApiServerOptions): ApiServer {
         if (opts.approvals === undefined) return fail(res, 'not_found')
         body = await opts.approvals.state(r.id, r.ts)
         break
+      case 'card':
+        if (opts.cards === undefined) return fail(res, 'not_found')
+        body = await opts.cards.get(r.id, r.ts)
+        break
       case 'panel':
         if (opts.panels === undefined) return fail(res, 'not_found')
         body = await opts.panels.get(r.id)
@@ -726,6 +833,7 @@ export function createApiServer(opts: ApiServerOptions): ApiServer {
       case 'message':
       case 'reaction':
       case 'files':
+      case 'cards':
       case 'approvals':
       case 'approvalClose':
         // Not GET routes (ALLOW above).
@@ -740,12 +848,13 @@ export function createApiServer(opts: ApiServerOptions): ApiServer {
           inclusive: inclusive === 'true' || inclusive === '1',
           thread: strParam(q, 'thread'),
         })
-        // A message whose content alone is at fault goes out withheld; the rest of the page comes back.
-        const listed = withholdMessages(body)
-        logLeaks(log, `GET ${r.name}`, listed.leaks)
-        body = listed.body
         break
       }
+    }
+    if (r.name === 'messages' || r.name === 'card') {
+      const listed = withholdMessages(body)
+      logLeaks(log, `GET ${r.name}`, listed.leaks)
+      body = listed.body
     }
     reply(res, 200, body, `GET ${r.name}`)
   }
@@ -783,24 +892,43 @@ export function createApiServer(opts: ApiServerOptions): ApiServer {
       }
       if (r.name === 'message' && method === 'PATCH') {
         const edit = editOf(await readBody(req, JSON_MAX, 'payload_too_large'))
-        preflight(log, 'PATCH message', r.id, edit.text)
-        const rich = richOf(edit.text, edit.markdown)
-        return reply(res, 200, await (rich ? write.edit(r.id, r.ts, edit.text, rich) : write.edit(r.id, r.ts, edit.text)), 'PATCH message')
+        await approvalProbe(log, 'PATCH message', r, edit, opts.read)
+        if (edit.blocks === undefined) {
+          // No `blocks`: a text message, or the request of an approval card, which keeps its blocks.
+          const text = edit.text as string
+          return reply(res, 200, await (edit.rich ? write.edit(r.id, r.ts, text, edit.rich) : write.edit(r.id, r.ts, text)), 'PATCH message')
+        }
+        const approvals = opts.approvals
+        if (approvals === undefined) return fail(res, 'not_approval')
+        const { text, rich, blocks } = approvalWrite(edit)
+        return reply(res, 200, await approvals.edit(r.id, r.ts, { ...(text !== undefined && { text }), ...(rich !== undefined && { rich }), blocks: blocks ?? null }), 'PATCH message')
       }
       if (r.name === 'approvals' || r.name === 'approvalClose') {
         const approvals = opts.approvals
         if (approvals === undefined) return fail(res, 'not_found')
         if (r.name === 'approvals') {
-          const { markdown, ...post } = postApprovalOf(await readBody(req, JSON_MAX, 'payload_too_large'))
-          const leaks = scanApprovalProbe(r.id, post.text, post.options)
+          const parsed = postApprovalOf(await readBody(req, JSON_MAX, 'payload_too_large'))
+          const { fallback, ...post } = parsed
+          const leaks = post.blocks ? blocksProbe(r.id, parsed, post.options, post.blocks) : scanApprovalProbe(r.id, post.text ?? '', post.options, undefined, post.rich)
           if (leaks.length > 0) refuse(log, 'POST approvals', leaks)
-          const rich = richOf(post.text, markdown)
-          return reply(res, 200, await approvals.request(r.id, rich ? { ...post, rich } : post), 'POST approvals')
+          const { blocks, ...rest } = post
+          return reply(res, 200, await approvals.request(r.id, { ...rest, text: post.text ?? fallback ?? '', ...(blocks && { blocks }) }), 'POST approvals')
         }
         const close = closeApprovalOf(await readBody(req, JSON_MAX, 'payload_too_large'))
-        if (close.text !== undefined) preflight(log, 'POST approval close', r.id, close.text)
-        const rich = close.text !== undefined ? richOf(close.text, close.markdown) : undefined
-        return reply(res, 200, await approvals.close(r.id, r.ts, close.text, rich), 'POST approval close')
+        await approvalProbe(log, 'POST approval close', r, close, opts.read)
+        const { text, rich, blocks } = approvalWrite(close)
+        return reply(res, 200, await (blocks !== undefined ? approvals.close(r.id, r.ts, text, rich, blocks) : approvals.close(r.id, r.ts, text, rich)), 'POST approval close')
+      }
+      if (r.name === 'cards' || r.name === 'card') {
+        const cards = opts.cards
+        if (cards === undefined) return fail(res, 'not_found')
+        const write = cardOf(await readBody(req, JSON_MAX, 'payload_too_large'), r.name === 'cards')
+        const where = r.name === 'cards' ? 'POST cards' : 'PUT card'
+        const leaks = scanCardProbe(r.id, write.text, write.blocks)
+        if (leaks.length > 0) refuse(log, where, leaks)
+        return r.name === 'cards'
+          ? reply(res, 200, await cards.create(r.id, write), where)
+          : reply(res, 202, await cards.replace(r.id, r.ts, write), where)
       }
       if (r.name === 'panel') {
         const panels = opts.panels

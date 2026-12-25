@@ -75,13 +75,20 @@ export class PeopleUnavailableError extends Error {
   }
 }
 
-// ADR-086 (Proposto) dec. 6: the name is already someone's in the organization — on creating or
-// renaming an agent (the escrow's normalised collision), or on a person's nickname equal to a known
-// agent's name (the client-side UX refusal, PLANO-AGENTES §0.1 item 7). Carries no name or id.
+// A name is already in use: an agent name, channel name (including conversion), nickname, or invitation name.
+// Carries no name or identifier.
 export class NameInUseError extends Error {
   constructor() {
     super('Name in use')
     this.name = 'NameInUseError'
+  }
+}
+
+// The organization is rate-limiting nickname changes for this account.
+export class NicknameTooSoonError extends Error {
+  constructor(readonly retryAfterSeconds: number) {
+    super('Nickname changed too recently')
+    this.name = 'NicknameTooSoonError'
   }
 }
 

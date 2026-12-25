@@ -106,6 +106,7 @@ function UserProfileCard({
   onOpenDirectMessage,
   onClose,
   onNavigated,
+  returnFocus,
   narrow = false,
   covered = false,
 }: {
@@ -132,6 +133,7 @@ function UserProfileCard({
   // G1: the profile, still open, took the person to a conversation (the message or a channel's chip); what
   // is under it closes too. Not called for a verb that settles after the profile was closed (P4).
   onNavigated?: () => void
+  returnFocus?: HTMLElement | null
   // Below the width breakpoint: a full screen; `covered` while another one is over it.
   narrow?: boolean
   covered?: boolean
@@ -237,6 +239,7 @@ function UserProfileCard({
 
   return (
     <ProfileShell
+      returnFocus={returnFocus}
       narrow={narrow}
       covered={covered}
       label={profile ? t('profile.viewLabel', { name: profile.displayName }) : undefined}
@@ -423,8 +426,9 @@ function ProfileShell({
   narrow,
   covered,
   footer,
+  returnFocus,
   ...shell
-}: ShellProps & { narrow: boolean; covered: boolean; footer?: ReactNode }) {
+}: ShellProps & { narrow: boolean; covered: boolean; footer?: ReactNode; returnFocus?: HTMLElement | null }) {
   if (narrow) return <ProfileScreen covered={covered} footer={footer} {...shell} />
   return (
     <Dialog
@@ -432,6 +436,7 @@ function ProfileShell({
       title={t('profile.viewTitle')}
       ariaLabel={shell.label}
       onClose={shell.onClose}
+      returnFocus={returnFocus}
       closeLabel={t('dialog.close')}
     >
       {shell.children}

@@ -3,6 +3,10 @@
 // translator, the client's ACL and the sidecar read them from here. None of them crosses the barrel,
 // reaches `src/ui`, a log line or a UI test.
 
+// The structured card: a plain fallback body and a block carrying the full list of blocks.
+export const CARD_MSGTYPE = 'io.tayet.card'
+export const CARD_BLOCK = 'io.tayet.card'
+
 // The card: a message of its own type, with the usual body/formatted body, and this block in the
 // content carrying `options` (and, on the author's closing edit, `closed: true`).
 export const APPROVAL_MSGTYPE = 'io.tayet.approval'

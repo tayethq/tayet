@@ -2,6 +2,7 @@ import { describe, it, expect, afterEach } from 'vitest'
 import { App, LogLevel } from '@slack/bolt'
 import { RESPONSE_TTL_MS, RESPONSE_USES } from '../../src/api/slack/response'
 import type { ApiMessage } from '../../src/api/contract'
+import { fakeStructured } from '../support/slack-structured'
 import { open, type Frame, type RawSocket } from '../support/slack-socket'
 import { ALICE, BOT, DM, GENERAL, ME, TOKEN, createWorld, idLeaks, message, startSlack, type SlackHarness, type SlackStart } from '../support/slack-world'
 
@@ -254,6 +255,20 @@ describe('slash_commands — the response (items 6–7)', () => {
     // A broken body is refused (and spends a use, as the card's ticket does).
     const raw = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{' })
     expect(raw.status).toBe(400)
+  })
+
+  it('structured blocks, in the ack or through the response_url: a card in the command’s thread', async () => {
+    const world = createWorld()
+    const cards = fakeStructured(world)
+    await start({ world, cards })
+    const { s, f, m, url } = await command()
+    const blocks = [{ type: 'alert', text: { type: 'plain_text', text: 'Feito' }, level: 'success' }]
+    s.send({ envelope_id: f.envelope_id, payload: { blocks } })
+    await expect.poll(() => cards.calls.length).toBe(1)
+    expect(await post(url, { blocks })).toEqual({ status: 200, body: { ok: true } })
+    const created = { op: 'create', conversation: GENERAL.id, text: 'Feito', blocks: [{ kind: 'alert', text: 'Feito', level: 'success' }], thread: m.id }
+    expect(cards.calls).toEqual([created, created])
+    expect(posts()).toEqual([])
   })
 
   it(`${RESPONSE_USES} uses, then expired_url`, async () => {

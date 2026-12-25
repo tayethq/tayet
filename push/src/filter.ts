@@ -39,6 +39,7 @@ export interface Payload {
 
 export const MARK = 'io.tayet.push'
 const APPROVAL = 'io.tayet.approval'
+const CARD = 'io.tayet.card'
 export const MAX_TEXT = 300
 export const MAX_PAYLOAD_BYTES = 3000
 
@@ -85,18 +86,20 @@ export function authorOf(n: Notification): string {
 const TEXT_TYPES = new Set(['m.text', 'm.notice', 'm.emote'])
 const FILE_TYPES = new Set(['m.file', 'm.audio', 'm.video'])
 
-function bodyOf(content: Record<string, unknown>): Payload['body'] {
+function bodyOf(content: Record<string, unknown>, agent: boolean): Payload['body'] {
   if ('ciphertext' in content) return undefined
   const text = str(content.body)
   const cut = text === undefined ? undefined : Array.from(text).slice(0, MAX_TEXT).join('')
-  if (APPROVAL in content) return { type: 'approval', text: cut }
   const msgtype = str(content.msgtype) ?? ''
+  if (msgtype === CARD) return agent ? { type: 'text', text: cut } : { type: 'other' }
+  if (APPROVAL in content) return { type: 'approval', text: cut }
   const type = TEXT_TYPES.has(msgtype) ? 'text' : msgtype === 'm.image' ? 'image' : FILE_TYPES.has(msgtype) ? 'file' : 'other'
   return { type, text: cut }
 }
 
 export function buildPayload(n: Notification, kind: Kind, invite: boolean): Payload {
   const content = isObject(n.content) ? n.content : {}
+  const agent = isAgentSender(n.sender)
   const rel = isObject(content['m.relates_to']) ? content['m.relates_to'] : {}
   return {
     v: 1,
@@ -107,8 +110,8 @@ export function buildPayload(n: Notification, kind: Kind, invite: boolean): Payl
     thread: rel.rel_type === 'm.thread' ? str(rel.event_id) : undefined,
     author: authorOf(n),
     channelName: kind === 'channel' ? str(n.room_name) : undefined,
-    body: kind === 'channel' && !invite ? bodyOf(content) : undefined,
-    agent: isAgentSender(n.sender) ? true : undefined,
+    body: kind === 'channel' && !invite ? bodyOf(content, agent) : undefined,
+    agent: agent ? true : undefined,
   }
 }
 

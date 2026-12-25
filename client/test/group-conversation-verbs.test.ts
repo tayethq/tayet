@@ -1,3 +1,4 @@
+import { NAME_TICKET, withNames } from './support/names-fake'
 import { describe, it, expect, vi } from 'vitest'
 import { MatrixGateway } from '../src/acl/internal/matrix-client'
 import { brandChannelId, brandUserId } from '@tayet/shared/internal'
@@ -142,6 +143,7 @@ function harness(rooms: unknown[] = []) {
   }
   const gateway = new MatrixGateway({ mode: 'strict', telemetry: noopTelemetry, serverUrl: 'http://x' })
   ;(gateway as unknown as { client: unknown }).client = client
+  withNames(gateway)
   // The structural recipient (ADR-057) is infra; stub it so the writes are about the verb.
   ;(gateway as unknown as { inviteCustodian: () => Promise<void> }).inviteCustodian = async () => {}
   return { gateway, client, writes, rooms: all }
@@ -269,26 +271,46 @@ describe('convertToChannel (ADR-094 dec. 9)', () => {
 
   it('name first, marker second, trimmed name', async () => {
     const { gateway, writes } = harness([group(G, [P[0]!, P[1]!])])
+    const reserveName = vi.fn(async () => {
+      writes.push('reserve')
+      return { kind: 'reserved', ticket: NAME_TICKET } as const
+    })
+    const confirmName = vi.fn(async () => {
+      writes.push('confirm')
+      return { kind: 'confirmed' } as const
+    })
+    withNames(gateway, { reserveName, confirmName })
     await gateway.convertToChannel(brandChannelId(G), '  projeto  ')
-    expect(writes).toEqual(['setRoomName', `state:${MARKER}:{"kind":"channel"}`])
+    expect(writes).toEqual(['reserve', 'setRoomName', `state:${MARKER}:{"kind":"channel"}`, 'confirm'])
+    expect(reserveName).toHaveBeenCalledWith('projeto', G)
+    expect(confirmName).toHaveBeenCalledWith(NAME_TICKET, G)
   })
 
   it('refusals before any write: not a group, empty name, no power', async () => {
     const channel = fakeRoom({ roomId: `!c:${DOMAIN}`, members: [member(ME), member(P[0]!)] })
     const { gateway, writes } = harness([channel, group(G, [P[0]!, P[1]!]), group(`!np:${DOMAIN}`, [P[0]!, P[1]!], { canSend: false })])
+    const reserveName = vi.fn()
+    withNames(gateway, { reserveName })
     await expect(gateway.convertToChannel(brandChannelId(`!c:${DOMAIN}`), 'x')).rejects.toThrow()
     await expect(gateway.convertToChannel(brandChannelId(`!unknown:${DOMAIN}`), 'x')).rejects.toThrow()
     await expect(gateway.convertToChannel(brandChannelId(G), '   ')).rejects.toThrow()
     await expect(gateway.convertToChannel(brandChannelId(`!np:${DOMAIN}`), 'x')).rejects.toThrow()
+    await expect(gateway.updateChannel(brandChannelId(G), { name: 'x' })).rejects.toThrow()
+    expect(reserveName).not.toHaveBeenCalled()
     expect(writes).toEqual([])
   })
 
-  it('a failure on the marker propagates, the name already went', async () => {
+  it.each(['setRoomName', 'sendStateEvent'] as const)('releases after %s fails', async (write) => {
     const { gateway, client, writes } = harness([group(G, [P[0]!, P[1]!])])
-    const boom = new Error('marker refused')
-    client.sendStateEvent.mockRejectedValueOnce(boom)
+    const releaseName = vi.fn(async () => {})
+    const confirmName = vi.fn()
+    withNames(gateway, { releaseName, confirmName })
+    const boom = new Error('write refused')
+    client[write].mockRejectedValueOnce(boom)
     await expect(gateway.convertToChannel(brandChannelId(G), 'projeto')).rejects.toBe(boom)
-    expect(writes).toEqual(['setRoomName'])
+    expect(releaseName).toHaveBeenCalledWith(NAME_TICKET)
+    expect(confirmName).not.toHaveBeenCalled()
+    expect(writes).toEqual(write === 'setRoomName' ? [] : ['setRoomName'])
   })
 
   it('drops the memo entry pointing at the room', async () => {

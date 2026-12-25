@@ -1,3 +1,4 @@
+import { withNames } from './support/names-fake'
 import { describe, it, expect } from 'vitest'
 import { MatrixGateway } from '../src/acl/internal/matrix-client'
 import { roomToChannel } from '@tayet/shared/internal'
@@ -76,6 +77,7 @@ function harness(
   }
   const gateway = new MatrixGateway({ mode: 'strict', telemetry, serverUrl: 'http://x' })
   ;(gateway as unknown as { client: unknown }).client = fakeClient
+  withNames(gateway)
   return { gateway, cap }
 }
 

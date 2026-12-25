@@ -79,6 +79,7 @@ export const NEW_CONVERSATION = {
   private: 'Privado',
   createChannel: 'Criar canal',
   startConversation: 'Abrir conversa',
+  failed: 'Não foi possível concluir. Tente de novo.',
   cancel: 'Cancelar',
   // The ✕ of the narrow screen's header (new-conversation.md §11.1 item 1).
   close: 'Fechar nova conversa',
@@ -90,12 +91,13 @@ export const NEW_CONVERSATION = {
 // The group conversation (ADR-094). Fonte: GroupBlock.tsx (block's accessible name, group.blockLabel
 // `other`), Workspace.tsx (header count line, group.people `other`). Plural forms only: a group the
 // tier opens has three people (two once one leaves). The details panel (GroupDetailsPanel.tsx, PR-5):
-// the header button and the panel's title (group.details), its two verbs, the convert field; the
+// the header button and the panel's title (group.details), close button (channel.close), two verbs, and convert field; the
 // leave confirm's action is MANAGE.confirmLeave (channel.leave).
 export const GROUP = {
   block: (n: number) => `Conversa em grupo, ${n} participantes`,
   people: (n: number) => `${n} pessoas`,
   details: 'Detalhes da conversa',
+  close: 'Fechar',
   convert: 'Converter em canal',
   convertName: 'Nome do canal',
   leave: 'Sair da conversa',
@@ -162,6 +164,7 @@ export const POSTING = {
 // dot), :125 (file link prefix), dayLabelOf (day divider); Reactions.tsx (quick react).
 export const TIMELINE = {
   log: 'Mensagens',
+  unsupported: 'Conteúdo não exibível',
   dayToday: 'hoje',
   sending: 'Enviando…',
   edit: 'Editar mensagem',
@@ -177,7 +180,7 @@ export const TIMELINE = {
   react: (emoji: string) => `Reagir com ${emoji}`,
   reactOpen: 'Reagir',
   mentionsYou: 'menção a você', // the mention block under a row that mentions the viewer (Timeline.tsx:442)
-  fileLink: (name: string) => `📎 ${name}`,
+  fileLink: (name: string) => `Baixar ${name}`,
   loadOlder: 'Carregar mensagens anteriores',
   failed: 'Não enviado',
   retry: 'Tentar de novo',
@@ -220,9 +223,24 @@ export const VIEWER = {
 
 // The approval card (ADR-091, Proposto). Fonte: Timeline.tsx ApprovalCard (group name, footer lines);
 // "Você" is the timeline's key.
+export const CARD = {
+  noticeFrom: (agent: string) => `Aviso de ${agent}`,
+  // C3b: the plan's count, its button and the hidden names of the step states (workspace.md §58.6).
+  planCount: (done: number, total: number) => `${done} de ${total}`,
+  planCountSpoken: (done: number, total: number) => `${done} de ${total} concluídas`,
+  planAll: (n: number) => `Ver as ${n} etapas`,
+  planLess: 'Ver menos',
+  stepDone: 'Concluída:',
+  stepRunning: 'Em andamento:',
+  stepError: 'Com erro:',
+  stepPending: 'Pendente:',
+} as const
+
 export const APPROVAL = {
   title: 'Pedido de aprovação',
+  titled: (title: string) => `Pedido de aprovação: ${title}`,
   answered: (name: string, time: string) => `${name} às ${time}`,
+  changed: (time: string) => `Pedido alterado às ${time}`,
   closed: 'Pedido encerrado',
   you: 'Você',
   // A card that asks for several answers: the counter while it still takes answers.
@@ -400,6 +418,11 @@ export const DATA_EXPORT = {
   readmeFirstLine: 'Esta pasta é uma cópia dos seus dados no Tayet.',
 } as const
 
+export const NAMES = {
+  inUse: 'Esse nome já está em uso. Escolha outro.',
+  nicknameTooSoon: /^Você acabou de trocar o apelido\. Tente de novo em (\d+) s\.$/,
+} as const
+
 export const PROFILE_EDITOR = {
   dialog: 'Editar perfil',
   nickname: 'Apelido',
@@ -528,7 +551,7 @@ export const ADMIN_GROUPS = {
   people: 'Pessoas da organização',
   chosen: (n: number) => n === 1 ? '1 membro escolhido' : `${n} membros escolhidos`,
   removeMember: (name: string) => `Remover ${name}`,
-  handleTaken: 'Já existe um grupo com esse @.',
+  handleTaken: 'Esse @ já está em uso.',
   nameTooLong: 'Use no máximo 40 caracteres.',
   saveFailed: 'Não foi possível salvar. Tente de novo.',
   save: 'Salvar',

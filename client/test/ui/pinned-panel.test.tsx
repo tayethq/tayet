@@ -99,6 +99,15 @@ describe('PinnedPanel — sections and accordion (§17.2)', () => {
     expect(container.textContent).toContain('atualizado em 28 de out.')
   })
 
+  it('links the expanded plain panel body', () => {
+    const address = 'https://example.com'
+    const { getByRole } = render(<PinnedPanel panels={[{ ...P_A, text: `Ver ${address}.` }]} usersById={USERS} now={NOW} />)
+    const link = getByRole('link', { name: address })
+    expect(link.getAttribute('href')).toBe(address)
+    expect(link.getAttribute('target')).toBe('_blank')
+    expect(link.getAttribute('rel')).toBe('noopener noreferrer nofollow')
+  })
+
   it('the body renders the system RichText (same nodes as a message)', () => {
     const rich: RichDoc = [{ t: 'p', children: [{ t: 'strong', children: [{ t: 'text', text: '1 aguardando' }] }] }, { t: 'codeblock', text: 'item  status' }]
     const { container } = render(<PinnedPanel panels={[{ ...P_A, rich }]} usersById={USERS} now={NOW} />)

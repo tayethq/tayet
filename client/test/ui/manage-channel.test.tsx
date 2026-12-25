@@ -3,6 +3,7 @@ import { describe, it, expect, afterEach, vi } from 'vitest'
 import { render, cleanup, fireEvent, waitFor, within, act, screen } from '@testing-library/react'
 import { ChannelManagementPanel } from '../../src/ui/components/ChannelManagementPanel'
 import { App } from '../../src/ui/App'
+import { NameInUseError } from '../../src/acl'
 import type {
   Acl,
   Channel,
@@ -794,6 +795,31 @@ describe('channel management — §13.1 (wide)', () => {
     expect(await ui.findByRole('dialog', { name: fill(copy.channel.manageNamed, { name: '#engineering' }) })).toBeTruthy()
   })
 
+  it.each(['confirm', 'picker'])('keeps the wide %s open on Escape until the request settles', async (view) => {
+    let reject!: (reason: Error) => void
+    const request = new Promise<never>((_, fail) => { reject = fail })
+    const handles = twoChannels()
+    handles.archiveChannel.mockReturnValueOnce(request)
+    handles.addMember.mockReturnValueOnce(request)
+    const ui = await openPanel(handles)
+    await ui.findByLabelText(copy.channel.name)
+    const title = view === 'confirm' ? copy.channel.archiveTitle : copy.channel.addMember
+    fireEvent.click(ui.getByRole('button', { name: title }))
+    const dialog = ui.getByRole('dialog', { name: title })
+    const action = view === 'confirm' ? copy.channel.archive : 'Bruno Sato'
+    const trigger = await within(dialog).findByRole('button', { name: action })
+    trigger.focus()
+    fireEvent.click(trigger)
+    if (view === 'picker') expect(dialog.querySelector<HTMLButtonElement>('.ui-dialog__close')?.disabled).toBe(true)
+    fireEvent.keyDown(dialog, { key: 'Escape' })
+    expect(dialog.isConnected).toBe(true)
+    expect(ui.getByRole('dialog', { name: title })).toBe(dialog)
+    reject(new Error('request failed'))
+    await within(dialog).findByRole('alert')
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    expect(await ui.findByRole('dialog', { name: fill(copy.channel.manageNamed, { name: '#engineering' }) })).toBe(dialog)
+  })
+
   it('items 1–2: the agent in two lines in the roster and in the picker; without operatorName, one line', async () => {
     const handles = makeAcl(
       [eng],
@@ -1013,4 +1039,28 @@ it('keeps the group conversion confirmation mounted until its verb settles if th
   expect(ui.getByRole('dialog', { name: copy.group.convert })).toBeTruthy()
   await act(async () => resolve())
   expect(ui.queryByRole('dialog')).toBeNull()
+})
+
+
+it.each([false, true])('links a rename conflict to the field and preserves Escape (narrow: %s)', async (narrow) => {
+  const onUpdateChannel = vi.fn().mockRejectedValue(new NameInUseError())
+  const noop = async () => {}
+  const ui = render(<ChannelManagementPanel narrow={narrow} channel={eng} members={[]}
+    abilities={ALL_ABILITIES} onUpdateChannel={onUpdateChannel} onArchiveChannel={noop}
+    onLeaveChannel={noop} onSetRole={noop} onRemoveMember={noop} onAddMember={noop}
+    loadCandidates={async () => []} onClose={() => {}} />)
+  const input = ui.getByLabelText(copy.channel.name) as HTMLInputElement
+  fireEvent.change(input, { target: { value: 'existing' } })
+  fireEvent.keyDown(input, { key: 'Enter' })
+  const alert = await ui.findByRole('alert')
+  expect(alert.textContent).toBe(copy.names.inUse)
+  expect(input.getAttribute('aria-invalid')).toBe('true')
+  expect(input.getAttribute('aria-describedby')).toBe(alert.id)
+  expect(ui.queryByText(copy.channel.saveFailed)).toBeNull()
+  expect(input.value).toBe('existing')
+  fireEvent.change(input, { target: { value: 'another' } })
+  expect(ui.queryByRole('alert')).toBeNull()
+  expect(input.getAttribute('aria-describedby')).toBeNull()
+  fireEvent.keyDown(input, { key: 'Escape' })
+  expect(input.value).toBe('engineering')
 })

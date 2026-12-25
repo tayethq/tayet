@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
+import { mintOidcSession } from '../support/mint-oidc'
 import { createAcl } from '../../src/acl'
 import type { Acl, AclTelemetry, ChannelId, DomainEvent, UserId } from '../../src/acl'
 import { findProtocolLeaks } from '@tayet/shared/leak-scan'
@@ -73,7 +74,7 @@ describe.skipIf(!SYNAPSE)('gate membership/canais — verbos contra Synapse real
 
   beforeAll(async () => {
     for (const u of [aliceName, bobName, charlieName]) await registerFresh(u)
-    aliceToken = await mintToken(aliceName)
+    aliceToken = (await mintOidcSession(aliceName, 'gatepass123')).accessToken
     bobToken = await mintToken(bobName)
     charlieToken = await mintToken(charlieName)
     await admitToOrg(aliceToken, bobToken, charlieToken) // Role deriva de kind (ADR-083 dec. 4).

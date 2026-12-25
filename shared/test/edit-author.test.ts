@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
-import { MatrixEvent, type IEvent } from 'matrix-js-sdk'
-import { displayedEdit, editAppliesTo, eventToMessage, type Ctx } from '../src/internal'
+import { EventStatus, MatrixEvent, type IEvent } from 'matrix-js-sdk'
+import { compareEdits, displayedEdit, editAppliesTo, eventToMessage, latestEdit, PANEL_MSGTYPE, type Ctx } from '../src/internal'
 import type { AclTelemetry } from '../src'
 
 // An edit applies only when it comes from the author of the message it targets (PLANO-AGENTES §8.30).
@@ -79,5 +79,73 @@ describe('displayedEdit — the translator reads past a replacement by someone e
     ;(forged.content as Record<string, unknown>)['m.new_content'] = { msgtype: 'm.text', body: 'hi', 'm.mentions': { user_ids: ['@me:tayet.local'] } }
     ev.makeReplaced(new MatrixEvent(forged))
     expect(eventToMessage(ev, ctx)?.mentionsMe).toBe(false)
+  })
+})
+
+const replacement = (id: string, ts: number, body = id): MatrixEvent =>
+  new MatrixEvent({ ...edit(ALICE, body, ts), event_id: id })
+
+describe('edit ordering', () => {
+  it('orders by timestamp, then by plain event id, and treats copies as equal', () => {
+    const lowerId = replacement('$Z', 2000)
+    const higherId = replacement('$a', 2000)
+    expect(compareEdits(lowerId, higherId)).toBeLessThan(0)
+    expect(compareEdits(higherId, lowerId)).toBeGreaterThan(0)
+    expect(compareEdits(replacement('$Z', 3000), higherId)).toBeGreaterThan(0)
+    expect(compareEdits(replacement('$Z', 3000), lowerId)).toBe(0)
+  })
+
+  it('counts each eligible event once and includes pending local echoes', () => {
+    const duplicate = replacement('$same', 1000)
+    const distinct = replacement('$other', 2000)
+    const pending = replacement('~local', 3000)
+    pending.setStatus(EventStatus.SENDING)
+    expect(latestEdit(ALICE, '$t', [])).toBeNull()
+    expect(latestEdit(ALICE, '$t', [duplicate, duplicate, replacement('$same', 9000), distinct])).toBe(distinct)
+    expect(latestEdit(ALICE, '$t', [distinct, pending])).toBe(pending)
+  })
+
+  it('excludes wrong authors and relations, unreadable edits, invalid content and folded kinds', async () => {
+    const valid = replacement('$valid', 1000)
+    const raw = edit(ALICE, 'invalid', 9000)
+    const redacted = new MatrixEvent({ ...raw, unsigned: { redacted_because: {} } } as Partial<IEvent>)
+    const encrypted = new MatrixEvent({ ...raw, type: 'm.room.encrypted', content: raw.content })
+    const failed = new MatrixEvent({ ...raw, type: 'm.room.encrypted', content: raw.content })
+    const crypto = { decryptEvent: async () => { throw new Error('missing key') } } as unknown as Parameters<MatrixEvent['attemptDecryption']>[0]
+    await failed.attemptDecryption(crypto)
+    const invalid = [
+      new MatrixEvent(edit(MALLORY, 'forged', 9000)),
+      new MatrixEvent({ ...raw, content: { ...raw.content, 'm.relates_to': { rel_type: 'm.replace', event_id: '$other' } } }),
+      new MatrixEvent({ ...raw, content: { ...raw.content, 'm.relates_to': { rel_type: 'm.annotation', event_id: '$t', key: 'x' } } }),
+      redacted,
+      encrypted,
+      failed,
+      ...[undefined, null, [], 'text', { msgtype: PANEL_MSGTYPE }].map((content) =>
+        new MatrixEvent({ ...raw, content: { ...raw.content, 'm.new_content': content } })),
+    ]
+    for (const candidate of invalid) {
+      expect(latestEdit(ALICE, '$t', [candidate, valid])).toBe(valid)
+    }
+  })
+})
+
+describe('displayedEdit with room relations', () => {
+  it.each([2000, 3000])('prefers a room replacement dated %i over the applied replacement', (ts) => {
+    const ev = target()
+    ev.makeReplaced(replacement('$a', 2000, 'applied'))
+    const winner = replacement('$z', ts, 'room')
+    const editsFor = (id: string) => id === '$t' ? [winner] : []
+    expect(displayedEdit(ev, editsFor)).toEqual({ content: { msgtype: 'm.text', body: 'room' }, editedAt: ts })
+    expect(eventToMessage(ev, { ...ctx, editsFor })?.body).toEqual({ kind: 'text', text: 'room' })
+  })
+
+  it('keeps the author bundle date when newer and preserves the legacy bundle preference without a reader', () => {
+    const ev = target({ unsigned: { 'm.relations': { 'm.replace': edit(ALICE, 'bundled', 3000) } } as IEvent['unsigned'] })
+    ev.makeReplaced(replacement('$applied', 4000, 'applied'))
+    expect(displayedEdit(ev)).toEqual({ content: { msgtype: 'm.text', body: 'applied' }, editedAt: 3000 })
+    expect(displayedEdit(ev, () => []).editedAt).toBe(4000)
+
+    ev.makeReplaced(replacement('$applied', 2000))
+    expect(displayedEdit(ev, () => [replacement('$room', 2500)]).editedAt).toBe(3000)
   })
 })

@@ -62,6 +62,7 @@ export type RevokeOthersOutcome = { kind: 'revoked' } | { kind: 'unavailable' }
 export type PersonInviteOutcome =
   | { kind: 'invited'; userId: string; personKind: PersonKind }
   | { kind: 'exists' }
+  | { kind: 'name_in_use' }
   | { kind: 'rejected' }
   | { kind: 'forbidden' }
   | { kind: 'unavailable' }
@@ -199,7 +200,17 @@ export interface EscrowClientOpts {
   fetchFn?: typeof fetch
 }
 
+type NameWriteFailure = { kind: 'rejected' } | { kind: 'unavailable' }
+type NameCollision = { kind: 'in_use' }
+type NameReservation = { kind: 'reserved'; ticket: string } | NameCollision | NameWriteFailure
+type NameConfirmation = { kind: 'confirmed' } | NameWriteFailure
+type NicknameWrite = { kind: 'set' } | NameCollision | { kind: 'too_soon'; retryAfterSeconds: number } | NameWriteFailure
+
 export interface PeopleClient {
+  reserveName(name: string, room?: string): Promise<NameReservation>
+  confirmName(ticket: string, room: string): Promise<NameConfirmation>
+  releaseName(ticket: string): Promise<void>
+  setNickname(name: string): Promise<NicknameWrite>
   isAdmin(): Promise<boolean>
   invite(person: { email: string; name: string; kind: PersonKind }): Promise<PersonInviteOutcome>
   remove(userId: string, choice?: AgentsChoice): Promise<PersonRemovalOutcome>
@@ -232,6 +243,14 @@ export interface PeopleClient {
 
 // O escrow espera até 20 s por escrita sob 429 (ADR-083, addendum), e um convite faz mais de uma.
 const PEOPLE_TIMEOUT_MS = 45_000
+const NAMES_TIMEOUT_MS = 10_000
+const NAMES_CONFIRM_TIMEOUT_MS = 5_000
+
+function retryAfterSeconds(value: string | null): number {
+  if (value === null || !/^\d+$/.test(value)) return 60
+  const seconds = Number(value)
+  return seconds >= 1 && seconds <= 3600 ? seconds : 60
+}
 
 function toBase64(bytes: Uint8Array): string {
   let bin = ''
@@ -348,16 +367,20 @@ export function createPeopleClient(opts: EscrowClientOpts & { timeoutMs?: number
   const agentsUrl = `${opts.baseUrl.replace(/\/+$/, '')}/v1/agents`
   const token = opts.token
   const timeoutMs = opts.timeoutMs ?? PEOPLE_TIMEOUT_MS
-  const request = (target: string, init: { method: string; body?: string }): Promise<Response> =>
+  const request = (target: string, init: { method: string; body?: string }, deadline = timeoutMs): Promise<Response> =>
     fetchFn(target, {
       ...init,
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: AbortSignal.timeout(deadline),
       headers: {
         Authorization: `Bearer ${typeof token === 'function' ? token() : token}`,
         ...(init.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
       },
     })
   const orgUrl = `${opts.baseUrl.replace(/\/+$/, '')}/v1/org`
+  const namesUrl = `${orgUrl}/names`
+  const reservationsUrl = `${namesUrl}/reservations`
+  const nameFailure = (res: Response): NameWriteFailure =>
+    res.status >= 400 && res.status < 500 ? { kind: 'rejected' } : { kind: 'unavailable' }
   const failure = (res: Response): 'rejected' | 'forbidden' | 'unavailable' =>
     res.status >= 500 ? 'unavailable' : res.status === 403 ? 'forbidden' : 'rejected'
   async function writeGroup(
@@ -392,6 +415,53 @@ export function createPeopleClient(opts: EscrowClientOpts & { timeoutMs?: number
     Array.isArray(value) && value.every((v) => typeof v === 'string') ? (value as string[]) : undefined
 
   return {
+    async reserveName(name, room): Promise<NameReservation> {
+      try {
+        const res = await request(reservationsUrl, { method: 'POST', body: JSON.stringify({ name, room }) }, NAMES_TIMEOUT_MS)
+        if (res.status === 409) return { kind: 'in_use' }
+        if (res.status !== 201) return nameFailure(res)
+        const ticket = ((await res.json()) as { ficha?: unknown } | null)?.ficha
+        return typeof ticket === 'string' && ticket.length === 32 && /^[0-9a-f]{32}$/.test(ticket)
+          ? { kind: 'reserved', ticket }
+          : { kind: 'unavailable' }
+      } catch {
+        return { kind: 'unavailable' }
+      }
+    },
+
+    async confirmName(ticket, room): Promise<NameConfirmation> {
+      try {
+        const res = await request(
+          `${reservationsUrl}/${ticket}/confirm`,
+          { method: 'POST', body: JSON.stringify({ room }) },
+          NAMES_CONFIRM_TIMEOUT_MS,
+        )
+        return res.status === 204 ? { kind: 'confirmed' } : nameFailure(res)
+      } catch {
+        return { kind: 'unavailable' }
+      }
+    },
+
+    async releaseName(ticket): Promise<void> {
+      try {
+        await request(`${reservationsUrl}/${ticket}`, { method: 'DELETE' }, NAMES_TIMEOUT_MS)
+      } catch {
+        // Best effort. An unreleased reservation expires.
+      }
+    },
+
+    async setNickname(name): Promise<NicknameWrite> {
+      try {
+        const res = await request(`${namesUrl}/nickname`, { method: 'PUT', body: JSON.stringify({ name }) }, NAMES_TIMEOUT_MS)
+        if (res.status === 204) return { kind: 'set' }
+        if (res.status === 409) return { kind: 'in_use' }
+        if (res.status === 429) return { kind: 'too_soon', retryAfterSeconds: retryAfterSeconds(res.headers.get('Retry-After')) }
+        return nameFailure(res)
+      } catch {
+        return { kind: 'unavailable' }
+      }
+    },
+
     async isAdmin(): Promise<boolean> {
       try {
         const res = await request(`${url}/me`, { method: 'GET' })
@@ -404,7 +474,7 @@ export function createPeopleClient(opts: EscrowClientOpts & { timeoutMs?: number
     async invite(person): Promise<PersonInviteOutcome> {
       try {
         const res = await request(url, { method: 'POST', body: JSON.stringify(person) })
-        if (res.status === 409) return { kind: 'exists' }
+        if (res.status === 409) return { kind: (await reasonOf(res)) === 'name_in_use' ? 'name_in_use' : 'exists' }
         if (res.status !== 201) return { kind: failure(res) }
         const body = (await res.json()) as { userId?: unknown; kind?: unknown }
         if (typeof body.userId !== 'string' || (body.kind !== 'member' && body.kind !== 'guest')) {
@@ -688,7 +758,10 @@ const isConversationRow = (value: unknown): value is AgentConversationRow => {
   )
 }
 
-const reasonOf = async (res: Response): Promise<unknown> => ((await res.json().catch(() => ({}))) as { reason?: unknown }).reason
+async function reasonOf(res: Response): Promise<unknown> {
+  const body = (await res.json().catch(() => undefined)) as { reason?: unknown } | null | undefined
+  return body?.reason
+}
 
 async function groupReasonOf(res: Response): Promise<unknown> {
   const body: unknown = await res.json().catch(() => undefined)

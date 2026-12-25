@@ -1,12 +1,13 @@
-// Extração do conjunto de endereçados a partir do `state` de GET /context/{eventId}
-// (estado da sala NAQUELE evento — com limit=0 é exatamente o snapshot do nascimento
-// da sessão, F5/F7 opção C). O critério é o do fan-out provado no spike C1
-// (room.js getEncryptionTargetMembers): membros `join` + `invite` — leave/ban/knock
-// ficam fora. A chave de endereçamento é o LOCALPART (contrato do PUT /v1/sessions da
-// PR-2: mxid com `@`/`:` é 400), estável no diretório Tayet.
+// Extracts the addressed set from the `state` of GET /context/{eventId} (the room state AT
+// that event; with limit=0 it is exactly the snapshot of the session's birth). A user is
+// addressed by a session when they were a member at its birth, so the state at its first event
+// is the right one, not the current state. The criterion is the one the SDK uses to share a
+// session key (matrix-js-sdk room.js, getEncryptionTargetMembers): `join` + `invite` members;
+// leave/ban/knock stay out. The addressing key is the LOCALPART (contract of the escrow's PUT
+// /v1/sessions: an mxid with `@`/`:` is a 400), stable in the Tayet directory.
 //
-// Shape defensivo de propósito: o response vem do homeserver e o depósito é a rede de
-// cobertura — entrada estranha é ignorada, nunca inferida.
+// Defensive shape on purpose: the response comes from the homeserver and the deposit is the
+// coverage net, so an odd entry is ignored, never inferred.
 
 const MEMBERSHIP_IN = new Set(['join', 'invite'])
 

@@ -63,7 +63,7 @@ describe.skipIf(!SYNAPSE)('gate E2E — sala cifrada criada pela ACL (7 asserts 
   let firstRealId: string // message 1 as bob sees it (the real event id)
 
   beforeAll(async () => {
-    const [aliceUser, bobUser] = await freshUsers(['eea', 'eeb'])
+    const [aliceUser, bobUser] = await freshUsers(['eea', 'eeb'], { oidc: ['eea'] })
     aliceToken = aliceUser.token
     bobToken = bobUser.token
     alice = new MatrixGateway({ mode: 'strict', telemetry: noopTelemetry, serverUrl: HOMESERVER })

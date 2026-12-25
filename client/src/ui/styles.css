@@ -101,7 +101,8 @@ body {
   flex: none;
   align-items: center;
   gap: var(--space-8);
-  padding: var(--space-12);
+  min-height: var(--density-header-height);
+  padding: 0 var(--space-12);
   border-bottom: 1px solid var(--color-border);
 }
 .sidebar__brand-tile {
@@ -1099,9 +1100,11 @@ body {
 
 .channel-header {
   display: flex;
+  flex: none;
   align-items: center;
   gap: var(--space-8);
-  padding: var(--space-12) var(--space-16);
+  min-height: var(--density-header-height);
+  padding: 0 var(--space-16);
   background: var(--color-surface);
   border-bottom: 1px solid var(--color-border);
 }
@@ -1119,6 +1122,7 @@ body {
 .channel-header__name {
   margin: 0;
   font-size: var(--font-size-title);
+  line-height: var(--font-line-height-title);
   font-weight: var(--font-weight-medium);
 }
 /* A muted conversation's crossed bell (14, quiet) right after the title, at the lock's distance; on the narrow
@@ -1188,6 +1192,7 @@ body {
   margin: 0;
   color: var(--color-muted);
   font-size: var(--font-size-meta);
+  line-height: var(--font-line-height-meta);
 }
 /* Manage entry point (Track U/U1). Quiet icon button, 34 raw (§6.5): the export's `[data-ic]` hover,
    text over the page's floor. Accent is not decoration, nor state here (ADR-027). */
@@ -1689,13 +1694,107 @@ body {
   color: var(--color-muted);
   font-weight: var(--font-weight-regular);
 }
-/* A real link → action (accent text). */
-.message__file {
-  color: var(--color-accent);
+/* The file of a message (workspace.md §58.1 items 5 and 6, §58.9): a card up to 320, itself the link at rest and
+   ready. Its states have the same height. */
+.file-card {
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  width: 320px;
+  max-width: 100%;
+  gap: var(--space-12);
+  margin-top: var(--space-4);
+  padding: var(--space-8) var(--space-12) var(--space-8) var(--space-8);
+  background: var(--color-surface-raised);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  color: var(--color-text);
   text-decoration: none;
 }
-.message__file:hover {
-  text-decoration: underline;
+.file-card__tile {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-muted);
+}
+.file-card__text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  line-height: var(--font-line-height-meta);
+}
+.file-card__name,
+.file-card__line {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.file-card__name {
+  font-size: var(--font-size-ui);
+  font-weight: var(--font-weight-medium);
+}
+.file-card__meta {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  font-size: var(--font-size-meta);
+  color: var(--color-muted);
+}
+.file-card__meta--failed {
+  color: var(--color-danger);
+}
+/* 10×10 with its border in both widths: the narrow window draws the other spinners at 12. */
+.file-card .message__spinner {
+  flex: none;
+  box-sizing: border-box;
+  width: 10px;
+  height: 10px;
+}
+.file-card__download {
+  display: flex;
+  flex: none;
+  color: var(--color-accent);
+}
+.file-card__retry {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-accent);
+  cursor: pointer;
+}
+@media (pointer: coarse), (width < 728px) {
+  .file-card__retry {
+    width: var(--density-touch-floor);
+    height: var(--density-touch-floor);
+    /* stylelint-disable-next-line declaration-property-value-disallowed-list -- 6px adjudicado: o alvo de 44 não aumenta a altura do cartão, workspace.md §58.9 e §58.13, EX6 */
+    margin: -6px calc(-1 * var(--space-12)) -6px 0;
+  }
+}
+@media (hover: hover) {
+  a.file-card:hover .file-card__name {
+    text-decoration: underline;
+  }
+}
+.file-card:focus-visible,
+.file-card__retry:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
 }
 .message__body--unsupported,
 .message__body--unavailable {
@@ -1716,11 +1815,11 @@ body {
   animation: highlight-linger var(--motion-duration-linger) var(--motion-ease-saida) both;
 }
 /* On the jump wash, muted text fails 4.5:1 (ADR-027 addendum, 25/Nov/2026): while the attribute holds,
-   the row's muted text reads in --color-text. Danger, accent and the action bar (its own surface) keep
-   theirs. */
+   the row's muted text and message links read in --color-text. The action bar has its own surface. */
 .message[data-highlight]
   :is(
     .message__timestamp,
+    .message-link,
     .message__time-rail:not(.message__time-rail--failed),
     .message__command-line,
     .message__edited,
@@ -1780,7 +1879,7 @@ body {
   align-items: center;
   gap: var(--space-4);
 }
-/* The send state's line under the body, as opposed to the media status inline in a file body. */
+/* The send state's line under the body. */
 .message__status--send {
   gap: var(--space-8);
   margin-top: var(--space-4);
@@ -1811,7 +1910,7 @@ body {
   padding: var(--space-8) var(--space-12) var(--space-8) var(--space-8);
   background: var(--color-surface-raised);
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
 }
 .voice-player__play,
 .voice-player__retry,
@@ -1935,7 +2034,7 @@ body {
   font-weight: var(--font-weight-medium);
   cursor: pointer;
 }
-/* Retry of a failed media download: the tier's danger Button (workspace.md §23.10, `[data-retry]`), in the
+/* Retry of a failed image: the tier's danger Button (workspace.md §23.10, `[data-retry]`), in the
    meta size and regular weight the row drew before. With a fine pointer on a wide window it drops the row
    height, like the banner's dismiss; elsewhere the primitive's touch floor holds. */
 .ui-button.message__retry {
@@ -2514,9 +2613,8 @@ body {
   color: var(--color-danger);
 }
 
-/* ADR-091 (Proposto): the approval card inside the agent's row (manifest workspace.md §17.1, §17.3).
-   Raised card, border, --radius-md; no side bar (that is the mention's idiom). 520px is a component
-   constant of the main timeline (§17.3); in the thread it has no ceiling. */
+/* Agent cards and approval requests share the frame (workspace.md §58.1). */
+.card,
 .approval {
   display: flex;
   flex-direction: column;
@@ -2526,8 +2624,15 @@ body {
   max-width: 520px;
   background: var(--color-surface-raised);
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
 }
+.card,
+.approval:has(> .approval__slot--blocks) {
+  align-self: stretch;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.thread-panel .card,
 .thread-panel .approval {
   max-width: none;
 }
@@ -2537,6 +2642,328 @@ body {
   font-weight: var(--font-weight-medium);
   line-height: var(--font-line-height-meta);
   color: var(--color-muted);
+}
+.approval:has(> .approval__slot--blocks) > .approval__label {
+  line-height: var(--font-line-height-title);
+}
+.approval__slot,
+.card__approval-blocks,
+.card__container-content {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+}
+.approval__slot--blocks {
+  margin: var(--space-4) calc(-1 * var(--space-12)) 0;
+  padding: var(--space-12) var(--space-12) 0;
+  border-top: 1px solid var(--color-border);
+}
+.card__approval-blocks:has(> .card__container-list:last-child) + .approval__slot--blocks {
+  margin-top: calc(-1 * (var(--space-8) + 1px));
+}
+.card__title,
+.card__heading,
+.card__container-heading {
+  margin: 0;
+  font: inherit;
+}
+.card__title {
+  font-size: var(--font-size-title);
+  line-height: var(--font-line-height-title);
+  font-weight: var(--font-weight-medium);
+}
+.card__heading {
+  margin-top: var(--space-4);
+  font-size: var(--font-size-ui);
+  line-height: var(--font-line-height-ui);
+  font-weight: var(--font-weight-medium);
+}
+.card__text {
+  font-size: var(--font-size-body);
+  line-height: var(--font-line-height-body);
+}
+.card__text,
+.card__fields > div,
+.card__context > div,
+.card__alert > span {
+  white-space: pre-wrap;
+}
+:is(.card, .card__approval-blocks) .rich {
+  display: block;
+  white-space: normal;
+}
+:is(.card, .card__approval-blocks) :is(.rich__ul, .rich__ol) {
+  margin: var(--space-4) 0 0;
+  padding-left: var(--space-20);
+}
+.card__container-content .rich > :is(.rich__ul, .rich__ol):first-child {
+  margin-top: 0;
+}
+:is(.card, .card__approval-blocks) :is(.rich__code, .rich__pre) {
+  background: var(--color-bg);
+}
+:is(.card, .card__approval-blocks) .rich__pre {
+  padding: var(--space-8);
+  border: 0;
+  border-radius: var(--radius-sm);
+  font-family: var(--font-family-mono);
+  line-height: var(--font-line-height-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow-x: visible;
+}
+.card__fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-8) var(--space-16);
+  font-size: var(--font-size-ui);
+  line-height: var(--font-line-height-ui);
+}
+.card__field-name,
+.card__context,
+.card__container-subtitle {
+  font-size: var(--font-size-meta);
+  line-height: var(--font-line-height-meta);
+  color: var(--color-muted);
+}
+.card__field-name {
+  display: block;
+  font-weight: var(--font-weight-regular);
+}
+.card__context {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4) var(--space-12);
+}
+.card__context > * {
+  min-width: 0;
+}
+.card__alert {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-8);
+  padding: var(--space-8) var(--space-12);
+  border-radius: var(--radius-md);
+  background: var(--color-bg);
+  font-size: var(--font-size-ui);
+  line-height: var(--font-line-height-ui);
+}
+.card__alert > svg {
+  flex: none;
+  margin-top: 2px;
+}
+.card__alert--info { background: var(--color-accent-wash); }
+.card__alert--info > svg { color: var(--color-accent); }
+.card__alert--success { background: var(--color-success-wash); }
+.card__alert--success > svg { color: var(--color-success); }
+.card__alert--warning { background: var(--color-warning-wash); }
+.card__alert--warning > svg { color: var(--color-warning); }
+.card__alert--error { background: var(--color-danger-wash); }
+.card__alert--error > svg { color: var(--color-danger); }
+.card__hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: pre;
+}
+.card__container-list {
+  margin: var(--space-4) calc(-1 * var(--space-12)) 0;
+  border-bottom: 1px solid var(--color-border);
+}
+.card > .card__container-list:last-child {
+  margin-bottom: calc(-1 * var(--space-12));
+  border-bottom: 0;
+}
+.card__container {
+  border-top: 1px solid var(--color-border);
+}
+.card__container-line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-12);
+  min-height: 40px;
+  width: 100%;
+  padding: var(--space-8) var(--space-12);
+  border: 0;
+  background: transparent;
+  color: var(--color-text);
+  font-size: var(--font-size-ui);
+  line-height: var(--font-line-height-ui);
+  text-align: left;
+}
+button.card__container-line {
+  cursor: pointer;
+}
+@media (hover: hover) {
+  button.card__container-line:hover {
+    background: var(--color-surface);
+  }
+}
+.card__container-line:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
+}
+.card__container-line > svg {
+  flex: none;
+  color: var(--color-muted);
+}
+.card__container-line[aria-expanded='true'] > svg {
+  transform: rotate(180deg);
+}
+.card > .card__container-list:last-child > .card__container:last-child > .card__container-heading > .card__container-line[aria-expanded='false'] {
+  border-radius: 0 0 calc(var(--radius-lg) - 1px) calc(var(--radius-lg) - 1px);
+}
+.card__container-label {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-16);
+}
+.card__container-title {
+  min-width: 0;
+  font-weight: var(--font-weight-medium);
+}
+.card__container-subtitle {
+  max-width: 50%;
+  flex: none;
+  text-align: right;
+}
+.card__container-content {
+  padding: 0 var(--space-12) var(--space-12);
+}
+/* Plans and steps (workspace.md §58.6 and the table of §58.9; PLANO-CARTAO.md §8.15). */
+.card__plan {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+  margin-top: var(--space-4);
+}
+.card__plan-head {
+  position: relative;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-16);
+  font-size: var(--font-size-ui);
+  line-height: var(--font-line-height-ui);
+}
+.card__plan-title {
+  min-width: 0;
+  margin: 0;
+  font: inherit;
+  font-weight: var(--font-weight-medium);
+  overflow-wrap: anywhere;
+}
+.card__plan-count {
+  flex: none;
+  font-size: var(--font-size-meta);
+  color: var(--color-muted);
+}
+.card__plan-bar {
+  display: flex;
+  gap: 3px;
+  height: 4px;
+}
+.card__plan-segment {
+  flex: 1;
+  min-width: 0;
+  border-radius: var(--radius-full);
+  background: var(--color-border);
+}
+.card__plan-segment--done { background: var(--color-success); }
+.card__plan-segment--running { background: var(--color-accent); }
+.card__plan-segment--error { background: var(--color-danger); }
+.card__steps {
+  margin: 0 calc(-1 * var(--space-8));
+  padding: 0;
+  list-style: none;
+}
+.card__step-line {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-8);
+  width: 100%;
+  min-height: 28px;
+  padding: var(--space-4) var(--space-8);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text);
+  font-family: inherit;
+  font-size: var(--font-size-ui);
+  line-height: var(--font-line-height-ui);
+  text-align: left;
+}
+button.card__step-line {
+  cursor: pointer;
+}
+@media (hover: hover) {
+  button.card__step-line:hover {
+    background: var(--color-surface);
+  }
+}
+.card__step-line:focus-visible,
+.card__plan-all:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
+}
+.card__step-line > svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--color-muted);
+}
+.card__step-line[aria-expanded='true'] > svg:last-child {
+  transform: rotate(180deg);
+}
+.card__step-line--done > svg:first-child { color: var(--color-success); }
+.card__step-line--running > svg:first-child { color: var(--color-accent); }
+.card__step-line--error > svg:first-child { color: var(--color-danger); }
+.card__step-title {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.card__step-line--pending > .card__step-title {
+  color: var(--color-muted);
+}
+.card__step-line--running > .card__step-title {
+  font-weight: var(--font-weight-medium);
+}
+.card__step-content {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  /* stylelint-disable-next-line declaration-property-value-disallowed-list -- 16px adjudicado: largura do ícone de 16 da etapa, workspace.md §58.9 EX5 (X5) */
+  padding: 0 var(--space-8) var(--space-8) calc(2 * var(--space-8) + 16px);
+  font-size: var(--font-size-ui);
+  line-height: var(--font-line-height-ui);
+  overflow-wrap: anywhere;
+}
+.card__step-text {
+  white-space: pre-wrap;
+}
+:is(.card, .card__approval-blocks) .card__output {
+  margin: 0;
+  font-size: var(--font-size-mono);
+}
+.card__plan-all {
+  align-self: flex-start;
+  min-height: 28px;
+  margin-left: calc(-1 * var(--space-8));
+  padding: 0 var(--space-8);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-accent);
+  font-family: inherit;
+  font-size: var(--font-size-ui);
+  cursor: pointer;
 }
 .approval__options {
   display: flex;
@@ -2594,7 +3021,8 @@ body {
 }
 /* ADR-121 dec. 9 (Proposto), workspace.md §41.1 and §41.2: the line of who may answer — meta, muted, the
    counter's line-height, no margin of its own (the card's gap). */
-.approval__who {
+.approval__who,
+.approval__changed {
   font-size: var(--font-size-meta);
   line-height: var(--font-line-height-meta);
   color: var(--color-muted);
@@ -2693,9 +3121,11 @@ body {
 }
 .thread-panel__header {
   display: flex;
+  flex: none;
   align-items: center;
   gap: var(--space-8);
-  padding: var(--space-12) var(--space-16);
+  min-height: var(--density-header-height);
+  padding: 0 var(--space-16);
   border-bottom: 1px solid var(--color-border);
 }
 .thread-panel__heading {
@@ -2705,12 +3135,18 @@ body {
 .thread-panel__title {
   margin: 0;
   font-size: var(--font-size-title);
+  line-height: var(--font-line-height-title);
   font-weight: var(--font-weight-medium);
 }
 /* The channel under the title (manifest workspace.md §11 item 9, §6.4), with its mark. */
 .thread-panel__subtitle {
   font-size: var(--font-size-meta);
+  line-height: var(--font-line-height-meta);
   color: var(--color-muted);
+  /* One line: a long conversation name must not grow the header past the shared height (BS1). */
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 /* ADR-067: a thread has an unread reply — a dot, no number (the per-thread signal is a boolean). Used
    on the root's thread summary and in the ThreadPanel header. Sized on the existing space scale. */
@@ -3156,7 +3592,8 @@ body {
   overflow: hidden;
 }
 .ui-dialog.compose-dialog > .ui-dialog__header {
-  padding: var(--space-12) var(--space-16);
+  --dialog-header-padding: var(--space-12);
+  padding: var(--dialog-header-padding) var(--space-16);
   border-bottom: 1px solid var(--color-border);
 }
 .compose-dialog__mode {
@@ -3198,6 +3635,9 @@ body {
 }
 .compose-dialog__name:focus-within {
   border-color: var(--color-accent);
+}
+.ui-field[data-error] .compose-dialog__name {
+  border-color: var(--color-danger);
 }
 .compose-dialog__name-mark {
   font-family: var(--font-family-mono);
@@ -3471,6 +3911,37 @@ body {
 .rich {
   display: inline;
 }
+.message-link,
+.composer__input--rich .tiptap a {
+  color: var(--color-accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  overflow-wrap: anywhere;
+}
+/* An address in another direction does not reorder the text around it. */
+.message-link {
+  unicode-bidi: isolate;
+}
+.message-link:visited,
+.composer__input--rich .tiptap a:visited {
+  color: var(--color-accent);
+}
+@media (hover: hover) {
+  .message-link:hover,
+  .composer__input--rich .tiptap a:hover {
+    color: var(--color-accent-pressed);
+  }
+}
+.message-link:focus-visible,
+.composer__input--rich .tiptap a:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
+}
+.rich strong,
+.composer__input--rich .tiptap strong {
+  font-weight: var(--font-weight-medium);
+}
 .rich__p {
   margin: 0 0 var(--space-4);
 }
@@ -3708,7 +4179,8 @@ body {
   max-width: 94vw;
 }
 .ui-dialog.account-settings-dialog--main {
-  padding: var(--space-20);
+  --dialog-card-padding: var(--space-20);
+  padding: var(--dialog-card-padding);
   gap: var(--space-20);
   /* AccountModal's card: the whole card scrolls when the window does not hold it. */
   max-height: 100%;
@@ -3854,9 +4326,22 @@ body {
 }
 /* The "Sua conta" list and "Seus agentes" (account-access.md §18.1 item 3, §18.3, §18.7 as adjudicated): the format B
    list — the box carries the border, each row its title, summary and chevron (or its action). */
+/* Cap the wide card and scroll only its body, with room for the add button's focus ring
+   and the full list inside the scroll area (account-access.md §26). */
 .ui-dialog.account-settings-dialog--agents {
-  padding: var(--space-20);
+  --dialog-card-padding: var(--space-20);
+  padding: var(--dialog-card-padding);
   gap: var(--space-16);
+  max-height: 100%;
+}
+.ui-dialog.account-settings-dialog--agents > .account-settings--agents {
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--space-4);
+  margin: calc(-1 * var(--space-4));
+}
+.ui-dialog.account-settings-dialog--agents > .account-settings--agents > .account-list {
+  flex-shrink: 0;
 }
 .account-settings--agents {
   gap: var(--space-12);
@@ -5499,8 +5984,9 @@ body {
   overflow: hidden;
 }
 .ui-dialog.agent-form > .ui-dialog__header {
+  --dialog-header-inset-top: var(--space-12);
   gap: var(--space-8);
-  padding: var(--space-12) var(--space-16);
+  padding: var(--dialog-header-inset-top) var(--space-16);
   border-bottom: 1px solid var(--color-border);
 }
 .ui-dialog.agent-form .ui-dialog__title {
@@ -6056,7 +6542,8 @@ body {
 /* Corpo do Dialog desta superfície respira a --space-20 (manifesto §7.1) — idioma do
    .channel-management-panel--main; a regra base .ui-dialog fica intocada. */
 .ui-dialog.user-profile-dialog {
-  padding: var(--space-20);
+  --dialog-card-padding: var(--space-20);
+  padding: var(--dialog-card-padding);
 }
 .user-profile {
   display: flex;
@@ -6938,6 +7425,9 @@ button.user-profile__chip:hover {
   .ui-field__input {
     font-size: var(--font-size-field);
   }
+  .ui-dialog__hit {
+    --dialog-hit-size: var(--density-touch-floor);
+  }
 }
 /* Narrow window: the field sits on the raised surface. */
 @media (width < 728px) {
@@ -6959,6 +7449,7 @@ button.user-profile__chip:hover {
   background: var(--color-scrim);
 }
 .ui-dialog {
+  --dialog-hit-size: 28px;
   width: 360px;
   max-width: 100%;
   background: var(--color-surface-raised);
@@ -6969,6 +7460,9 @@ button.user-profile__chip:hover {
   display: flex;
   flex-direction: column;
   gap: var(--space-12);
+}
+.ui-dialog:focus {
+  outline: none;
 }
 /* gestao: the denser management shell — shrinks to content up to a tighter cap, tighter gap. */
 .ui-dialog[data-size='gestao'] {
@@ -7109,6 +7603,28 @@ button.user-profile__chip:hover {
   padding: 0;
   margin-right: var(--space-8);
 }
+/* The wrapper spans the header content so the hit area can follow the button's
+   center and stop at the card edge even when the title wraps. */
+.ui-dialog__hit {
+  position: relative;
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+}
+.ui-dialog__close::after,
+.ui-dialog__back::after {
+  content: '';
+  position: absolute;
+  width: var(--dialog-hit-size);
+  height: var(--dialog-hit-size);
+  top: max(calc((100% - var(--dialog-hit-size)) / 2), calc(-1 * var(--dialog-header-padding, var(--dialog-card-padding, var(--space-16)))));
+}
+.ui-dialog__close::after {
+  right: max(calc((100% - var(--dialog-hit-size)) / 2), calc(-1 * var(--dialog-card-padding, var(--space-16))));
+}
+.ui-dialog__back::after {
+  left: max(calc((100% - var(--space-8) - var(--dialog-hit-size)) / 2), calc(-1 * var(--dialog-card-padding, var(--space-16))));
+}
 .ui-dialog__footer {
   display: flex;
   justify-content: flex-end;
@@ -7233,6 +7749,7 @@ button.user-profile__chip:hover {
   padding: var(--density-gestao-row-padding);
   padding-right: var(--space-16);
   border-bottom: 1px solid var(--color-border);
+  --dialog-header-padding: max(5px, calc((var(--density-gestao-row-height) - 1px - 100%) / 2));
 }
 /* The header's '#' reads mono muted here (§6); ChannelLabel elsewhere keeps the inherited dress. */
 .ui-dialog.channel-management-panel--main > .ui-dialog__header .channel-label__mark {

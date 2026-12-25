@@ -1,6 +1,7 @@
+import { existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, writeFileSync } from 'node:fs'
 import { expect, type Locator, type Page } from '@playwright/test'
 import { escapeRegExp } from '../../test/support/stack-env'
-import { COMPOSER, GROUP, LIST, NEW_CONVERSATION, SEARCH, THREAD, TIMELINE } from './labels'
+import { AGENTS, COMPOSER, GROUP, LIST, NEW_CONVERSATION, SEARCH, THREAD, TIMELINE } from './labels'
 
 // Locators and actions on the Workspace, by role and text as the user sees them (ADR-060 D3).
 
@@ -66,9 +67,12 @@ export async function send(page: Page, text: string): Promise<void> {
 // A DM from the known-set picker (ADR-029 dec. 3), then open it. The contact list is read when the
 // dialog opens; the peer's first-login join of the org channel (ADR-045) may reach this client a moment
 // later, so the dialog is reopened until the peer is in it.
-export async function startDm(page: Page, peer: string): Promise<void> {
+// An agent's avatar is an image named "Agente" (AgentAvatar), so the picker button and the row read "Agente <name>":
+// `agent` says the peer is one.
+export async function startDm(page: Page, peer: string, opts: { agent?: boolean } = {}): Promise<void> {
   const dialog = page.getByRole('dialog', { name: NEW_CONVERSATION.dialog })
-  const contact = dialog.getByRole('button', { name: peer, exact: true })
+  const named = opts.agent ? `${AGENTS.mark} ${peer}` : peer
+  const contact = dialog.getByRole('button', { name: named, exact: true })
   await expect(async () => {
     if ((await dialog.count()) > 0) await dialog.getByRole('button', { name: NEW_CONVERSATION.cancel }).click()
     await conversations(page).getByRole('button', { name: LIST.newDm }).click()
@@ -78,7 +82,7 @@ export async function startDm(page: Page, peer: string): Promise<void> {
   await expect(contact).toHaveAttribute('aria-pressed', 'true')
   await dialog.getByRole('button', { name: NEW_CONVERSATION.startConversation }).click()
   await expect(dialog).toHaveCount(0)
-  await dmWith(page, peer).click()
+  await dmWith(page, named).click()
 }
 
 // Search (manifest workspace.md §8): ⌘K/Ctrl+K focuses the field, the term goes in, and the results
@@ -106,4 +110,103 @@ export async function unreadOf(row: Locator): Promise<number> {
   const name = /^- button "(.*?)"(?::|$)/m.exec(snapshot)?.[1] ?? ''
   const m = LIST.unreadSuffix.exec(name) ?? LIST.mentionsSuffix.exec(name)
   return m ? Number(m[1]) : 0
+}
+
+// The line under the top blocks of the wide window (header-line, BS1/BS4): the bottom edge of the organization's
+// block, of the conversation's header and, when it is on screen, of the thread's header, read in one evaluation.
+// They share one value (0.5 tolerance) and each is 56 high, the border included.
+export const HEADER_HEIGHT = 56
+// `thread: true` requires the thread's header to be on screen; `once: true` measures a single time (no polling),
+// for a moment that must not be stretched, such as while the network is offline.
+export async function expectHeaderLine(page: Page, opts: { thread?: boolean; once?: boolean } = {}): Promise<void> {
+  const read = () =>
+    page.evaluate(() => {
+      const box = (sel: string) => {
+        const el = document.querySelector(sel)
+        if (!el) return null
+        const r = el.getBoundingClientRect()
+        return { bottom: r.bottom, height: r.height }
+      }
+      return { brand: box('.sidebar__brand'), header: box('.channel-header'), thread: box('.thread-panel__header') }
+    })
+  const verdict = async () => {
+    const { brand, header, thread } = await read()
+    if (!brand || !header) return `missing: ${JSON.stringify({ brand, header })}`
+    if (opts.thread && !thread) return `missing thread header: ${JSON.stringify({ brand, header })}`
+    const on = [brand, header, ...(thread ? [thread] : [])]
+    const ok = on.every((b) => Math.abs(b.bottom - brand.bottom) <= 0.5 && Math.abs(b.height - HEADER_HEIGHT) <= 0.5)
+    return ok ? 'ok' : JSON.stringify({ brand, header, thread })
+  }
+  if (opts.once) expect(await verdict()).toBe('ok')
+  else await expect.poll(verdict).toBe('ok')
+}
+
+// Evidence of the header line (BS4): a PNG of the page in each theme and, in one `sweep.json` beside them, the
+// heights, bottom edges and line heights of the case. Specs run in separate workers, so each case merges its own
+// key into the file with a synchronous read-modify-write.
+const HEADER_LINE_FOLDER = 'fidelity-results/header-line'
+const HEADER_LINE_SELECTORS = [
+  '.sidebar__brand',
+  '.channel-header',
+  '.thread-panel__header',
+  '.channel-header__name',
+  '.channel-header__topic',
+  '.thread-panel__title',
+  '.thread-panel__subtitle',
+]
+export async function captureHeaderLine(page: Page, name: string): Promise<void> {
+  mkdirSync(HEADER_LINE_FOLDER, { recursive: true })
+  const html = page.locator('html')
+  const original = await html.getAttribute('data-theme')
+  const facts = await page.evaluate((selectors) => {
+    const one = (sel: string) => {
+      const el = document.querySelector(sel)
+      if (!el) return null
+      const r = el.getBoundingClientRect()
+      return { bottom: r.bottom, height: r.height, lineHeight: getComputedStyle(el).lineHeight }
+    }
+    return Object.fromEntries(selectors.map((s) => [s, one(s)]))
+  }, HEADER_LINE_SELECTORS)
+  try {
+    for (const theme of ['light', 'dark']) {
+      await html.evaluate((el, dark) => {
+        if (dark) el.setAttribute('data-theme', 'dark')
+        else el.removeAttribute('data-theme')
+      }, theme === 'dark')
+      await page.screenshot({ path: `${HEADER_LINE_FOLDER}/${name}-${theme}.png` })
+    }
+  } finally {
+    await html.evaluate((el, theme) => {
+      if (theme === null) el.removeAttribute('data-theme')
+      else el.setAttribute('data-theme', theme)
+    }, original)
+  }
+  recordSweep(name, facts)
+}
+
+// Workers are separate processes: a directory is the lock (mkdir is atomic) and the file is replaced by rename,
+// so no reader sees a half-written sweep.json and no worker overwrites another's entry.
+function recordSweep(name: string, facts: unknown): void {
+  const file = `${HEADER_LINE_FOLDER}/sweep.json`
+  const lock = `${HEADER_LINE_FOLDER}/.sweep.lock`
+  const sleep = new Int32Array(new SharedArrayBuffer(4))
+  const until = Date.now() + 30_000
+  for (;;) {
+    try {
+      mkdirSync(lock)
+      break
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST' || Date.now() > until) throw e
+      Atomics.wait(sleep, 0, 0, 25)
+    }
+  }
+  try {
+    const sweep: Record<string, unknown> = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {}
+    sweep[name] = facts
+    const tmp = `${file}.${process.pid}.tmp`
+    writeFileSync(tmp, JSON.stringify(sweep, null, 2) + '\n')
+    renameSync(tmp, file)
+  } finally {
+    rmdirSync(lock)
+  }
 }

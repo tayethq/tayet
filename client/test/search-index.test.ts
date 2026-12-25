@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { Message } from '../src/acl'
+import type { Message, Timestamp } from '../src/acl'
 import {
   SearchIndex,
   excerptOf,
@@ -147,7 +147,7 @@ describe('SearchIndex', () => {
     const second = new SearchIndex(createMemorySearchStore('t-persist'))
     await second.ready
     expect(second.search('persist', all).map((h) => h.entry.eventId)).toEqual(['$p'])
-    expect(second.cursor('!r')).toEqual({ roomId: '!r', token: 't1', done: false })
+    expect(second.cursor('!r')).toEqual(first.cursor('!r'))
   })
 
   it('a removal before the load finishes is not undone by the load', async () => {
@@ -175,4 +175,120 @@ describe('SearchIndex', () => {
     await wipeSearchIndexes()
     expect(memorySearchDbNames().filter((n) => n.startsWith('tayet-search-'))).toEqual([])
   })
+})
+
+describe('page reconciliation', () => {
+  it.each([
+    [20, 10, false, 'held'],
+    [20, undefined, false, 'held'],
+    [20, 20, false, 'page'],
+    [20, 30, false, 'page'],
+    [undefined, undefined, false, 'page'],
+    [undefined, 30, true, 'held'],
+  ] as const)('held %s, page %s, weak %s yields %s', async (heldAt, pageAt, weak, result) => {
+    const index = new SearchIndex(createMemorySearchStore(`page-${seq}`))
+    await index.ready
+    const held = entry('held')
+    const page = entry('page', { eventId: held.eventId })
+    held.snapshot.editedAt = heldAt as Timestamp | undefined
+    page.snapshot.editedAt = pageAt as Timestamp | undefined
+    index.upsert([held])
+    index.upsertFromPage([{ entry: page, weak }])
+    expect(index.get(held.eventId)?.text).toBe(result)
+    index.upsert([page])
+    index.upsert([held])
+    expect(index.get(held.eventId)).toEqual(held)
+  })
+
+  it('stores a weak first copy and applies only compatible edits, preserving the target metadata', async () => {
+    const index = new SearchIndex(createMemorySearchStore(`edit-${seq}`))
+    await index.ready
+    const original = entry('original')
+    const body = { kind: 'text', text: 'Édit' } as const
+    const edit = { targetId: original.eventId, sender: original.sender, roomId: original.roomId, body, text: body.text, at: 20 as Timestamp }
+    index.upsertFromPage([{ entry: original, weak: true }])
+    expect(index.get(original.eventId)).toEqual(original)
+    index.editFromPage({ ...edit, sender: '@other' })
+    index.editFromPage({ ...edit, roomId: '!other' })
+    index.editFromPage({ ...edit, body: { kind: 'unavailable', arrival: 'awaited' } })
+    expect(index.get(original.eventId)).toEqual(original)
+    index.editFromPage(edit)
+    index.editFromPage({ ...edit, at: 10 as Timestamp, text: 'older' })
+    expect(index.get(original.eventId)).toEqual({
+      ...original,
+      text: body.text,
+      norm: 'edit',
+      snapshot: { ...original.snapshot, body, editedAt: 20 },
+    })
+  })
+
+  it('drains against stored entries and rejects every write to an id removed during load', async () => {
+    const store = createMemorySearchStore(`queue-${seq}`)
+    const held = entry('held')
+    held.snapshot.editedAt = 50 as Timestamp
+    const removed = entry('removed')
+    await store.putEntries([held, removed])
+    await store.putCursor({ roomId: '!legacy', done: true })
+    await store.putCursor({ roomId: '!other', done: true, rev: -1 })
+    const index = new SearchIndex(store)
+    const older = entry('older', { eventId: held.eventId })
+    const edit = { targetId: removed.eventId, sender: removed.sender, roomId: removed.roomId, body: removed.snapshot.body, text: removed.text, at: 60 as Timestamp }
+    index.upsertFromPage([{ entry: older, weak: false }, { entry: removed, weak: false }])
+    index.editFromPage(edit)
+    index.remove(removed.eventId)
+    index.upsert([removed])
+    await index.ready
+    index.upsertFromPage([{ entry: removed, weak: false }])
+    index.editFromPage(edit)
+    index.upsert([removed])
+    expect(index.get(removed.eventId)).toBeUndefined()
+    expect((await store.load()).entries).toEqual([held])
+    expect(index.cursor('!legacy')).toBeUndefined()
+    expect(index.cursor('!other')).toBeUndefined()
+    index.setCursor({ roomId: '!legacy', done: true })
+    expect(index.cursor('!legacy')?.rev).toBeGreaterThan(0)
+    expect((await store.load()).cursors).toContainEqual(index.cursor('!legacy'))
+  })
+})
+
+it('drains queued entries and edits in page order', async () => {
+  const store = createMemorySearchStore(`page-order-${seq}`)
+  const index = new SearchIndex(store)
+  const original = entry('original')
+  const body = { kind: 'text', text: 'changed' } as const
+  index.upsertFromPage([{ entry: original, weak: false }])
+  index.editFromPage({
+    targetId: original.eventId, roomId: original.roomId, sender: original.sender,
+    body, text: body.text, at: 30 as Timestamp,
+  })
+  index.upsertFromPage([{ entry: original, weak: false }])
+  await index.ready
+  expect(index.get(original.eventId)?.snapshot.body).toEqual(body)
+  expect((await store.load()).entries.map((row) => row.text)).toEqual(['changed'])
+})
+
+it('updates a card in place and keeps requests, images and files unchanged', async () => {
+  const index = new SearchIndex(createMemorySearchStore(`edit-kinds-${seq}`))
+  await index.ready
+  const card = entry('original card')
+  card.snapshot.body = { kind: 'card', text: card.text }
+  const bodies: Message['body'][] = [
+    { kind: 'approval', text: 'request' } as Message['body'],
+    { kind: 'image', media: 'test' as never, alt: 'image' },
+    { kind: 'file', media: 'test' as never, name: 'file', size: 1, mimetype: 'text/plain' },
+  ]
+  const others = bodies.map((body) => {
+    const target = entry('original')
+    target.snapshot.body = body
+    return target
+  })
+  index.upsert([card, ...others])
+  for (const target of [card, ...others]) {
+    const body = { ...target.snapshot.body, text: 'changed' }
+    index.editFromPage({
+      targetId: target.eventId, roomId: target.roomId, sender: target.sender, body, text: 'changed', at: 30 as Timestamp,
+    })
+  }
+  expect(index.get(card.eventId)?.snapshot.body).toEqual({ kind: 'card', text: 'changed' })
+  for (const other of others) expect(index.get(other.eventId)).toEqual(other)
 })

@@ -1,10 +1,11 @@
 import { registerFresh } from './provisioning-sync'
 import { mintToken } from './synapse'
+import { mintOidcSession } from './mint-oidc'
 
 export interface FreshUser {
   /** Per-run unique MAS localpart: `${prefix}${runSuffix}`. */
   name: string
-  /** Freshly minted MAS compatibility token (mct_…), bound to a brand-new device. */
+  /** MAS access token bound to a brand-new device. Org callers use OIDC. */
   token: string
 }
 
@@ -33,13 +34,17 @@ export interface FreshUser {
 // A non-literal string[] degrades to FreshUser[] (mapped over an array).
 export async function freshUsers<const P extends readonly string[]>(
   prefixes: P,
+  { oidc = [] }: { oidc?: readonly P[number][] } = {},
 ): Promise<{ [K in keyof P]: FreshUser }> {
   const suffix = `${process.pid}${Math.floor(Math.random() * 1e6)}`
   const users: FreshUser[] = []
   for (const prefix of prefixes) {
     const name = `${prefix}${suffix}`
     await registerFresh(name)
-    users.push({ name, token: await mintToken(name) })
+    const token = oidc.includes(prefix)
+      ? (await mintOidcSession(name, 'gatepass123')).accessToken
+      : await mintToken(name)
+    users.push({ name, token })
   }
   return users as { [K in keyof P]: FreshUser }
 }

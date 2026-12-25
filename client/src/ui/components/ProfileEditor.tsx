@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { NameInUseError, NicknameTooSoonError } from '@tayet/client'
 import type { MediaRef, MyProfile, OrgFields } from '@tayet/client'
 import { Button, Field } from '../primitives'
 import { AccountSurface } from './AccountScreen'
@@ -55,6 +56,7 @@ export function ProfileEditor({
   const [note, setNote] = useState('')
   const [originalNote, setOriginalNote] = useState('')
   const [save, setSave] = useState<SaveState>('idle')
+  const [nicknameError, setNicknameError] = useState<'inUse' | number>()
 
   useEffect(() => {
     let active = true
@@ -99,6 +101,7 @@ export function ProfileEditor({
 
   async function handleSave() {
     if (!dirty || save === 'saving') return
+    setNicknameError(undefined)
     setSave('saving')
     try {
       const patch: { nickname?: string; pronouns?: string; note?: string } = {}
@@ -116,8 +119,16 @@ export function ProfileEditor({
       setNote(savedNote)
       setOriginalNote(savedNote)
       setSave('saved')
-    } catch {
-      setSave('error')
+    } catch (error) {
+      if (error instanceof NameInUseError) {
+        setNicknameError('inUse')
+        setSave('idle')
+      } else if (error instanceof NicknameTooSoonError) {
+        setNicknameError(error.retryAfterSeconds)
+        setSave('idle')
+      } else {
+        setSave('error')
+      }
     }
   }
 
@@ -174,11 +185,15 @@ export function ProfileEditor({
               <Field
                 label={t('profile.nickname')}
                 htmlFor="profile-nickname"
+                error={nicknameError === 'inUse'
+                  ? t('names.inUse')
+                  : nicknameError === undefined ? undefined : t('profile.nicknameTooSoon', { n: nicknameError })}
                 inputProps={{
                   value: nickname,
                   placeholder: t('profile.nicknamePlaceholder'),
                   onChange: (e) => {
                     setNickname(e.target.value)
+                    setNicknameError(undefined)
                     if (save !== 'idle') setSave('idle') // editar limpa o status anterior
                   },
                 }}

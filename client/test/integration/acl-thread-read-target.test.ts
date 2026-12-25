@@ -49,7 +49,7 @@ describe.skipIf(!SYNAPSE)('ACL markRead targets the given event (§8.37)', () =>
   const authOf = (init?: RequestInit): string | null => new Headers(init?.headers).get('Authorization')
 
   beforeAll(async () => {
-    const [a, b] = await freshUsers(['rta', 'rtb'])
+    const [a, b] = await freshUsers(['rta', 'rtb'], { oidc: ['rta'] })
     aToken = a.token
     bToken = b.token
     await whoami(a.token)

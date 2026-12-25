@@ -70,6 +70,11 @@ const editRaw = (id: string, card: string, over: { closed?: boolean; sender?: st
     'm.relates_to': { rel_type: 'm.replace', event_id: card },
   },
 })
+const encrypted = (raw: Raw): Raw => ({
+  ...raw,
+  type: 'm.room.encrypted',
+  content: { algorithm: 'a', ciphertext: 'x', 'm.relates_to': raw.content?.['m.relates_to'] },
+})
 
 const entryOf = (raw: Raw): SearchEntry =>
   ({
@@ -112,7 +117,10 @@ function harness() {
   const reads: Read[] = []
   const load = { now: 0, max: 0 }
   // A test may hold or fail a request here, before the server answers it.
-  const hook: { before?: (read: Read) => Promise<void> | void } = {}
+  const hook: {
+    before?: (read: Read) => Promise<void> | void
+    beforeTimeline?: () => Promise<void>
+  } = {}
   const authedRequest = async (_method: unknown, path: string, _q: unknown, _b: unknown, opts: { abortSignal: AbortSignal }): Promise<unknown> => {
     const rel = path.match(/\/relations\/([^/]+)\/([^/]+)$/)
     const id = decodeURIComponent(rel ? rel[1]! : path.match(/\/event\/([^/]+)$/)![1]!)
@@ -136,11 +144,18 @@ function harness() {
   }
 
   const timelineReads = vi.fn(async (_room: string, id: string, relType: string, _type: unknown, opts?: { from?: string }) => {
-    if (relType !== RESPONSE_REL_TYPE) return { chunk: structuredClone(server.edits.get(id) ?? []) }
-    if (opts?.from === 'next') return { chunk: structuredClone(server.answerContinuations.get(id) ?? []) }
-    return {
-      chunk: structuredClone(server.answers.get(id) ?? []),
-      ...(server.answerContinuations.has(id) && { next_batch: 'next' }),
+    load.now += 1
+    load.max = Math.max(load.max, load.now)
+    try {
+      if (hook.beforeTimeline) await hook.beforeTimeline()
+      if (relType !== RESPONSE_REL_TYPE) return { chunk: structuredClone(server.edits.get(id) ?? []) }
+      if (opts?.from === 'next') return { chunk: structuredClone(server.answerContinuations.get(id) ?? []) }
+      return {
+        chunk: structuredClone(server.answers.get(id) ?? []),
+        ...(server.answerContinuations.has(id) && { next_batch: 'next' }),
+      }
+    } finally {
+      load.now -= 1
     }
   })
   const mapped: MatrixEvent[] = []
@@ -250,6 +265,8 @@ function harness() {
     decrypted(event: MatrixEvent) {
       fire(MatrixEventEvent.Decrypted, event)
     },
+    mapEvent: client.getEventMapper(),
+    decryptEventIfNeeded: client.decryptEventIfNeeded,
     reconnect() {
       fire(ClientEvent.Sync, SyncState.Reconnecting)
       fire(ClientEvent.Sync, SyncState.Syncing)
@@ -263,6 +280,14 @@ function harness() {
   }
 }
 type Harness = ReturnType<typeof harness>
+
+// Hold requests of this kind until released, then let the server answer with what it had.
+function held(h: Harness, kind: Read['kind']): () => void {
+  let release = (): void => {}
+  const gate = new Promise<void>((r) => (release = r))
+  h.hook.before = (read) => (read.kind === kind ? gate : undefined)
+  return release
+}
 
 async function watched(h: Harness): Promise<() => void> {
   const off = h.gateway.watchAwaitingApprovals()
@@ -310,6 +335,18 @@ describe('no observer costs nothing', () => {
     await flush()
     expect(h.reads).toHaveLength(AWAITING_CONCURRENCY)
     expect(h.lists()).toEqual([])
+  })
+
+  it('reads an open request known only to the search index', async () => {
+    const h = harness()
+    h.inIndex(cardRaw('$indexed'))
+    expect(h.g.approvalCards.has('$indexed')).toBe(false)
+    expect(h.reads).toEqual([])
+
+    const off = await watched(h)
+    expect(h.listed()).toEqual(['$indexed'])
+    expect(h.reads.some((read) => read.id === '$indexed' && read.kind === 'event')).toBe(true)
+    off()
   })
 
   it('a new observer after a stop reads again from the start', async () => {
@@ -442,6 +479,93 @@ describe('requests', () => {
     expect(h.load.max).toBe(AWAITING_CONCURRENCY)
     expect(h.reads).toHaveLength(60)
     expect(h.timelineReads).not.toHaveBeenCalled()
+  })
+
+  it.each(['unreadable', 'edited', 'closed'])('refreshes a %s bundled edit during a pass within the read limit', async (result) => {
+    const h = harness()
+    const id = '$target'
+    h.inWindow(cardRaw(id))
+    for (let i = 1; i < AWAITING_CONCURRENCY; i++) h.inIndex(cardRaw(`$c${i}`))
+    const releaseAnswers = held(h, 'answers')
+    const stop = h.gateway.watchAwaitingApprovals()
+    try {
+      await vi.waitFor(() => expect(h.reads.filter((r) => r.kind === 'answers')).toHaveLength(AWAITING_CONCURRENCY))
+      expect(h.load.now).toBe(AWAITING_CONCURRENCY)
+
+      const closed = result === 'closed'
+      const raw = editRaw('$edit', id, { closed, text: 'Texto novo' })
+      const bundle = new MatrixEvent({ ...raw, type: 'm.room.encrypted', content: { 'm.relates_to': raw.content?.['m.relates_to'] } })
+      h.roomEvent(id).makeReplaced(bundle)
+      const succeeded = result !== 'unreadable'
+      Object.assign(bundle, { clearEvent: { type: 'm.room.message', content: succeeded ? raw.content : { msgtype: 'm.bad.encrypted' } } })
+      vi.spyOn(bundle, 'isDecryptionFailure').mockReturnValue(!succeeded)
+      h.decrypted(bundle)
+
+      const refreshes = h.events.flatMap((e) => e.t === 'message.edited' ? [e.message.body] : [])
+      expect(refreshes).toHaveLength(1)
+      expect(refreshes[0]).toMatchObject({ text: succeeded ? 'Texto novo' : `Pedido ${id}`, state: { kind: closed ? 'closed' : 'open' } })
+      if (closed) expect(refreshes[0]).not.toHaveProperty('changedAt')
+      else expect(refreshes[0]).toHaveProperty('changedAt', 4000)
+
+      releaseAnswers()
+      await vi.waitFor(() => expect(h.lists()).toHaveLength(1))
+      expect(h.reads.length + h.timelineReads.mock.calls.length).toBe(2 * AWAITING_CONCURRENCY)
+      expect(h.load.max).toBe(AWAITING_CONCURRENCY)
+    } finally {
+      releaseAnswers()
+      stop()
+    }
+  })
+
+  it('keeps the first pass within its budget when a relation copy of an untracked close decrypts', async () => {
+    const h = harness()
+    const cards = {
+      old: cardRaw('$old', 1000),
+      deleted: cardRaw('$deleted', 2000),
+      open: cardRaw('$open', 3000),
+      answered: cardRaw('$answered', 4000),
+      closed: cardRaw('$closed', 5000),
+    }
+    for (const card of Object.values(cards)) h.inIndex(encrypted(card))
+    h.server.events.delete(cards.deleted.event_id)
+    h.server.answers.set(cards.answered.event_id, [answerRaw('$answer', cards.answered.event_id, BOB)])
+    const close = editRaw('$close', cards.closed.event_id, { ts: 6000, text: 'Encerrado' })
+    h.server.edits.set(cards.closed.event_id, [encrypted(close)])
+    h.inWindow(encrypted(cards.closed))
+    const bundle = new MatrixEvent(encrypted(close))
+    h.roomEvent(cards.closed.event_id).makeReplaced(bundle)
+    const relationCopy = h.mapEvent(encrypted(close))
+    // The new session has the keys before the person opens the list.
+    for (const event of [...Object.values(cards), close]) h.server.keys.set(event.event_id, event.content!)
+
+    // Keep any accidental background reads in flight while the bounded first pass runs.
+    let releaseTimeline = (): void => {}
+    const timelineGate = new Promise<void>((resolve) => (releaseTimeline = resolve))
+    h.hook.beforeTimeline = () => timelineGate
+    const stop = h.gateway.watchAwaitingApprovals()
+    try {
+      await h.decryptEventIfNeeded(relationCopy)
+      expect(h.g.awaiting.holds(cards.closed.event_id)).toBe(false)
+      expect(bundle.getClearContent()).toBeNull()
+      h.decrypted(relationCopy)
+      h.decrypted(relationCopy)
+      const edits = h.events.flatMap((e) => e.t === 'message.edited' ? [e.message.body] : [])
+      expect(edits).toHaveLength(1)
+      expect(edits[0]).toMatchObject({ text: 'Encerrado', state: { kind: 'closed' } })
+      expect(edits[0]).not.toHaveProperty('changedAt')
+
+      await vi.waitFor(() => expect(h.lists()).toHaveLength(1))
+      expect(h.listed()).toEqual([cards.open.event_id, cards.old.event_id])
+      expect(h.load.max).toBe(AWAITING_CONCURRENCY)
+      const requested = [...h.reads.map((r) => r.id), ...h.timelineReads.mock.calls.map(([, id]) => id)]
+      const perCard = Object.fromEntries(Object.entries(cards).map(([key, card]) =>
+        [key, requested.filter((id) => id === card.event_id).length],
+      ))
+      expect(perCard).toEqual({ old: 2, deleted: 1, open: 2, answered: 2, closed: 3 })
+    } finally {
+      releaseTimeline()
+      stop()
+    }
   })
 
   it('the event and the answers; the edits only for an edited card', async () => {
@@ -675,6 +799,17 @@ describe('live, with no new request of this read', () => {
     expect(h.reads).toEqual([])
   })
 
+  it.each([['$a', '$z'], ['$z', '$a']])('retains the larger edit id on a fetched card (%s then %s)', async (first, second) => {
+    const h = harness()
+    h.inIndex(cardRaw('$c'))
+    await watched(h)
+    for (const id of [first, second]) {
+      h.live(editRaw(id, '$c', { closed: false, text: id, ts: 3000 }))
+      await flush()
+    }
+    expect(h.lists().at(-1)![0]!.message.body).toMatchObject({ text: '$z' })
+  })
+
   it('a text edit changes the item and keeps it', async () => {
     const h = harness()
     h.inIndex(cardRaw('$c'))
@@ -682,19 +817,11 @@ describe('live, with no new request of this read', () => {
     h.live(editRaw('$e', '$c', { closed: false, text: 'Pedido novo' }))
     await flush()
     expect(h.listed()).toEqual(['$c'])
-    expect(h.lists().at(-1)![0]!.message.body).toMatchObject({ text: 'Pedido novo' })
+    expect(h.lists().at(-1)![0]!.message.body).toMatchObject({ text: 'Pedido novo', changedAt: 4000 })
   })
 })
 
 describe('what moves while a read runs', () => {
-  // Holds the first request of a kind until released, then lets the server answer with what it had.
-  const held = (h: Harness, kind: Read['kind']): (() => void) => {
-    let release = (): void => {}
-    const gate = new Promise<void>((r) => (release = r))
-    h.hook.before = (read) => (read.kind === kind ? gate : undefined)
-    return release
-  }
-
   it('an answer that arrives during the read of the answers is not lost', async () => {
     const h = harness()
     h.inIndex(cardRaw('$c'))
@@ -775,12 +902,6 @@ describe('what moves while a read runs', () => {
 })
 
 describe('client-level decrypt notifications from approval relation reads', () => {
-  const encrypted = (raw: Raw): Raw => ({
-    ...raw,
-    type: 'm.room.encrypted',
-    content: { algorithm: 'a', ciphertext: 'x', 'm.relates_to': raw.content?.['m.relates_to'] },
-  })
-
   it('makes no new relation requests for answer and edit IDs seen only in relation pages', async () => {
     const h = harness()
     const clear = [

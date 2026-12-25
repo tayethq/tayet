@@ -106,7 +106,8 @@ export async function pinAppLocale(page: Page, language = 'pt-BR'): Promise<void
 }
 
 // The whole thing from a fresh page: `/` → SSO entry → Dex → app ready (the sidebar's h1: the organization's name,
-// or "Tayet" without a profile).
+// or "Tayet" without a profile). The first access after the login can keep the boot screen up for a while under a
+// loaded stack (keys, sync), so the wait for the sidebar's heading is longer than the default.
 export async function signIn(page: Page, user: E2eUser, options: LoginOptions = {}): Promise<void> {
   await pinAppLocale(page)
   await page.goto('/')
@@ -114,5 +115,5 @@ export async function signIn(page: Page, user: E2eUser, options: LoginOptions = 
   await expect(sso).toBeVisible()
   await leaveAppForLogin(page, sso)
   await loginThroughDex(page, user, options)
-  await expect(page.locator('.sidebar__brand').getByRole('heading', { level: 1 })).toBeVisible()
+  await expect(page.locator('.sidebar__brand').getByRole('heading', { level: 1 })).toBeVisible({ timeout: 30_000 })
 }

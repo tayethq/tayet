@@ -19,6 +19,8 @@ export function copyTextOf(m: Message): string | undefined {
   switch (body.kind) {
     case 'text':
       return body.rich ? richDocToMarkdown(body.rich) : body.text
+    case 'card':
+      return body.text
     case 'approval':
       return body.request ? richDocToMarkdown(body.request) : body.text
     case 'image':

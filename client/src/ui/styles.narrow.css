@@ -1585,6 +1585,30 @@
   .approval {
     align-self: stretch;
   }
+  .card,
+  .approval:has(> .approval__slot--blocks) {
+    max-width: none;
+  }
+  .card__container-line {
+    min-height: var(--density-touch-floor);
+    gap: var(--space-8);
+  }
+  button.card__step-line {
+    min-height: var(--density-touch-floor);
+    padding: var(--space-12) var(--space-8);
+  }
+  .card__plan-all {
+    min-height: var(--density-touch-floor);
+  }
+  .card__container-label {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0;
+  }
+  .card__container-subtitle {
+    max-width: 100%;
+    text-align: left;
+  }
   .approval__options > .ui-button {
     flex: 1 1 auto;
     font-size: var(--font-size-ui);
@@ -1885,32 +1909,6 @@
     align-items: center;
     gap: var(--space-8);
     margin-top: var(--space-4);
-  }
-  /* Item 12: the link on the touch target; downloading, the name, the indicator and "Baixando…" on one line
-     of the touch target; failure, the name over the danger line and the danger Button at 44. */
-  .message__file {
-    display: inline-flex;
-    align-items: center;
-    min-height: var(--density-touch-floor);
-  }
-  .message__file-state {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    column-gap: var(--space-8);
-    min-height: var(--density-touch-floor);
-  }
-  .message__file-state--failed {
-    row-gap: var(--space-4);
-  }
-  .message__file-state--failed > .message__file-name {
-    flex-basis: 100%;
-  }
-  .message__file-status {
-    display: inline-flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--space-8);
   }
   .message__spinner {
     width: var(--space-12);

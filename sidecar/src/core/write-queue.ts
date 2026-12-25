@@ -36,7 +36,7 @@ export function createWriteQueue(opts: WriteQueueOptions): WriteQueue {
     log: opts.log,
     // The anchored writes — the pinned panel and the commands manifest (core/anchored.ts): their scheduler keeps
     // the version on the server's limit.
-    handBack: (entry) => entry.job.kind === 'panel' || entry.job.kind === 'commands',
+    handBack: (entry) => entry.job.kind === 'panel' || entry.job.kind === 'commands' || entry.job.kind === 'card',
   })
   return {
     enqueue: (job) => queue.enqueue({ job, txnId: '' }),

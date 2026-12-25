@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest'
-import { CONTENT_FIELDS, refusedOf, scanCommandsProbe, scanWriteProbe, scanEdge, scanFormProbe, scanFormResultProbe, scanPanelProbe, scanReactionProbe, withheld, withholdMessages } from '../../src/api/edge'
+import { parseCompose } from '@tayet/shared'
+import { cardBlocksOf, cardBlocksView } from '../../src/core/card-blocks'
+import { CONTENT_FIELDS, refusedOf, scanApprovalProbe, scanCardProbe,scanCommandsProbe, scanWriteProbe, scanEdge, scanFormProbe, scanFormResultProbe, scanPanelProbe, scanReactionProbe, withheld, withholdMessages } from '../../src/api/edge'
 
 // ADR-089 dec. 1: structural fields with the full set; user content (message text, rich, file name)
 // with the id shapes and envelope keys only.
@@ -493,5 +495,104 @@ describe('edge scan — the list of who may answer a card', () => {
     expect(found[0]?.content).toBeUndefined()
     expect(patterns(message({ approval: { options: [], answerers: ['verified'] } }))).toEqual(['$.approval.answerers[0] verify'])
     expect(CONTENT_FIELDS.some((f) => f.includes('answerers'))).toBe(false)
+  })
+})
+
+describe('edge scan — structured card blocks', () => {
+  const id = '@alice:tayet.local'
+  const cards = (v: string) => [
+    { type: 'header', text: v },
+    { type: 'alert', text: v, level: 'warning' },
+    { type: 'section', text: { text: v }, fields: [{ text: v }] },
+    { type: 'context', elements: [{ type: 'text', text: v, rich: [{ t: 'p', children: [{ t: 'text', text: v }] }] }, { type: 'image', alt_text: v }] },
+    { type: 'container', title: v, subtitle: v, child_blocks: [
+      { type: 'header', text: v },
+      { type: 'section', text: { text: v }, fields: [{ text: v }] },
+      { type: 'context', elements: [{ type: 'text', text: v, rich: [{ t: 'p', children: [{ t: 'text', text: v }] }] }, { type: 'image', alt_text: v }] },
+    ] },
+    { type: 'task_card', task_id: v, title: v, details: { text: v }, output: { text: v } },
+    { type: 'plan', title: v, tasks: [{ task_id: v, title: v, details: { text: v }, output: { text: v } }] },
+  ]
+
+  it('classifies every content path and lists each in CONTENT_FIELDS', () => {
+    expect(scanEdge(message({ blocks: cards('Verificar') }))).toEqual([])
+    const found = scanEdge(message({ blocks: cards(id) }))
+    const paths = found.map((l) => l.path.replace(/^\$/, 'message').replace(/\[\d+\]/g, '[]'))
+    expect(found).toHaveLength(24)
+    expect(found.every((l) => l.content && l.pattern === 'mxid')).toBe(true)
+    for (const path of paths) {
+      expect(CONTENT_FIELDS.some((field) => path === field || path.startsWith(field + '.') || path.startsWith(field + '[]'))).toBe(true)
+    }
+  })
+
+  it.each(['type', 'level', 'status', 'is_collapsible', 'default_collapsed', 'unknown'])('%s remains structural', (k) => {
+    const block = { type: 'container', title: 'Build', child_blocks: [{ type: 'section', text: { text: 'Summary' } }], [k]: 'Verificar' }
+    expect(scanEdge(message({ blocks: [block] })).some((leak) => leak.path === '$.blocks[0].' + k && !leak.content)).toBe(true)
+  })
+
+  it('reports the write paths of raw Markdown and wrapped text, and keeps context paths', () => {
+    const converted = cardBlocksOf([
+      { type: 'section', text: '**' + id + '**', fields: [id] },
+      { type: 'container', title: 'Build', child_blocks: [{ type: 'context', elements: [{ type: 'text', text: id }] }] },
+      { type: 'plan', title: 'Build', tasks: [{ task_id: 'a', title: 'Build', status: 'pending', details: id, output: id }] },
+    ], true)
+    if ('problem' in converted) throw new Error(JSON.stringify(converted.problem))
+    const blocks = cardBlocksView(converted.blocks)
+    expect(refusedOf(scanCardProbe('CA', 'Build', converted.blocks))?.map((r) => r.field)).toEqual([
+      'blocks[0].text', 'blocks[0].fields[0]', 'blocks[1].child_blocks[0].elements[0].text', 'blocks[2].tasks[0].details', 'blocks[2].tasks[0].output',
+    ])
+    const view = { message: { ...message(), id: '1.000001', conversation: 'CA', author: 'UA', text: 'Build', mentionsMe: false, reactions: [], blocks }, pending: true }
+    expect(withholdMessages(view).body).toMatchObject({ message: { text: '', unavailable: true }, pending: true })
+    expect(withholdMessages(view).body.message).not.toHaveProperty('blocks')
+  })
+
+  it('the approval probe takes the blocks with the same view and paths, beside the text and the options', () => {
+    const converted = cardBlocksOf([
+      { type: 'section', text: '**' + id + '**' },
+      { type: 'container', title: 'Build', child_blocks: [{ type: 'context', elements: [{ type: 'text', text: id }] }] },
+      { type: 'plan', title: 'Build', tasks: [{ task_id: 'a', title: 'Build', status: 'pending', details: id }] },
+    ], true)
+    if ('problem' in converted) throw new Error(JSON.stringify(converted.problem))
+    const options = [{ id: 'ok', label: id }]
+    expect(refusedOf(scanApprovalProbe('CA', 'ver ' + id, options, converted.blocks))?.map((r) => r.field)).toEqual([
+      'text', 'approval.options[0].label', 'blocks[0].text', 'blocks[1].child_blocks[0].elements[0].text', 'blocks[2].tasks[0].details',
+    ])
+    // Without blocks, the probe is the one of before.
+    expect(scanApprovalProbe('CA', 'x', options)).toEqual(scanApprovalProbe('CA', 'x', options, undefined))
+    expect(refusedOf(scanApprovalProbe('CA', 'x', options))?.map((r) => r.field)).toEqual(['approval.options[0].label'])
+    const fine = cardBlocksOf([{ type: 'header', text: 'Verificar' }, { type: 'section', text: '**Verificar** o deploy' }], true)
+    if ('problem' in fine) throw new Error(JSON.stringify(fine.problem))
+    expect(scanApprovalProbe('CA', 'Verificar', [{ id: 'ok', label: 'Verificar' }], fine.blocks)).toEqual([])
+  })
+
+  // An underscore is part of an event id's alphabet: the shape appears only once the italic is converted.
+  it('finds a shape that only the converted text has, once, by the path of the string the caller sent', () => {
+    const hidden = '_$' + 'Q'.repeat(43) + '_'
+    const tree = [
+      { type: 'section', text: hidden, fields: ['ok', hidden] },
+      { type: 'context', elements: [{ type: 'text', text: 'ok' }, { type: 'text', text: hidden }] },
+      { type: 'container', title: 'Build', child_blocks: [{ type: 'section', text: hidden, fields: [hidden] }, { type: 'context', elements: [{ type: 'text', text: hidden }] }] },
+      { type: 'task_card', task_id: 'a', title: 'Build', status: 'pending', details: hidden },
+      { type: 'plan', title: 'Build', tasks: [{ task_id: 'a', title: 'Build', status: 'pending', details: hidden, output: `${hidden} **${id}**` }] },
+    ]
+    const converted = cardBlocksOf(tree, true)
+    const raw = cardBlocksOf(tree, false)
+    if ('problem' in converted || 'problem' in raw) throw new Error('blocks')
+    const fields = [
+      'blocks[0].text', 'blocks[0].fields[1]', 'blocks[1].elements[1].text', 'blocks[2].child_blocks[0].text', 'blocks[2].child_blocks[0].fields[0]',
+      'blocks[2].child_blocks[1].elements[0].text', 'blocks[3].details', 'blocks[4].tasks[0].details',
+    ].map((field) => ({ field, pattern: 'message_id' }))
+    // The user id is in the raw string and in the converted one: one finding.
+    const last = [{ field: 'blocks[4].tasks[0].output', pattern: 'user_id' }, { field: 'blocks[4].tasks[0].output', pattern: 'message_id' }]
+    for (const found of [scanCardProbe('CA', 'Build', converted.blocks), scanApprovalProbe('CA', 'Build', [], converted.blocks)]) {
+      const refused = refusedOf(found)
+      expect(refused).toHaveLength(fields.length + last.length)
+      expect(refused).toEqual(expect.arrayContaining([...fields, ...last]))
+    }
+    expect(scanCardProbe('CA', 'Build', raw.blocks).map((l) => l.pattern)).toEqual(['mxid'])
+    // The same for the formatted text of a request without blocks.
+    const { rich } = parseCompose(hidden)
+    expect(scanApprovalProbe('CA', hidden, [])).toEqual([])
+    expect(refusedOf(scanApprovalProbe('CA', hidden, [], undefined, rich))).toEqual([{ field: 'text', pattern: 'message_id' }])
   })
 })

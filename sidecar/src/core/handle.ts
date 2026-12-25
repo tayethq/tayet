@@ -2,6 +2,7 @@
 // channel/message/state, never the protocol's. `read` and `write` take and hand out only opaque
 // tokens (S-c1, S-c2 — §0.3.7 item 10): no raw protocol id crosses this handle. The core never exits
 // the process: cli.ts owns it.
+import type { CardFacade } from './cards'
 import type { ApprovalFacade } from './approvals'
 import type { CommandsFacade } from './commands'
 import type { FormFacade } from './forms'
@@ -24,6 +25,7 @@ export interface Core {
   forms?: FormFacade
   // The agent's pinned panel (ADR-091 dec. 13, A3-6; core/panels.ts): write, clear, read. Absent in fakes.
   panels?: PanelFacade
+  cards?: CardFacade
   // The agent's `/` commands (ADR-093, A4-2a; core/commands.ts): declare, clear, read. Absent in fakes.
   commands?: CommandsFacade
   // The store directory this run holds the lock of (local.token and api.json live there).

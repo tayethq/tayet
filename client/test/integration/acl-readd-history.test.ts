@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
+import { mintOidcSession } from '../support/mint-oidc'
 import { createAcl } from '../../src/acl'
 import type { Acl, AclTelemetry, ChannelId, UserId } from '../../src/acl'
 import { HOMESERVER, synapseReachable, mintToken, whoami, leave, findOwnEvent } from '../support/synapse'
@@ -68,7 +69,7 @@ describe.skipIf(!SYNAPSE)('norma 1 — removida e adicionada de novo na mesma se
   beforeAll(async () => {
     await registerFresh(userA)
     await registerFresh(userB)
-    tokenA = await mintToken(userA)
+    tokenA = (await mintOidcSession(userA, 'gatepass123')).accessToken
     tokenB = await mintToken(userB)
     mxidB = (await whoami(tokenB)) as unknown as UserId
 

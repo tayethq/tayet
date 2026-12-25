@@ -6,6 +6,7 @@ import { MediaProvider } from '../../src/ui/MediaContext'
 import type { Channel, Message, User, ChannelId, UserId, MessageId, MediaRef } from '../../src/acl'
 import { findProtocolLeaksInText } from '@tayet/shared/leak-scan'
 import { saveFile } from '../../src/ui/save-file'
+import { copy, fill } from '../support/copy'
 
 vi.mock('../../src/ui/save-file', () => ({ saveFile: vi.fn() }))
 
@@ -80,14 +81,13 @@ describe('received attachment render-scan (P1 on screen)', () => {
       mine: false,
       mentionsMe: false,
     }
-    const { container, resolve } = renderWith([file])
+    const { container, resolve, getByRole } = renderWith([file])
+    const link = () => getByRole('link', { name: fill(copy.timeline.fileDownload, { name: 'report.pdf' }) })
     // Fetched on the click, never on render (PLANO-MOBILE §0.14 V2 b).
     expect(resolve).not.toHaveBeenCalled()
-    fireEvent.click(container.querySelector('a.message__file')!)
-    await waitFor(() => {
-      const link = container.querySelector('a.message__file') as HTMLAnchorElement | null
-      expect(link?.getAttribute('href')).toBe('blob:tayet/resolved')
-    })
+    expect(findProtocolLeaksInText(container.innerHTML)).toEqual([])
+    fireEvent.click(link())
+    await waitFor(() => expect(link().getAttribute('href')).toBe('blob:tayet/resolved'))
     expect(saveFile).toHaveBeenCalledWith('blob:tayet/resolved', 'report.pdf')
     expect(container.textContent).toContain('report.pdf')
     expect(findProtocolLeaksInText(container.innerHTML)).toEqual([])

@@ -1,7 +1,10 @@
 // Native contract → Slack shapes (PLANO-AGENTES §0.3.12). Pure: the values are already tokens and have
 // already passed the native edge (the caller runs `ctx.native` first).
 import type { ApiConversation, ApiFile, ApiMessage, ApiPerson } from '../contract'
+import { isFallbackText, slackMentionMode } from '../internal'
+import { slackBlocks } from './card-blocks'
 import type { SlackConversation, SlackFile, SlackMessage, SlackUser } from './contract'
+import { escapeMrkdwn, richToMrkdwn } from './mrkdwn'
 
 const text = (value: string) => ({ value, creator: '', last_set: 0 })
 
@@ -86,9 +89,20 @@ export interface MessageView {
   base: string | null
 }
 
-// `blocks` are never returned on a read (§0.3.12: the text carries the content).
+// The text of a message in mrkdwn, one rule for every read and event. The text of a card, or of a request with
+// blocks, is only their fallback: a name found in it may be another person's, so every person mentioned comes
+// first as a token, in order, and the names in the text stay plain.
+export function slackTextOf(m: ApiMessage, person: (id: string) => string | undefined): string {
+  const mentions = m.mentions ?? []
+  if (!isFallbackText(m)) return richToMrkdwn(m.text, m.rich, mentions, { person }, slackMentionMode(m))
+  return [...mentions.map((id) => `<@${id}>`), ...(m.text !== '' ? [escapeMrkdwn(m.text)] : [])].join(' ')
+}
+
+// `blocks` come back only for a card and for a request with blocks (slack/card-blocks.ts); the text carries the
+// content of any other message. A request's buttons are not among them.
 export function slackMessage(m: ApiMessage, view: MessageView): SlackMessage {
   const out: SlackMessage = { type: 'message', user: m.author, text: view.text(m), ts: m.id }
+  if (m.blocks !== undefined) out.blocks = slackBlocks(m.blocks)
   const root = m.threadSummary !== undefined
   if (m.thread !== undefined) out.thread_ts = m.thread
   else if (root) out.thread_ts = m.id

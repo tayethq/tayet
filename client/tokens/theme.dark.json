@@ -15,6 +15,8 @@
     "highlight-wash": { "$value": "{color.indigo.700}", "$type": "color", "$description": "Realce de \"está aqui\" (workspace.md §6.1) — autorado no degrau índigo 700, um passo mais forte que o accent-wash no chão petróleo." },
     "danger": { "$value": "#D08473", "$type": "color", "$description": "Autorado — falha calma no chão noturno." },
     "danger-wash": { "$value": "#2C211D", "$type": "color", "$description": "Autorado." },
+    "success": { "$value": "#8FBF99", "$type": "color", "$description": "Ícone do alerta de sucesso e barra do plano (MO7)." },
+    "success-wash": { "$value": "#1D2C22", "$type": "color", "$description": "Fundo lavado do alerta de sucesso (MO7)." },
     "warning": { "$value": "#DCC79A", "$type": "color", "$description": "Autorado — atenção no chão noturno (organization-admin.md §5 item 1)." },
     "warning-wash": { "$value": "#2F2919", "$type": "color", "$description": "Autorado." },
     "presence-online": { "$value": "#7FB089", "$type": "color", "$description": "Autorado — sálvia clareada." },

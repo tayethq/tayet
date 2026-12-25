@@ -3,7 +3,10 @@ import type { ApprovalState, Message } from '@tayet/shared'
 import {
   APPROVAL_MSGTYPE,
   brandChannelId,
+  compareEdits,
   editAppliesTo,
+  editKindMatches,
+  readableOriginalContent,
   isAgentSender,
   userIdToRaw,
   type ApprovalCardFacts,
@@ -85,7 +88,7 @@ const isOpenRoom = (room: Room | null | undefined): room is Room =>
 function applyEdit(card: MatrixEvent, edit: MatrixEvent): void {
   if (!editAppliesTo(edit.getSender(), card.getSender())) return
   const current = card.replacingEvent()
-  if (!current || current.getTs() <= edit.getTs()) card.makeReplaced(edit)
+  if (!current || compareEdits(current, edit) <= 0) card.makeReplaced(edit)
 }
 
 export class AwaitingApprovals {
@@ -174,7 +177,7 @@ export class AwaitingApprovals {
 
   edited(id: string, edit: MatrixEvent): void {
     const card = this.cards.get(id)
-    if (!card) return
+    if (!card || !editKindMatches(edit.getContent()['m.new_content'], readableOriginalContent(card.event))) return
     card.edits.push(edit)
     // The room's own copy is the SDK's to replace.
     const { event } = card
@@ -298,7 +301,9 @@ export class AwaitingApprovals {
         if (card.sealed || !current()) return
         applyEdit(event, edit)
       }
-      for (const edit of card.edits) applyEdit(event, edit)
+      for (const edit of card.edits) {
+        if (editKindMatches(edit.getContent()['m.new_content'], readableOriginalContent(event))) applyEdit(event, edit)
+      }
 
       let facts: ApprovalCardFacts | undefined
       const message = this.ports.translate(room, event, (_id, f) => {

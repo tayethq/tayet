@@ -147,3 +147,10 @@ describe('the payload', () => {
     expect(serialize(buildPayload(msg({ sender_display_name: 'a'.repeat(4000) }), 'direct', false))).toBeUndefined()
   })
 })
+
+it.each([false, true])('uses the agent check for a card even with an approval marker %s', (mixed) => {
+  const content = { msgtype: 'io.tayet.card', body: 'Report', ...(mixed && { 'io.tayet.approval': {} }) }
+  expect(buildPayload(msg({ content, sender: '@a-abcdefgh2345:example.org' }), 'channel', false).body)
+    .toEqual({ type: 'text', text: 'Report' })
+  expect(buildPayload(msg({ content, sender: '@ana:example.org' }), 'channel', false).body).toEqual({ type: 'other' })
+})

@@ -41,7 +41,7 @@ describe.skipIf(!SYNAPSE)('automatic entry leaves no extra unread after consolid
   const seen: DomainEvent[] = []
 
   beforeAll(async () => {
-    const [a, b, c] = await freshUsers(['iua', 'iub', 'iuc'])
+    const [a, b, c] = await freshUsers(['iua', 'iub', 'iuc'], { oidc: ['iua'] })
     inviteeId = (await whoami(b.token)) as unknown as UserId
     thirdId = (await whoami(c.token)) as unknown as UserId
     creator = createAcl({ mode: 'strict', telemetry: noopTelemetry, serverUrl: HOMESERVER })

@@ -41,7 +41,7 @@ import {
   type CommandEntry,
 } from '@tayet/shared/internal'
 import type { ApiCommandsAccepted, ApiCommandsStatus } from '../api/contract'
-import { anchorOf, createAnchoredReader, type AnchoredClient, type AnchoredLane, type AnchoredOutcome, type AnchoredScheduler, type OwnAnchored } from './anchored'
+import { anchoredOutcomeOf, anchorOf, createAnchoredReader, type AnchoredClient, type AnchoredLane, type AnchoredOutcome, type AnchoredScheduler, type OwnAnchored } from './anchored'
 import type { FetchedEvents } from './fetched-events'
 import type { SendResult } from './queue'
 import type { Resolver } from './read'
@@ -183,20 +183,8 @@ export function createCommandsCore(deps: CommandsDeps): CommandsCore {
         // Chained, not awaited: the scheduler's turn ends with the server's answer.
         void persist()
       }
-      return { kind: 'ok' }
     }
-    switch (result.error.kind) {
-      case 'rate-limited':
-        return { kind: 'rate-limited', retryAfterMs: result.error.retryAfterMs }
-      case 'not-member':
-        return { kind: 'not-member' }
-      case 'revoked':
-      case 'stopped':
-        return { kind: 'stop' }
-      case 'reply-in-thread':
-      case 'failed':
-        return { kind: 'failed' }
-    }
+    return anchoredOutcomeOf(result)
   }
 
   const lane: AnchoredLane<CommandsVersion> = deps.scheduler.lane<CommandsVersion>('commands', write)

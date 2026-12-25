@@ -143,3 +143,20 @@ describe('getTimeline: the end of the history (#286)', () => {
     expect(page.nextCursor).toBe('t0')
   })
 })
+
+it('indexes only the original fallback when a replacement of a readable card declares text throughout', async () => {
+  const main = raw({ msgtype: 'io.tayet.card', body: 'Original fallback' }, { sender: '@a-abcdefgh2345:tayet.local' })
+  const replacement = { ...edit(main.event_id!, 'Rejected fallback'), sender: main.sender }
+  const gateway = gatewayWith([replacement, main])
+  const upsertFromPage = vi.fn()
+  const editFromPage = vi.fn()
+  const remove = vi.fn()
+  ;(gateway as unknown as { search: unknown }).search = { upsertFromPage, editFromPage, remove }
+
+  const page = await gateway.getTimeline(ID, { cursor: CURSOR })
+
+  expect(bodies(page.items)).toEqual(['Original fallback'])
+  expect(upsertFromPage.mock.calls.flatMap(([items]) => items.map(({ entry }: { entry: { text: string } }) => entry.text))).toEqual(['Original fallback'])
+  expect(editFromPage).not.toHaveBeenCalled()
+  expect(remove).toHaveBeenCalledWith(replacement.event_id)
+})

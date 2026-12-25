@@ -105,6 +105,7 @@ const everyMessage = (channel: Channel): boolean => (channel.kind === 'dm' || ch
 export function previewOf(body: MessageBody): string {
   switch (body.kind) {
     case 'text':
+    case 'card':
       return clip(body.text)
     // ADR-091: a card notifies under the agents' title, with the first line of its request.
     case 'approval':

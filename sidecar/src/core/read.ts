@@ -14,16 +14,21 @@
 // Reverse lookups (adj. 3): conversations and people in memory, rebuilt from the sync on a miss; a
 // message `ts` through an LRU fed by every message this module emits, then, on a miss, the server's
 // timestamp→event lookup + the neighbours of the same millisecond + the hash suffix. Nothing persists.
+import { cardBlocksView } from './card-blocks'
 import type { IEvent, MatrixClient, MatrixEvent, Room } from 'matrix-js-sdk'
 import { ClientEvent, Direction, EventType, MatrixEventEvent, Method, RelationType, RoomEvent } from 'matrix-js-sdk'
 import {
   aggregateReactions,
+  APPROVAL_BLOCK,
   cleanDisplayName,
   displayedEdit,
   editAppliesTo,
+  editKindMatches,
+  readableOriginalContent,
   editToMessage,
   eventToMessage,
   foldedKind,
+  latestEdit,
   mapRichMentions,
   MENTIONS_MARKER,
   readMentionsMark,
@@ -182,6 +187,9 @@ export function sidecarCtx(client: ReadClient, room: Room | undefined, files: Ma
     orgChannelAlias: server !== null ? `#${ORG_CHANNEL_LOCALPART}:${server}` : null,
     kindOf: (userId) => (isAgent(userId) ? 'agent' : 'member'),
     reactionsFor: room ? (realEventId) => aggregateReactions(room, realEventId, me) : undefined,
+    editsFor: room
+      ? (realEventId) => room.relations.getChildEventsForEvent(realEventId, RelationType.Replace, EventType.RoomMessage)?.getRelations() ?? []
+      : undefined,
     threadFor: room ? (realEventId) => room.getThread(realEventId) ?? undefined : undefined,
     mediaRefFor: (uri, encrypted, mimetype) => {
       const id = fileToken(uri)
@@ -224,6 +232,12 @@ export function createAuthorNames(): { note(userId: string, name: string | undef
 // before; whoever left gets the name of their last event seen ('' without one, via displayName).
 export function personNameOf(present: boolean, rosterName: string | undefined, departedName: string | undefined): string | undefined {
   return present ? rosterName : departedName
+}
+
+// Whether the shown content of an approval request was written with blocks, readable or not.
+function storesBlocks(content: Record<string, unknown>): boolean {
+  const block = content[APPROVAL_BLOCK]
+  return block !== null && typeof block === 'object' && Object.hasOwn(block, 'blocks')
 }
 
 // ── Projection: domain Message → ApiMessage (no shape/status/blurhash/arrival, adj. 12) ───────────
@@ -272,6 +286,7 @@ export function projectBody(m: Message, content: Record<string, unknown>, origin
     // ADR-091 (Proposto): the body of a card is its request as text; the formatted request and the
     // `approval` (options, and the state on the agent's own cards) are added by the read side (A3-3).
     case 'approval':
+    case 'card':
       return { text: body.text }
     case 'unsupported':
       return { text: '', unsupported: true }
@@ -594,9 +609,14 @@ export function createReadSide(client: ReadClient, log: Log, opts: { now?: () =>
     if (m.threadSummary !== undefined) {
       out.threadSummary = { replyCount: m.threadSummary.replyCount, latestReplyAt: m.threadSummary.latestReplyAt as unknown as number }
     }
+    if ((m.body.kind === 'card' || m.body.kind === 'approval') && m.body.blocks !== undefined) {
+      out.blocks = cardBlocksView(m.body.blocks)
+    } else if (m.body.kind === 'card' || (m.body.kind === 'approval' && storesBlocks(content))) {
+      out.blocksUnread = true
+    }
     if (m.body.kind === 'approval') {
       // ADR-091 (A3-3): the request formatted, and the options; the state only on the agent's own card.
-      if (m.body.request !== undefined) out.rich = m.body.request as unknown as ApiRich
+      if (m.body.blocks === undefined && m.body.request !== undefined) out.rich = m.body.request as unknown as ApiRich
       const options = m.body.options
       const own = (m.author as unknown as string) === me()
       const needed = m.body.state.kind === 'multi' ? m.body.state.needed : undefined
@@ -620,9 +640,10 @@ export function createReadSide(client: ReadClient, log: Log, opts: { now?: () =>
 
   // An event of a page/stream → ApiMessage, or null (not a message row).
   const messageOf = async (room: Room, ev: MatrixEvent, ctx: Ctx, raw?: Partial<IEvent>, edit?: MatrixEvent): Promise<ApiMessage | null> => {
+    const readCtx = raw === undefined ? ctx : { ...ctx, editsFor: undefined }
     const capture = () => ({
-      message: eventToMessage(ev, ctx),
-      content: displayedEdit(ev).content,
+      message: eventToMessage(ev, readCtx),
+      content: displayedEdit(ev, readCtx.editsFor).content,
       original: ev.getOriginalContent(),
     })
     const { message, content, original } = raw === undefined ? capture() : withFreshReplacement(ev, raw, edit, capture)
@@ -771,6 +792,11 @@ export function createReadSide(client: ReadClient, log: Log, opts: { now?: () =>
     const ctx = sidecarCtx(client, room, files, log)
     const conversation = tokenOfRoom(room.roomId)
     const type: string = ev.getType()
+    if (ev.isEncrypted() && ev.isDecryptionFailure() && ev.isRelation(RelationType.Replace)) {
+      // Retry on the next SDK decryption result, through the same live edit gate.
+      ev.once(MatrixEventEvent.Decrypted, () => serial(() => onLiveEvent(ev, room)))
+      return
+    }
     if (type === T_MESSAGE && ev.isRelation(RelationType.Replace)) {
       const targetId = ev.getRelation()?.event_id
       if (targetId === undefined) return
@@ -792,14 +818,23 @@ export function createReadSide(client: ReadClient, log: Log, opts: { now?: () =>
       if (!target) return
       if (original !== undefined) await settle([original])
       if (foldedKind(target) !== undefined) return
+      const targetOriginal = readableOriginalContent(target)
+      const replacement = (ev.getContent()['m.new_content'] ?? {}) as Record<string, unknown>
+      if (!editKindMatches(replacement, targetOriginal)) {
+        log({ evt: 'edit-ignored', reason: 'kind' })
+        return
+      }
       const ts = await tsOfRelated(room, targetId)
       if (ts === undefined) return
       // Without readable original content an edit cannot establish that legacy name matching is safe.
-      const source = target.isDecryptionFailure() || target.getType() === 'm.room.encrypted'
-        ? { [MENTIONS_MARKER]: [] }
-        : target.getOriginalContent()
+      const source = targetOriginal ?? { [MENTIONS_MARKER]: [] }
+      const applied = target.replacingEvent()
+      const best = latestEdit(targetSender, targetId, [ev, ...(applied ? [applied] : []), ...(ctx.editsFor?.(targetId) ?? [])], targetOriginal)
+      if (best !== null && best.getId() !== ev.getId()) {
+        log({ evt: 'edit-ignored', reason: 'older' })
+        return
+      }
       const m = editToMessage(ev, targetId, ctx, original, Object.hasOwn(source, MENTIONS_MARKER) ? source : undefined)
-      const replacement = (ev.getContent()['m.new_content'] ?? {}) as Record<string, unknown>
       emit({ type: 'message.edited', conversation, message: await project(room, m, ts, replacement, source) })
       return
     }

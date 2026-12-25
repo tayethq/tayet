@@ -31,6 +31,7 @@
 // alba and nuno belong only to voice.narrow.spec.ts.
 // mara and joel only to announcement.narrow.spec.ts.
 // dalva, ester and fabio only to org-groups.spec.ts.
+// sueli, tales and ursula only to names.narrow.spec.ts.
 export interface E2eUser {
   /** Login no form do Dex (password DB: o campo é o email). */
   email: string
@@ -252,3 +253,17 @@ export const FABIO: E2eUser = { email: 'fabio@tayet.local', password: 'fabiopass
 export const GILDA: E2eUser = { email: 'gilda@tayet.local', password: 'gildapass123' }
 export const HELIO: E2eUser = { email: 'helio@tayet.local', password: 'heliopass123' }
 export const NILO: E2eUser = { email: 'nilo@tayet.local', password: 'nilopass123' }
+
+
+// names.narrow.spec.ts only: sueli is the admin and tales and ursula are members.
+export const SUELI: E2eUser = { email: 'sueli@tayet.local', password: 'suelipass123' }
+export const TALES: E2eUser = { email: 'tales@tayet.local', password: 'talespass123' }
+export const URSULA: E2eUser = { email: 'ursula@tayet.local', password: 'ursulapass123' }
+
+// agent-card (wide and phone): one operator and two named reviewers per spec.
+export const LIVIA: E2eUser = { email: 'livia@tayet.local', password: 'liviapass123' }
+export const SAMUEL: E2eUser = { email: 'samuel@tayet.local', password: 'samuelpass123' }
+export const CARDRAFA: E2eUser = { email: 'cardrafa@tayet.local', password: 'cardrafapass123' }
+export const CELINA: E2eUser = { email: 'celina@tayet.local', password: 'celinapass123' }
+export const NATAN: E2eUser = { email: 'natan@tayet.local', password: 'natanpass123' }
+export const CARDRAFAN: E2eUser = { email: 'cardrafan@tayet.local', password: 'cardrafanpass123' }

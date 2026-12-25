@@ -21,6 +21,7 @@ export interface SearchState {
 }
 
 export interface BackfillPorts {
+  ready: Promise<void>
   // The conversations the session is in, with their latest activity (ms).
   rooms(): Array<{ roomId: string; lastActive: number }>
   cursor(roomId: string): SearchCursor | undefined
@@ -59,7 +60,26 @@ export async function runSearchBackfill(p: BackfillPorts): Promise<void> {
     for (let left = ms; left > 0 && !p.cancelled(); left -= WAIT_SLICE_MS) await p.sleep(Math.min(left, WAIT_SLICE_MS))
   }
 
+  const waitForIdle = async (): Promise<void> => {
+    for (let busy = p.busyFor(); busy > 0 && !p.cancelled(); busy = p.busyFor()) await wait(busy)
+  }
+
+  await p.ready
+  if (p.cancelled()) return
   p.publish(state())
+  const refreshed = new Map<string, string | undefined>()
+  for (const { roomId } of p.rooms().sort((a, b) => b.lastActive - a.lastActive)) {
+    if (!p.cursor(roomId)) continue
+    await waitForIdle()
+    if (p.cancelled()) return
+    if (!p.rooms().some((room) => room.roomId === roomId)) continue
+    try {
+      refreshed.set(roomId, await p.liveStart(roomId))
+    } catch {
+      // The stored cursor can still resume history if indexing the window failed.
+    }
+  }
+
   let current: string | undefined
   while (!p.cancelled()) {
     const rooms = p.rooms().sort((a, b) => b.lastActive - a.lastActive)
@@ -70,14 +90,14 @@ export async function runSearchBackfill(p: BackfillPorts): Promise<void> {
     }
     if (!current) break
 
-    for (let busy = p.busyFor(); busy > 0 && !p.cancelled(); busy = p.busyFor()) await wait(busy)
+    await waitForIdle()
     if (p.cancelled()) break
 
     const roomId = current
     try {
       let token = p.cursor(roomId)?.token
       if (token === undefined) {
-        token = await p.liveStart(roomId)
+        token = refreshed.has(roomId) ? refreshed.get(roomId) : await p.liveStart(roomId)
         if (p.cancelled()) break
         if (token === undefined) {
           p.setCursor({ roomId, done: true })

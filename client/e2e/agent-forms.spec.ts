@@ -4,7 +4,7 @@ import { PACO, QUEL } from './fixtures/users'
 import { adminNav, openAdmin } from './support/admin'
 import { expectNoProtocolLeak } from './support/assertions'
 import { ConsoleLedger, FIRST_LOGIN_404, recognizedSet404 } from './support/console'
-import { ADMIN, AGENTS, APPROVAL, FORMS, MANAGE } from './support/labels'
+import { ADMIN, AGENTS, APPROVAL, FORMS, MANAGE, TIMELINE } from './support/labels'
 import { signIn } from './support/login'
 import { addMember, closePicker, createChannel, deleteSharedRooms, openManage } from './support/rooms'
 import { channelRow, messages, row } from './support/workspace'
@@ -135,7 +135,7 @@ class Agent {
       headers: this.auth(true),
       body: JSON.stringify(content),
     })
-    if (!res.ok) throw new Error(`agent send -> ${res.status}`)
+    if (res.status !== 200) throw new Error(`agent send -> ${res.status}`)
     return ((await res.json()) as { event_id: string }).event_id
   }
   async relations(roomId: string, anchorId: string, relType: string): Promise<Raw[]> {
@@ -166,12 +166,13 @@ class Agent {
 }
 
 test('agent forms: open for the one who clicked, validate, agent errors, done, no answer — two browsers, no sidecar', async ({ browser }) => {
-  test.setTimeout(480_000)
+  test.setTimeout(780_000)
   await deleteSharedRooms('paco', 'quel')
   const ctxA = await browser.newContext()
   const ctxB = await browser.newContext()
   const consoleA = new ConsoleLedger('paco', [...FIRST_LOGIN_404, ...recognizedSet404(1)])
-  const consoleB = new ConsoleLedger('quel', [...FIRST_LOGIN_404, ...recognizedSet404(1)])
+  // Quel boots at sign-in and again for the final edit check after reload.
+  const consoleB = new ConsoleLedger('quel', [...FIRST_LOGIN_404, ...recognizedSet404(2)])
   const ask1 = `Ajustar a publicação ${suffix}?`
   const ask2 = `Ajustar o aviso ${suffix}?`
   try {
@@ -382,6 +383,47 @@ test('agent forms: open for the one who clicked, validate, agent errors, done, n
 
     await test.step('8. no protocol on either screen', async () => {
       await expectNoProtocolLeak(pageA, pageB)
+    })
+
+    await test.step('9. concurrent edits keep the server’s winner live and after reload', async () => {
+      const marker = `Publicação ${suffix}`
+      const target = await agent.send(roomId, { msgtype: 'm.text', body: marker })
+      const editedRow = row(pageB, marker)
+      await expect(editedRow.getByText(marker, { exact: true })).toBeVisible({ timeout: SEEN_MS })
+
+      const replace = (body: string): Promise<string> => agent.send(roomId, {
+        msgtype: 'm.text',
+        body: `* ${body}`,
+        'm.new_content': { msgtype: 'm.text', body },
+        'm.relates_to': { rel_type: 'm.replace', event_id: target },
+      })
+      const barrierText = (pair: number) => `Conferência ${suffix} ${pair}`
+      let winner = marker
+      for (let i = 1; i <= 10; i++) {
+        const a = `${marker} A${i}`
+        const b = `${marker} B${i}`
+        const [aId, bId] = await Promise.all([replace(a), replace(b)])
+        const edits = await agent.relations(roomId, target, 'm.replace')
+        const aTs = edits.find((event) => event.event_id === aId)?.origin_server_ts
+        const bTs = edits.find((event) => event.event_id === bId)?.origin_server_ts
+        if (aTs === undefined || bTs === undefined) throw new Error(`server did not return both edits for pair ${i}`)
+        winner = aTs > bTs || (aTs === bTs && aId > bId) ? a : b
+
+        const barrier = barrierText(i)
+        await agent.send(roomId, { msgtype: 'm.text', body: barrier })
+        await expect(messages(pageB).getByText(barrier, { exact: true })).toBeVisible({ timeout: SEEN_MS })
+        await expect(editedRow.getByText(winner, { exact: true })).toBeVisible()
+      }
+
+      await pageB.reload()
+      await channelRow(pageB, CHANNEL).click({ timeout: SEEN_MS })
+      const timeline = messages(pageB)
+      await expect(timeline.getByText(barrierText(10), { exact: true })).toBeVisible({ timeout: SEEN_MS })
+      // The twenty edits and ten barriers can fill the first sync window.
+      if (await editedRow.count() === 0) {
+        await timeline.getByRole('button', { name: TIMELINE.loadOlder }).click({ timeout: SEEN_MS })
+      }
+      await expect(editedRow.getByText(winner, { exact: true })).toBeVisible({ timeout: SEEN_MS })
     })
 
     console.log(`[e2e] console A: ${JSON.stringify(consoleA.observed())}`)

@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactNode } from 'react'
 import type { Channel, ChannelAbilities, ChannelId, ChannelPatch, ChannelPosting, Presence, Role, RosterEntry, User, UserId } from '@tayet/client'
-import { RateLimitedError } from '@tayet/client'
+import { NameInUseError, RateLimitedError } from '@tayet/client'
 import { BottomSheet, Button, ScreenHeader, Segmented } from '../primitives'
 import { ConfirmBody, ConfirmFooter, ConfirmSheet, ConfirmTitle, ManageShell, MemberAvatar, MemberName } from './ManageShell'
 import type { ConfirmTone } from './ManageShell'
@@ -135,7 +135,7 @@ export function ChannelManagementPanel({
   loadCandidates: () => Promise<User[]>
   // Perfil-de-outro (ADR-043): abre o perfil do membro a partir da sua linha. Optional — o harness bare o
   // omite (o click vira no-op). Recebe o UserId opaco.
-  onOpenProfile?: (user: UserId) => void
+  onOpenProfile?: (user: UserId, opener?: HTMLButtonElement) => void
   // Presença de linha no roster + picker (ADR-056). Opcional: o harness bare a omite → Avatar sem a prop.
   presenceOf?: (user: UserId) => Presence
   onClose: () => void
@@ -149,7 +149,7 @@ export function ChannelManagementPanel({
   const bareName = channel.name.replace(/^#/, '')
   const [name, setName] = useState(bareName)
   const [topic, setTopic] = useState(channel.topic ?? '')
-  const [status, setStatus] = useState<{ field: Field; phase: 'saving' | 'saved' | 'failed' } | undefined>(
+  const [status, setStatus] = useState<{ field: Field; phase: 'saving' | 'saved' | 'failed' | 'inUse' } | undefined>(
     undefined,
   )
   // The last values the server accepted: the `channel` prop only catches up via the channel.changed
@@ -235,17 +235,20 @@ export function ChannelManagementPanel({
   // their initial focus rides `autoFocus` on the non-destructive control. Narrow: the screen's back.
   useEffect(() => {
     if (narrow || nameFocused.current) return
+    const card = rosterRef.current?.closest('.ui-dialog')
+    const active = document.activeElement
     if (can.rename) {
-      const active = document.activeElement
-      if (active === document.body || active?.classList.contains('ui-dialog__close')) {
+      if (active === document.body || active === card || active?.classList.contains('ui-dialog__close')) {
         nameFocused.current = true
         nameRef.current?.focus()
       }
-    } else if (!rosterRef.current?.closest('.ui-dialog')?.contains(document.activeElement))
-      rosterRef.current?.closest('.ui-dialog')?.querySelector<HTMLElement>('.ui-dialog__close')?.focus()
+    } else if (active === card || active === document.body)
+      card?.querySelector<HTMLElement>('.ui-dialog__close')?.focus()
   }, [can.rename, narrow])
 
   const trimmedName = name.trim()
+  const nameErrorId = useId()
+  const nameInUse = status?.field === 'name' && status.phase === 'inUse'
 
   function onFieldChange(field: Field, value: string) {
     if (field === 'name') setName(value)
@@ -265,8 +268,12 @@ export function ChannelManagementPanel({
       await onUpdateChannel(channel.id, { [field]: next } satisfies ChannelPatch)
       accepted.current[field] = next
       setStatus({ field, phase: 'saved' }) // discreet success; panel stays open (await-and-close)
-    } catch {
-      setStatus({ field, phase: 'failed' }) // inline error; panel stays open
+    } catch (error) {
+      if (field === 'name' && error instanceof NameInUseError) {
+        setStatus(nameRef.current?.value.trim() === next ? { field, phase: 'inUse' } : undefined)
+      } else {
+        setStatus({ field, phase: 'failed' }) // inline error; panel stays open
+      }
     }
   }
 
@@ -282,10 +289,10 @@ export function ChannelManagementPanel({
 
   function fieldStatus(field: Field): ReactNode {
     if (status?.field !== field) return null
-    if (status.phase === 'failed')
+    if (status.phase === 'failed' || status.phase === 'inUse')
       return (
-        <span className="channel-management-panel__error" role="alert">
-          {t('channel.saveFailed')}
+        <span className="channel-management-panel__error" id={nameInUse ? nameErrorId : undefined} role="alert">
+          {status.phase === 'inUse' ? t('names.inUse') : t('channel.saveFailed')}
         </span>
       )
     return (
@@ -302,6 +309,7 @@ export function ChannelManagementPanel({
     setRunning(undefined)
   }
   function closeConfirm() {
+    if (!narrow && running) return
     setConfirm(undefined)
     if (narrow) return
     setFailed(undefined)
@@ -355,6 +363,7 @@ export function ChannelManagementPanel({
     }
   }
   function closePicker() {
+    if (!narrow && adding) return
     setPicker(false)
     setCandidates([])
     setPickerLoading(false)
@@ -434,7 +443,8 @@ export function ChannelManagementPanel({
               onChange={(e) => onFieldChange('name', e.target.value)}
               onBlur={() => commit('name', name)}
               onKeyDown={(e) => onFieldKeyDown(e, 'name', name)}
-              aria-invalid={trimmedName.length === 0}
+              aria-invalid={nameInUse || trimmedName.length === 0}
+              aria-describedby={nameInUse ? nameErrorId : undefined}
             />
           </div>
           {nameStatus}
@@ -685,6 +695,7 @@ export function ChannelManagementPanel({
       }
       ariaLabel={view === 'confirm' ? confirmCopy(confirmShown!).title : view === 'main' ? manageLabel(channel) : undefined}
       onClose={view === 'confirm' ? closeConfirm : view === 'picker' ? closePicker : onClose}
+      closeDisabled={view === 'picker' && adding}
       closeLabel={view === 'confirm' ? undefined : view === 'picker' ? t('channel.close') : t('channel.closeManage')}
       footer={
         view === 'confirm' ? (
@@ -898,7 +909,7 @@ function MemberRow({
   // Opens the panel-level remove-member confirmation (the actual await lives there).
   onRequestRemove: (user: User) => void
   // Perfil-de-outro (ADR-043). aria-label carrega o displayName limpo, nunca user.id (P1).
-  onOpenProfile?: (user: UserId) => void
+  onOpenProfile?: (user: UserId, opener: HTMLButtonElement) => void
   presence?: Presence
 }) {
   const { user, role, state, self } = member
@@ -928,7 +939,7 @@ function MemberRow({
         <button
           type="button"
           className="channel-management-panel__member-open"
-          onClick={() => onOpenProfile?.(user.id)}
+          onClick={(e) => onOpenProfile?.(user.id, e.currentTarget)}
           aria-label={t('channel.viewProfile', { name: user.displayName })}
         >
           <MemberAvatar user={user} self={self} presence={presence} />

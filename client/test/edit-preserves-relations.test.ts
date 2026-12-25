@@ -1,4 +1,6 @@
-import { describe, it, expect } from 'vitest'
+import { Feature, ServerSupport } from 'matrix-js-sdk/lib/feature.js'
+import { createClient, EventType, FeatureSupport, MatrixEvent, MemoryStore, RelationType, Room, RoomEvent, Thread, type IEvent } from 'matrix-js-sdk'
+import { describe, it, expect, vi } from 'vitest'
 import { editToMessage, type Ctx } from '@tayet/shared/internal'
 import { MatrixGateway } from '../src/acl/internal/matrix-client'
 import type { AclTelemetry, DomainEvent, MessageId } from '../src/acl'
@@ -151,4 +153,137 @@ describe('optimistic edit echo preserves the TARGET relations', () => {
       if (edited.message.body.kind === 'text') expect(edited.message.body.text).toBe('after')
     }
   })
+})
+
+const targetId = '$target'
+const liveEvent = (id: string, ts: number, content: IEvent['content']): MatrixEvent =>
+  new MatrixEvent({ event_id: id, room_id: ROOM_ID, sender: ME, origin_server_ts: ts, type: 'm.room.message', content })
+const liveEdit = (id: string, ts: number): MatrixEvent =>
+  liveEvent(id, ts, {
+    msgtype: 'm.text', body: '* ' + id, 'm.new_content': { msgtype: 'm.text', body: id },
+    'm.relates_to': { rel_type: 'm.replace', event_id: targetId },
+  })
+
+function liveHarness({ fetched = false } = {}) {
+  const target = liveEvent(targetId, 1000, {
+    msgtype: 'm.text', body: 'original', 'm.relates_to': { rel_type: 'm.thread', event_id: ROOT_ID },
+  })
+  const edits: MatrixEvent[] = []
+  const room = {
+    roomId: ROOM_ID,
+    getMyMembership: () => 'join',
+    getCanonicalAlias: () => null,
+    getLiveTimeline: () => ({ getEvents: () => [] }),
+    getThread: () => undefined,
+    findEventById: (id: string) => !fetched && id === targetId ? target : undefined,
+    relations: {
+      getChildEventsForEvent: (id: string, relation: string, type: string) =>
+        id === targetId && relation === 'm.replace' && type === 'm.room.message'
+          ? { getRelations: () => edits }
+          : undefined,
+    },
+  }
+  const fetchRoomEvent = vi.fn(async () => target.event)
+  const handlers = new Map<string, (...args: unknown[]) => void>()
+  const client = {
+    getUserId: () => ME, getRoom: () => room, getRooms: () => [room], getAccountData: () => undefined,
+    fetchRoomEvent, on: (name: string, handler: (...args: unknown[]) => void) => handlers.set(name, handler),
+  }
+  const { upsert, texts } = wireGateway(client)
+  const deliver = (edit: MatrixEvent) => handlers.get(RoomEvent.Timeline)!(edit, room, false, false, { liveEvent: true })
+  return { target, edits, fetchRoomEvent, upsert, deliver, texts }
+}
+
+function wireGateway(client: unknown) {
+  const gateway = new MatrixGateway({ mode: 'strict', telemetry: noopTelemetry, serverUrl: 'http://x' })
+  const internals = gateway as unknown as { client: unknown; wireEvents(client: unknown): void; search: unknown }
+  internals.client = client
+  const upsert = vi.fn()
+  internals.search = { upsert }
+  internals.wireEvents(client)
+  const events: DomainEvent[] = []
+  gateway.subscribe((event) => events.push(event))
+  const texts = () => events.flatMap((event) => event.t === 'message.edited' && event.message.body.kind === 'text' ? [event.message.body.text] : [])
+  return { upsert, texts }
+}
+
+describe('live edit ordering', () => {
+  it.each([
+    { ids: ['$z', '$a'], times: [3000, 2000], expected: ['$z'] },
+    { ids: ['$a', '$z'], times: [2000, 3000], expected: ['$a', '$z'] },
+    { ids: ['$z', '$a'], times: [2000, 2000], expected: ['$z'] },
+    { ids: ['$a', '$z'], times: [2000, 2000], expected: ['$a', '$z'] },
+  ])('emits and indexes $expected for $ids at $times', ({ ids, times, expected }) => {
+    const h = liveHarness()
+    for (const [index, id] of ids.entries()) {
+      const edit = liveEdit(id, times[index]!)
+      h.deliver(edit)
+      h.edits.push(edit)
+    }
+    expect(h.texts()).toEqual(expected)
+    expect(h.upsert.mock.calls.map(([entries]) => entries[0].snapshot.body.text)).toEqual(expected)
+  })
+
+  it('keeps a newer applied bundle when the room has no aggregated replacements', () => {
+    const h = liveHarness()
+    h.target.makeReplaced(liveEdit('$z', 3000))
+    h.deliver(liveEdit('$a', 2000))
+    expect(h.texts()).toEqual([])
+    expect(h.upsert).not.toHaveBeenCalled()
+  })
+
+  it('checks the room relations after fetching an absent target', async () => {
+    const h = liveHarness({ fetched: true })
+    h.edits.push(liveEdit('$z', 3000))
+    h.deliver(liveEdit('$a', 2000))
+    h.deliver(liveEdit('$new', 4000))
+    await vi.waitFor(() => expect(h.texts()).toEqual(['$new']))
+    expect(h.fetchRoomEvent).toHaveBeenCalledWith(ROOM_ID, targetId)
+  })
+})
+
+it('first SDK replay delivery of a thread replacement already has the room relation', async () => {
+  const sdk = createClient({ baseUrl: 'http://x', userId: ME, store: new MemoryStore() })
+  vi.spyOn(sdk, 'supportsThreads').mockReturnValue(true)
+  sdk.canSupport.set(Feature.RelationsRecursion, ServerSupport.Stable)
+  const room = new Room(ROOM_ID, sdk, ME)
+  sdk.store.storeRoom(room)
+  sdk.reEmitter.reEmit(room, [RoomEvent.Timeline])
+  const { texts } = wireGateway(sdk)
+  const target = liveEvent(targetId, 1000, {
+    msgtype: 'm.text', body: 'original', 'm.relates_to': { rel_type: 'm.thread', event_id: ROOT_ID },
+  })
+  const root = liveEvent(ROOT_ID, 500, { msgtype: 'm.text', body: 'root' })
+  root.setUnsigned({ 'm.relations': { 'm.thread': { count: 1, latest_event: target.event } } })
+  vi.spyOn(sdk, 'fetchRoomEvent').mockResolvedValue(root.event as IEvent)
+  let thread: Thread
+  let finishPagination!: () => void
+  const paginate = vi.spyOn(sdk, 'paginateEventTimeline').mockImplementation(async () => {
+    await new Promise<void>((resolve) => { finishPagination = resolve })
+    thread.addEvent(target, true)
+    return false
+  })
+  const previousSupport = Thread.hasServerSideSupport
+  Thread.hasServerSideSupport = FeatureSupport.Stable
+  try {
+    const threadAtReplay: Array<{ live: boolean | undefined; edits: MatrixEvent[] }> = []
+    const edit = liveEdit('$replayed', 2000)
+    sdk.on(RoomEvent.Timeline, (event, _room, _start, _removed, data) => {
+      if (event !== edit) return
+      const edits = room.relations.getChildEventsForEvent(targetId, RelationType.Replace, EventType.RoomMessage)?.getRelations() ?? []
+      threadAtReplay.push({ live: data?.liveEvent, edits })
+    })
+    thread = room.createThread(ROOT_ID, root, [], false)
+    // Pagination inserts the first-order reply before the SDK replays its edit.
+    await vi.waitFor(() => expect(paginate).toHaveBeenCalled())
+    thread.addEvent(edit, false)
+    expect(thread.replayEvents).toContain(edit)
+    expect(threadAtReplay).toEqual([])
+    expect(room.relations.getChildEventsForEvent(targetId, RelationType.Replace, EventType.RoomMessage)).toBeUndefined()
+    finishPagination()
+    await vi.waitFor(() => expect(threadAtReplay).toEqual([{ live: true, edits: [edit] }]))
+    expect(texts()).toEqual(['$replayed'])
+  } finally {
+    Thread.hasServerSideSupport = previousSupport
+  }
 })

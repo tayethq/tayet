@@ -4,13 +4,15 @@ import {
   buildApprovalContent,
   buildApprovalEditContent,
   buildAttachmentContent,
+  buildCardContent,
+  buildCardEditContent,
   buildCommandsEditContent,
   buildEditContent,
   buildPanelEditContent,
   buildReactionContent,
   buildTextContent,
 } from '../src/internal'
-import type { RichDoc, UserId } from '../src'
+import type { CardBlock, RichDoc, UserId } from '../src'
 
 // The outbound builders (S-a2), called directly. Same literals as the client's
 // test/outbound-content-shape.test.ts, which pins what the gateway puts on the wire through these
@@ -32,6 +34,7 @@ const wire = (content: unknown): string => JSON.stringify(content)
 
 it.each([
   ['text', () => buildEditContent('Updated', undefined, TARGET_ID)],
+  ['card', () => buildCardEditContent('Updated', [], TARGET_ID)],
   ['approval', () => buildApprovalEditContent('Updated', undefined, [{ id: 'ok', label: 'OK' }], true, TARGET_ID)],
   ['panel', () => buildPanelEditContent({ text: 'Updated' }, TARGET_ID)],
   ['commands', () => buildCommandsEditContent({ commands: [{ name: 'ship', description: 'Updated' }] }, TARGET_ID)],
@@ -259,5 +262,44 @@ describe('mention marker key order', () => {
     ])
     expect(content).toHaveProperty(['io.tayet.mentions'], mark)
     expect(buildTextContent('hello', undefined, undefined, relation, undefined, [])).toHaveProperty(['io.tayet.mentions'], [])
+  })
+})
+
+describe('card contents', () => {
+  const blocks: CardBlock[] = [{ kind: 'section', text: { text: '@Bob', rich: [{ t: 'p', children: [{ t: 'mention', ref: 0, label: 'Bob' }] }] } }]
+  const options = [{ id: 'ok', label: 'OK' }]
+  const mark = [{ user: BOB, label: 'Bob' }]
+  const fragment = '"io.tayet.card":{"blocks":[{"type":"section","text":{"text":"@Bob","format":"org.matrix.custom.html","formatted_body":"<p>@Bob</p>"}}]}'
+  const anchored = fragment.replace('<p>@Bob</p>', '<p><span data-tayet-mention=\\"0\\">@Bob</span></p>')
+
+  it('pins creation key order with and without a mention mark and thread', () => {
+    expect(wire(buildCardContent('Fallback', blocks))).toBe('{"msgtype":"io.tayet.card","body":"Fallback",' + fragment + '}')
+    expect(wire(buildCardContent('Fallback', blocks, { mark, mentions: [BOB], thread: ROOT_ID }))).toBe(
+      '{"msgtype":"io.tayet.card","body":"Fallback",' + anchored + ',' +
+      '"io.tayet.mentions":[{"user":"@bob:tayet.local","label":"Bob"}],"m.mentions":{"user_ids":["@bob:tayet.local"]},' +
+      '"m.relates_to":{"rel_type":"m.thread","event_id":"$root:tayet.local"}}',
+    )
+    expect(wire(buildCardContent('Fallback', blocks, { mark: [] }))).toBe(
+      '{"msgtype":"io.tayet.card","body":"Fallback",' + fragment + ',"io.tayet.mentions":[]}',
+    )
+  })
+
+  it('pins edit key order and has no anchored mentions', () => {
+    expect(wire(buildCardEditContent('Fallback', blocks, TARGET_ID))).toBe(
+      '{"msgtype":"io.tayet.card","body":"* Fallback","m.new_content":{"msgtype":"io.tayet.card","body":"Fallback",' +
+      fragment + '},"m.relates_to":{"rel_type":"m.replace","event_id":"$target:tayet.local"},"m.mentions":{}}',
+    )
+  })
+
+  it.each([false, true])('pins the approval wire with a plain request and closed = %s', (closed) => {
+    const block = '"io.tayet.approval":{"options":[{"id":"ok","label":"OK"}],"needed":2,"answerers":["@bob:tayet.local"],"blocks":[{"type":"header","text":"Title"}]'
+    const header: CardBlock[] = [{ kind: 'header', text: 'Title' }]
+    expect(wire(buildApprovalContent('Fallback', RICH, options, undefined, undefined, 2, [BOB], header))).toBe(
+      '{"msgtype":"io.tayet.approval","body":"Fallback",' + block + '}}',
+    )
+    expect(wire(buildApprovalEditContent('Fallback', RICH, options, closed, TARGET_ID, 2, [BOB], header))).toBe(
+      '{"msgtype":"io.tayet.approval","body":"* Fallback","m.new_content":{"msgtype":"io.tayet.approval","body":"Fallback",' +
+      block + (closed ? ',"closed":true' : '') + '}},"m.relates_to":{"rel_type":"m.replace","event_id":"$target:tayet.local"},"m.mentions":{}}',
+    )
   })
 })

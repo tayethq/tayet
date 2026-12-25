@@ -31,11 +31,15 @@ import { brandChannelId, brandUserId, brandMessageId } from './protocol-ids'
 import { readMentionGroupsMarker, splitGroupMentions } from './mention-groups'
 import { mentionAnchorOf } from './mentions'
 import { richFromContent, stripReplyFallback } from './rich-text'
-import { editAppliesTo } from './edit-author'
+import { editAppliesTo, editKindMatches, readableOriginalContent } from './edit-author'
+import { cardFallbackText, readCardBlocks } from './card'
 import { approvalClosed, isAgentSender, readApprovalAnswerers, readApprovalNeeded, readApprovalOptions } from './approval'
 import { readCommandMarker, startsWithCommand } from './commands'
 import {
+  APPROVAL_BLOCK,
   APPROVAL_MSGTYPE,
+  CARD_BLOCK,
+  CARD_MSGTYPE,
   APPROVAL_RESPONSE_MSGTYPE,
   COMMANDS_MSGTYPE,
   COMMANDS_REL_TYPE,
@@ -83,6 +87,11 @@ export interface Ctx {
   // Aggregated reactions for a message, keyed by its REAL event id (bound to a room by the
   // gateway). Absent on fresh stream events (no reactions yet) → defaults to [].
   reactionsFor?: (realEventId: string) => Reaction[]
+  // Replacements keyed by real event id (bound to a room by the gateway). Absent → only the
+  // applied replacement.
+  editsFor?: (realEventId: string) => MatrixEvent[]
+  // Server instant of the author's newest unreadable approval edit.
+  unreadableEditAt?: (realEventId: string) => number | undefined
   // ADR-066: the SDK's Thread model rooted at a REAL event id, when the room has one (bound to a
   // room by the gateway). Absent (room-agnostic ctx, unit fakes) → the summary comes only from the
   // server's aggregation on the root event.
@@ -160,6 +169,9 @@ interface CardSource {
   sender: string
   realEventId: string | undefined
   editedAt: number | undefined
+  // The displayed edit can be older than the bundle that supplied editedAt.
+  readableAt?: number
+  unreadableAt?: number
   sentAt: number
 }
 
@@ -468,7 +480,7 @@ function unreadOf(room: Room, ctx: Ctx): UnreadState {
     count += t.total
     highlight += t.highlight
   }
-  const mentions = room.hasEncryptionStateEvent() ? encryptedUnreadMentions(room, ctx.myUserId) : highlight
+  const mentions = room.hasEncryptionStateEvent() ? encryptedUnreadMentions(room, ctx.myUserId, ctx.editsFor) : highlight
   return { count, mentions }
 }
 
@@ -478,7 +490,12 @@ function unreadOf(room: Room, ctx: Ctx): UnreadState {
 // beforeFirstThreadedReceipt heuristic (ADR-067). An event still encrypted is not counted yet; its
 // decrypt re-emits the channel (matrix-client.ts, onDecryptedMention). A mention outside what is in
 // memory is not seen (D6 a).
-export function encryptedUnreadMentions(room: Room, me: string | null | undefined): number {
+export function encryptedUnreadMentions(
+  room: Room,
+  me: string | null | undefined,
+  editsFor: Ctx['editsFor'] = (id) =>
+    room.relations.getChildEventsForEvent(id, RelationType.Replace, EventType.RoomMessage)?.getRelations() ?? [],
+): number {
   if (!me) return 0
   const seen = new Set<string>()
   let n = 0
@@ -488,7 +505,7 @@ export function encryptedUnreadMentions(room: Room, me: string | null | undefine
     seen.add(id)
     if (event.getSender() === me || event.isRedacted() || event.isDecryptionFailure()) return
     if (event.getType() !== EventType.RoomMessage || event.isRelation(RelationType.Replace)) return
-    if (!mentionsUser(event, me)) return
+    if (!mentionsUser(event, me, editsFor)) return
     if (room.hasUserReadEvent(me, id)) return
     n++
   }
@@ -736,10 +753,28 @@ function voiceDuration(content: Record<string, unknown>, info: Record<string, un
 // that conditions the strip of the legacy plain-text reply fallback. NEVER strip without it: a
 // `> ` quote typed by the user in a non-reply is genuine content. The <mx-reply> counterpart in
 // formatted_body needs no signal — that wrapper exists only as fallback (HARD_DROP in rich-text).
-function translateBody(content: Record<string, unknown>, ctx: Ctx, isReply = false, card?: CardSource, markSource = card?.original, edited = false): MessageBody {
+function translateBody(
+  content: Record<string, unknown>,
+  ctx: Ctx,
+  isReply: boolean,
+  author: string,
+  card?: CardSource,
+  markSource = card?.original,
+  edited = false,
+): MessageBody {
   const msgtype = typeof content.msgtype === 'string' ? content.msgtype : undefined
   const shape: UnsupportedShape = { msgtype, eventType: 'm.room.message' }
   if (msgtype === APPROVAL_MSGTYPE) return approvalBody(content, ctx, isReply, shape, card)
+  if (msgtype === CARD_MSGTYPE) {
+    if (!isAgentSender(author)) return unsupported(shape, 'message-content', ctx)
+    const raw = typeof content.body === 'string' ? content.body : ''
+    const text = isReply ? stripReplyFallback(raw) : raw
+    const anchor = !edited && markSource && Object.hasOwn(markSource, MENTIONS_MARKER) ? mentionAnchorOf(markSource) : undefined
+    const block = content[CARD_BLOCK] as { blocks?: unknown } | null | undefined
+    const read = readCardBlocks(block?.blocks, anchor)
+    if ('blocks' in read) return { kind: 'card', text: text.trim() ? text : cardFallbackText(read.blocks), blocks: read.blocks }
+    return text.trim() ? { kind: 'card', text } : unsupported(shape, 'message-content', ctx)
+  }
   if (msgtype && TEXT_MSGTYPES.has(msgtype)) {
     const raw = typeof content.body === 'string' ? content.body : ''
     const text = isReply ? stripReplyFallback(raw) : raw
@@ -795,6 +830,32 @@ function translateBody(content: Record<string, unknown>, ctx: Ctx, isReply = fal
   return unsupported(shape, 'message-content', ctx)
 }
 
+// Compare the wire values, including array order and independent of object key order.
+function equalWireValues(a: unknown, b: unknown): boolean {
+  const pairs: Array<[unknown, unknown]> = [[a, b]]
+  for (let pair = pairs.pop(); pair; pair = pairs.pop()) {
+    const [left, right] = pair
+    if (left === right) continue
+    if (typeof left !== 'object' || left === null || typeof right !== 'object' || right === null
+      || Array.isArray(left) !== Array.isArray(right)) return false
+    const keys = Object.keys(left)
+    if (keys.length !== Object.keys(right).length) return false
+    for (const key of keys) {
+      if (!Object.hasOwn(right, key)) return false
+      pairs.push([(left as Record<string, unknown>)[key], (right as Record<string, unknown>)[key]])
+    }
+  }
+  return true
+}
+
+function approvalContentDiffers(shown: Record<string, unknown>, original: Record<string, unknown>): boolean {
+  if (shown === original) return false
+  const fields = (content: Record<string, unknown>) => [
+    content.body, content.format, content.formatted_body, (content[APPROVAL_BLOCK] as { blocks?: unknown } | null)?.blocks,
+  ]
+  return !equalWireValues(fields(shown), fields(original))
+}
+
 // ADR-091 dec. 1: the approval card. The request is the usual body/formatted body of the
 // DISPLAYED content (the author's latest edit); the options are read from the ORIGINAL content only. Only
 // an agent sends a card: the type from any other author — or from an author the translation does not
@@ -817,9 +878,15 @@ function approvalBody(
   const raw = typeof content.body === 'string' ? content.body : ''
   const text = isReply ? stripReplyFallback(raw) : raw
   const request = richFromContent(content)
-  const closedAt = approvalClosed(content) ? (card?.editedAt ?? card?.sentAt) : undefined
+  const block = content[APPROVAL_BLOCK] as { blocks?: unknown } | null | undefined
+  const blocks = readCardBlocks(block?.blocks)
+  const readableAt = card.readableAt ?? card.editedAt
+  const closedAt = approvalClosed(content) ? (card.editedAt ?? card.sentAt) : undefined
   const bornClosedAt = card && approvalClosed(card.original) ? card.sentAt : undefined
   const realId = card?.realEventId
+  const readableChange = approvalContentDiffers(content, card.original) ? readableAt : undefined
+  const reportedUnreadable = realId === undefined ? undefined : ctx.unreadableEditAt?.(realId)
+  const newestChange = Math.max(readableChange ?? -Infinity, reportedUnreadable ?? -Infinity, card.unreadableAt ?? -Infinity)
   const facts: ApprovalCardFacts = {
     options,
     author: card?.sender ?? '',
@@ -836,7 +903,12 @@ function approvalBody(
         ? { kind: 'closed' }
         : { kind: 'open' }
   const state: ApprovalState = (realId !== undefined ? ctx.approvalStateFor?.(realId, facts) : undefined) ?? unread
-  return { kind: 'approval', text, ...(request && { request }), options, ...(answerers !== undefined && { answerers: answerers.map(brandUserId) }), state }
+  return {
+    kind: 'approval', text,
+    ...(closedAt === undefined && bornClosedAt === undefined && Number.isFinite(newestChange) && { changedAt: ts(newestChange) }),
+    ...(request && { request }), ...('blocks' in blocks && blocks), options,
+    ...(answerers !== undefined && { answerers: answerers.map(brandUserId) }), state,
+  }
 }
 
 // ADR-091 dec. 2/12; PLANO-AGENTES §0.3.16 item 8: an answer to a card and a panel never become
@@ -864,13 +936,13 @@ export function foldedKind(event: MatrixEvent): 'response' | 'panel' | 'commands
   return undefined
 }
 
-// The card an edit event replaces carries its own type in the new content: such an edit is never a line
-// of its own (the target shows it), and its own content holds no options.
-function isApprovalEdit(event: MatrixEvent): boolean {
+// A card's replacement is displayed by the target and never gets a row of its own.
+function isProductCardEdit(event: MatrixEvent): boolean {
   const original = event.getOriginalContent() as Record<string, unknown>
   const relates = original['m.relates_to'] as RelatesTo | undefined
   const newContent = (original['m.new_content'] ?? {}) as Record<string, unknown>
-  return relates?.rel_type === 'm.replace' && (newContent.msgtype === APPROVAL_MSGTYPE || original.msgtype === APPROVAL_MSGTYPE)
+  return relates?.rel_type === 'm.replace' &&
+    [original.msgtype, newContent.msgtype].some((type) => type === APPROVAL_MSGTYPE || type === CARD_MSGTYPE)
 }
 
 // ADR-037 addendum (inbound): menção = intenção declarada em m.mentions.user_ids (espelho inbound do
@@ -916,30 +988,93 @@ function commandOf(original: Record<string, unknown>, body: MessageBody, senders
 }
 
 // O contador de menções em salas cifradas e o listener de decrypt usam a regra da timeline.
-export function mentionsUser(event: MatrixEvent, myUserId: string | null | undefined): boolean {
-  const { content } = displayedEdit(event)
+export function mentionsUser(event: MatrixEvent, myUserId: string | null | undefined, editsFor?: Ctx['editsFor']): boolean {
+  const { content } = displayedEdit(event, editsFor)
   return mentionsUserInContent(mentionSource(content, event.getOriginalContent()), myUserId)
 }
 
-// What a message shows after its edits: the replacement's content and date only when the replacement
-// is the author's (editAppliesTo, PLANO-AGENTES §8.30). The SDK applies a server-bundled edit while it
-// maps an event (event-mapper, no sender check) and our pages apply bundles too, so whoever replaced the
-// event, a replacement by someone else is read past HERE, on every path that translates a message: the
-// original content stays and no edit date appears. The bundle and the applied replacement are checked
-// each on its own sender (the server's aggregation is not trusted to have filtered).
-export function displayedEdit(event: MatrixEvent): { content: Record<string, unknown>; editedAt: number | undefined } {
+// Event ids are ASCII, so plain string ordering matches the server's tie-break.
+export function compareEdits(a: MatrixEvent, b: MatrixEvent): number {
+  const aId = a.getId() ?? ''
+  const bId = b.getId() ?? ''
+  if (a === b || (aId !== '' && aId === bId)) return 0
+  return a.getTs() - b.getTs() || (aId < bId ? -1 : aId > bId ? 1 : 0)
+}
+
+export function latestEdit(
+  authorId: string | null | undefined,
+  targetId: string,
+  candidates: readonly MatrixEvent[],
+  targetOriginal?: Record<string, unknown>,
+): MatrixEvent | null {
+  const seen = new Set<string | MatrixEvent>()
+  let best: MatrixEvent | null = null
+  for (const candidate of candidates) {
+    const relation = candidate.getRelation()
+    if (!editAppliesTo(candidate.getSender(), authorId)
+      || relation?.rel_type !== RelationType.Replace || relation.event_id !== targetId) continue
+    if (candidate.isRedacted() || candidate.isDecryptionFailure()
+      || (candidate.isEncrypted() && candidate.getClearContent() === null)) continue
+    const content = candidate.getContent()['m.new_content']
+    if (typeof content !== 'object' || content === null || Array.isArray(content) || foldedKind(candidate) !== undefined) continue
+    if (!editKindMatches(content, targetOriginal)) continue
+    const key = candidate.getId() ?? candidate
+    if (seen.has(key)) continue
+    seen.add(key)
+    if (best === null || compareEdits(candidate, best) > 0) best = candidate
+  }
+  return best
+}
+
+// The applied replacement and the server bundle may each supply an edit date when eligible.
+export function displayedEdit(
+  event: MatrixEvent,
+  editsFor?: Ctx['editsFor'],
+): { content: Record<string, unknown>; editedAt: number | undefined; readableAt?: number; unreadableAt?: number } {
   const author = event.getSender()
-  // Optional calls: the SDK's MatrixEvent always has both; the hand-built event fakes of the existing
-  // suites predate this read and stand for an event nobody replaced, which is what they are.
+  const original = readableOriginalContent(event)
   const replacing = event.replacingEvent?.() ?? null
-  const bundled = event.getServerAggregatedRelation?.<{ sender?: string }>(RelationType.Replace)
-  const replacingOk = replacing !== null && editAppliesTo(replacing.getSender(), author)
-  const bundledOk = bundled !== undefined && editAppliesTo(bundled.sender, author)
-  const content = (replacing !== null && !replacingOk ? event.getOriginalContent() : event.getContent()) as Record<string, unknown>
-  // The bundle's date first (as replacingEventDate reads it), else the applied replacement's — each only
-  // when it is the author's.
+  const bundled = event.getServerAggregatedRelation?.<{
+    sender?: string; type?: string; event_id?: string; content?: Record<string, unknown>
+  }>(RelationType.Replace)
+  const applied = replacing && readableOriginalContent(replacing) !== undefined ? replacing.getContent() : undefined
+  const replacingOk = replacing !== null && editAppliesTo(replacing.getSender(), author) &&
+    (applied === undefined || editKindMatches(applied['m.new_content'], original))
+  // An encrypted bundle can be checked once the same replacement has been decrypted and applied.
+  const bundledContent = bundled?.type === EventType.RoomMessageEncrypted
+    ? (bundled.event_id !== undefined && bundled.event_id === replacing?.getId() ? applied : undefined)
+    : bundled?.content
+  const bundledOk = bundled !== undefined && editAppliesTo(bundled.sender, author) &&
+    (bundledContent === undefined || editKindMatches(bundledContent['m.new_content'], original))
+  const content = (replacing !== null && (!replacingOk || applied === undefined)
+    ? event.getOriginalContent() : event.getContent()) as Record<string, unknown>
+  // Prefer the bundle's date, then the applied replacement's date, when eligible.
   const date = bundledOk ? event.replacingEventDate() : replacingOk ? replacing.getDate() : undefined
-  return { content, editedAt: date ? date.getTime() : undefined }
+  const editedAt = date?.getTime()
+  const approval = original?.msgtype === APPROVAL_MSGTYPE
+  const unreadableAt = approval && replacingOk && applied === undefined && !replacing.isRedacted() ? replacing.getTs() : undefined
+  if (editsFor) {
+    const id = event.getId() ?? ''
+    const related = editsFor(id)
+    const winner = latestEdit(author, id, [...(replacing ? [replacing] : []), ...related], original)
+    if (winner) {
+      const winnerTs = winner.getTs()
+      const replacingId = replacing?.getId()
+      const stillUnreadable = unreadableAt !== undefined && winner.getId() !== replacingId
+        && !related.some((edit) => edit !== replacing && edit.getId() === replacingId && latestEdit(author, id, [edit], original) !== null)
+      return {
+        content: winner === replacing ? content : winner.getContent()['m.new_content'] as Record<string, unknown>,
+        editedAt: bundledOk && editedAt !== undefined ? Math.max(winnerTs, editedAt) : winnerTs,
+        ...(approval && { readableAt: winnerTs }),
+        ...(stillUnreadable && { unreadableAt }),
+      }
+    }
+  }
+  return {
+    content, editedAt,
+    ...(approval && replacingOk && applied !== undefined && { readableAt: replacing.getTs() }),
+    ...(unreadableAt !== undefined && { unreadableAt }),
+  }
 }
 
 // Translate an `m.replace` edit into the post-edit Message. The id is the TARGET's stable id
@@ -968,6 +1103,7 @@ export function editToMessage(
       newContent,
       ctx,
       relations.replyTo !== undefined || (!original && !!markSource && genuineReplyTarget(markSource) !== undefined),
+      original ? original.getSender?.() ?? '' : sender,
       original
         ? {
             original: original.getOriginalContent() as Record<string, unknown>,
@@ -987,7 +1123,7 @@ export function editToMessage(
     body,
     sentAt: ts(original?.getTs() ?? editEvent.getTs()),
     editedAt: ts(editEvent.getTs()),
-    reactions: [],
+    reactions: original ? ctx.reactionsFor?.(original.getId() ?? '') ?? [] : [],
     threadParent: relations.threadParent,
     replyTo: relations.replyTo,
     // ADR-066: editing a root keeps its thread summary (derived from the TARGET, like relations).
@@ -1102,8 +1238,8 @@ export function eventToMessage(event: MatrixEvent, ctx: Ctx): Message | null {
   if (event.getType() !== 'm.room.message') return null
   if (event.isRedacted()) return null
   // ADR-091: answers and panels fold (never a line); a card's edit is shown by its target.
-  if (foldedKind(event) !== undefined || isApprovalEdit(event)) return null
-  const { content, editedAt } = displayedEdit(event)
+  if (foldedKind(event) !== undefined || isProductCardEdit(event)) return null
+  const { content, editedAt, readableAt, unreadableAt } = displayedEdit(event, ctx.editsFor)
 
   // Relations (threadParent + replyTo — PLANO-FASE-1-REPLY §2.2, replyTo mirrors threadParent) come from
   // the ORIGINAL content: getContent() of an already-edited event is the edit's m.new_content,
@@ -1115,11 +1251,13 @@ export function eventToMessage(event: MatrixEvent, ctx: Ctx): Message | null {
   const sender = event.getSender() ?? ''
   const original = event.getOriginalContent() as Record<string, unknown>
   const mentionContent = mentionSource(content, original)
-  const body = translateBody(content, ctx, relations.replyTo !== undefined, {
+  const body = translateBody(content, ctx, relations.replyTo !== undefined, sender, {
     original,
-    sender: event.getSender() ?? '',
+    sender,
     realEventId: event.getId() ?? undefined,
     editedAt,
+    readableAt,
+    unreadableAt,
     sentAt: event.getTs(),
   }, original, editedAt !== undefined || content !== original)
 

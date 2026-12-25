@@ -117,6 +117,25 @@ describe('Socket Mode — envelopes on the wire', () => {
     s.ws.close()
   })
 
+  it('a card, or a request with blocks: `message`, `app_mention` and `message_changed` carry the blocks, and the people first in the text', async () => {
+    h = await startSlack()
+    const s = await open(h)
+    await s.next((f) => f.type === 'hello')
+    const card = message({ id: '1731000000.000700', text: '@Relatórios veja', mentionsMe: true, mentions: [ALICE.id, ME.id], blocks: [{ type: 'alert', text: 'vou verificar', level: 'info' }] })
+    h.world.emit({ type: 'message.received', conversation: GENERAL.id, message: card })
+    h.world.emit({ type: 'mention', conversation: GENERAL.id, message: card })
+    h.world.emit({ type: 'message.edited', conversation: GENERAL.id, message: card })
+    h.world.emit({ type: 'message.received', conversation: GENERAL.id, message: message({ id: '1731000000.000800', text: 'oi' }) })
+    await expect.poll(() => envelopes(s).length).toBe(4)
+    const [received, mention, changed, text] = envelopes(s).map(eventOf)
+    const shown = { text: `<@${ALICE.id}> <@${ME.id}> @Relatórios veja`, blocks: [{ type: 'alert', text: { type: 'plain_text', text: 'vou verificar' }, level: 'info' }] }
+    expect(received).toMatchObject({ type: 'message', ...shown })
+    expect(mention).toMatchObject({ type: 'app_mention', ...shown })
+    expect(changed).toMatchObject({ subtype: 'message_changed', message: shown })
+    expect(text).not.toHaveProperty('blocks')
+    s.ws.close()
+  })
+
   it('no ack (raw client) → redelivered 1, 2, 3 with retry_reason timeout, then dropped', async () => {
     const clock = manualClock()
     h = await startSlack({ socket: { clock } })

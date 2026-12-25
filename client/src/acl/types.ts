@@ -543,9 +543,8 @@ export interface Acl {
   // efetivo + snapshot do fullName no 1º write); pronouns e note escrevem campos estendidos MSC4133
   // distintos. '' em qualquer um limpa. Chave/mxid/método de protocolo nunca cruzam o barrel — só
   // strings limpas. Generaliza setNickname (2º consumidor, ADR-036 ≥2); `note` é a 3ª chave, não
-  // verbo novo. ADR-086 (Proposto) dec. 6: a nickname equal (case, accent and space aside) to the name
-  // of a known agent rejects with NameInUseError before any write — UX; the mark is what prevents
-  // impersonation.
+  // verbo novo. A nickname matching a known agent or a name in the organization rejects with
+  // NameInUseError before any write. NicknameTooSoonError carries the wait time.
   updateMyProfile(patch: { nickname?: string; pronouns?: string; note?: string }): Promise<void>
 
   // Perfil de OUTRO usuário (ADR-043): nome efetivo + foto + pronomes, resolvido lazy quando a tela de
@@ -672,6 +671,7 @@ export interface Acl {
   // leave+forget/m.direct) vive em acl/internal; nenhum vocabulário Matrix cruza aqui (ADR-007/P1).
   // Falha do servidor rejeita HONESTO (a Promise rejeita) — nunca silenciada nem contornada; o
   // stream é a verdade (resolve-on-confirm via channel.added/removed e member.changed — ADR-026).
+  // A name collision in the organization rejects with NameInUseError.
   createChannel(input: NewChannel): Promise<ChannelId>
   // unarchiveChannel é o sibling de archiveChannel. ADR-076: `channel.added` na transição, com
   // `archived` omitido. Arquivar é reversível por construção.
@@ -695,11 +695,13 @@ export interface Acl {
   deleteSection(section: SectionId): Promise<void>
   /** Move a personal section by one position. */
   moveSection(section: SectionId, direction: 'up' | 'down'): Promise<void>
+  // A name collision in the organization rejects with NameInUseError.
   updateChannel(id: ChannelId, patch: ChannelPatch): Promise<void>
   leaveChannel(id: ChannelId): Promise<void> // EU saio (≠ removeMember)
   addMember(channelId: ChannelId, user: UserId): Promise<void>
   // ADR-083. PersonExistsError when nothing was missing; PeopleUnavailableError when the service did
   // not finish, and repeating the call completes it.
+  // A name collision in the organization rejects with NameInUseError.
   invitePerson(person: NewPerson): Promise<PersonInvite>
   // ADR-120 (Proposto) dec. 4: `agents` says what happens to the agents the person operates. OperatesAgentsError
   // when the person operates agents and `agents` is absent; NotMemberError when the destination cannot
@@ -771,6 +773,7 @@ export interface Acl {
   openGroupConversation(users: UserId[]): Promise<ChannelId>
   // ADR-094 (Proposto) dec. 9: a mesma conversa vira canal privado com este nome. Só grupo, nome não vazio,
   // e só quem pode (pessoa da organização que participa; convidado e agente não). Irreversível no produto.
+  // A name collision in the organization rejects with NameInUseError.
   convertToChannel(id: ChannelId, name: string): Promise<void>
 
   // Acknowledge a new-access notification (ADR-018 §2.2 — FROZEN signature). Takes the opaque

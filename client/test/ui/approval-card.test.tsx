@@ -74,6 +74,16 @@ describe('ApprovalCard — states', () => {
     expect(findProtocolLeaksInText(container.innerHTML)).toEqual([])
   })
 
+  it('links the plain approval request', () => {
+    const address = 'https://example.com'
+    const m = card({ kind: 'open' })
+    const { getByRole } = mount({ ...m, body: { ...(m.body as Approval), request: undefined, text: `Ver ${address}.` } })
+    const link = getByRole('link', { name: address })
+    expect(link.getAttribute('href')).toBe(address)
+    expect(link.getAttribute('target')).toBe('_blank')
+    expect(link.getAttribute('rel')).toBe('noopener noreferrer nofollow')
+  })
+
   it('25 options (ADR-101 dec. 1): 25 buttons in the row; clicking the 25th answers with its id', () => {
     const many: Approval['options'] = Array.from({ length: 25 }, (_, i) => ({ id: `o${i + 1}`, label: `Opção ${i + 1}` }))
     const m = card({ kind: 'open' })

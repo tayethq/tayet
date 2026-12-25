@@ -34,6 +34,7 @@ export function SectionDeleteConfirm({ name, count, narrow, returnFocus, onClose
       role="alertdialog"
       ariaLabel={title}
       title={heading}
+      returnFocus={returnFocus}
       onClose={onClose}
       footer={<ConfirmFooter tone="danger" action={action} pending={false} onCancel={onClose} onConfirm={onConfirm} />}
     >

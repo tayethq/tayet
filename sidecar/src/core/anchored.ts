@@ -19,6 +19,7 @@
 //   lost.
 // - The interval, the clock and the timer are options (the unit tests); no flag, no environment variable.
 // - Nothing of the protocol and nothing of the content reaches a log line.
+import type { SendResult } from './queue'
 import type { MatrixClient, MatrixEvent, Room } from 'matrix-js-sdk'
 import { EventType, RelationType } from 'matrix-js-sdk'
 import { relationPage } from './approvals'
@@ -130,6 +131,22 @@ export function createAnchoredReader(client: AnchoredClient, me: () => string, r
 
 // ── The scheduler ────────────────────────────────────────────────────────────────────────────────────
 export type AnchoredOutcome = { kind: 'ok' } | { kind: 'rate-limited'; retryAfterMs: number } | { kind: 'not-member' } | { kind: 'stop' } | { kind: 'failed' }
+
+export function anchoredOutcomeOf(result: SendResult): AnchoredOutcome {
+  if (result.ok) return { kind: 'ok' }
+  switch (result.error.kind) {
+    case 'rate-limited':
+      return { kind: 'rate-limited', retryAfterMs: result.error.retryAfterMs }
+    case 'not-member':
+      return { kind: 'not-member' }
+    case 'revoked':
+    case 'stopped':
+      return { kind: 'stop' }
+    case 'reply-in-thread':
+    case 'failed':
+      return { kind: 'failed' }
+  }
+}
 
 export type SetTimer = (fn: () => void, ms: number) => () => void
 export const realTimer: SetTimer = (fn, ms) => {

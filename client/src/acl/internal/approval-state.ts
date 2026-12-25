@@ -1,9 +1,11 @@
 import { Direction, RelationType, type MatrixClient, type MatrixEvent } from 'matrix-js-sdk'
 import type { ApprovalState } from '@tayet/shared'
 import {
+  APPROVAL_MSGTYPE,
   RESPONSE_REL_TYPE,
   approvalClosed,
   approvalSettled,
+  editKindMatches,
   resolveApproval,
   resolveMultiApproval,
   responseOption,
@@ -141,6 +143,12 @@ export class ApprovalAggregator {
     // A close (or an edit) can make the rule want answers past where the read stopped.
     if (this.ready(entry) && !approvalSettled(state) && !entry.complete && entry.loading === undefined) this.read(entry)
     return state
+  }
+
+  // A refresh of an observed card shares the awaiting reader's cache without starting timeline reads.
+  cachedStateFor(roomId: string, cardId: string, facts: ApprovalCardFacts): ApprovalState {
+    const entry = this.entries.get(keyOf(roomId, cardId))
+    return entry && this.ready(entry) ? this.resolve(entry) : fallback(facts)
   }
 
   // ADR-099: read the card from the start, awaited: its close first when it is edited, then its answers.
@@ -454,6 +462,7 @@ export function editFactOf(event: MatrixEvent): EditFact | undefined {
   const sender = event.getSender()
   if (!sender || event.isDecryptionFailure() || event.isRedacted()) return undefined
   const newContent = ((event.getContent() as Record<string, unknown>)['m.new_content'] ?? {}) as Record<string, unknown>
+  if (!editKindMatches(newContent, { msgtype: APPROVAL_MSGTYPE })) return undefined
   return { sender, ts: event.getTs(), closed: approvalClosed(newContent) }
 }
 

@@ -4,6 +4,7 @@ import { render, cleanup, fireEvent, act, waitFor } from '@testing-library/react
 import { Timeline } from '../../src/ui/components/Timeline'
 import { MediaProvider } from '../../src/ui/MediaContext'
 import type { MediaRef, Message, MessageId, ResolvedMedia, User, UserId, ChannelId } from '../../src/acl'
+import { copy, fill } from '../support/copy'
 
 // PLANO §8.27 B: a conversation opens at its latest message, and an image does not push it off.
 //  - With the domain's dimensions the <img> carries width/height (and the pending state is a box
@@ -48,8 +49,9 @@ class FakeResizeObserver {
   disconnect(): void {
     this.observed.clear()
   }
-  static trigger(): void {
-    for (const o of FakeResizeObserver.instances) o.cb([], o as unknown as ResizeObserver)
+  static trigger(...targets: Element[]): void {
+    const entries = targets.map((target) => ({ target }) as ResizeObserverEntry)
+    for (const o of FakeResizeObserver.instances) o.cb(entries, o as unknown as ResizeObserver)
   }
 }
 
@@ -177,5 +179,103 @@ describe('Timeline bottom anchoring', () => {
     const { getByRole } = render(<Timeline messages={[text('$a:x', 'one')]} usersById={usersById} />)
     const group = getByRole('log').querySelector('.message__group')!
     expect(FakeResizeObserver.instances[0]!.observed.has(group)).toBe(true)
+  })
+})
+
+it('leaves a card toggle resize alone and resumes anchoring new messages after the browser clamps', () => {
+  const m = msg('$card:x', { kind: 'card', text: 'Relatório', blocks: [{
+    kind: 'container', title: 'Detalhes', collapsible: true, collapsed: true,
+    blocks: [{ kind: 'section', text: { text: 'Registro da publicação' } }],
+  }] })
+  const { getByRole, rerender } = render(<Timeline messages={[m]} usersById={usersById} />)
+  const log = getByRole('log')
+  const group = log.querySelector('.message__group')!
+  const line = getByRole('button', { name: 'Detalhes' })
+  const open = () => line.getAttribute('aria-expanded') === 'true'
+  const writes: number[] = []
+  Object.defineProperties(log, {
+    scrollTop: { get: () => 600, set: (value: number) => { writes.push(value) } },
+    scrollHeight: { get: () => open() ? 1200 : 1000 },
+    clientHeight: { get: () => 400 },
+  })
+  group.getBoundingClientRect = () => ({ height: open() ? 280 : 80 }) as DOMRect
+
+  fireEvent.click(line)
+  act(() => FakeResizeObserver.trigger(group))
+  expect(writes).toEqual([])
+  expect(open()).toBe(true)
+
+  fireEvent.click(line)
+  // Closing clamps to the end before the observer delivers the toggle's resize.
+  act(() => FakeResizeObserver.trigger(group))
+  expect(writes).toEqual([])
+  expect(open()).toBe(false)
+
+  rerender(<Timeline messages={[m, msg('$next:x', { kind: 'text', text: 'Mensagem nova' })]} usersById={usersById} />)
+  expect(writes).toEqual([1000])
+})
+
+describe('a plan card toggles under the timeline hold (TP3, RC5)', () => {
+  type Task = { id: string; title: string; status: 'pending' | 'running' | 'done' | 'error'; details?: { text: string } }
+  const tasks: Task[] = [
+    ...Array.from({ length: 9 }, (_, i): Task => ({ id: `c${i}`, title: `Concluída ${i}`, status: 'done' })),
+    { id: 'run', title: 'Preparar a produção', status: 'running', details: { text: 'Conferindo as cópias' } },
+    ...Array.from({ length: 9 }, (_, i): Task => ({ id: `p${i}`, title: `Pendente ${i}`, status: 'pending' })),
+  ]
+  const planCard = msg('$plan:x', { kind: 'card', text: 'Plano', blocks: [{ kind: 'plan', title: 'Etapas', tasks }] })
+
+  // Geometry follows the DOM: each step row and each open content adds 10 to the card and to the scroller.
+  function mountPlan(start: number) {
+    const r = render(<Timeline messages={[planCard]} usersById={usersById} />)
+    const log = r.getByRole('log')
+    const group = log.querySelector('.message__group')!
+    const height = () => group.querySelectorAll('li, .card__step-content').length * 10
+    const writes: number[] = []
+    let top = start
+    Object.defineProperties(log, {
+      scrollTop: { configurable: true, get: () => top, set: (value: number) => { writes.push(value); top = value } },
+      scrollHeight: { configurable: true, get: () => 800 + height() },
+      clientHeight: { configurable: true, get: () => 400 },
+    })
+    log.getBoundingClientRect = () => ({ top: 100, bottom: 500 }) as DOMRect
+    group.getBoundingClientRect = () => ({ height: height() }) as DOMRect
+    const all = r.getByText(fill(copy.card.planAll, { n: 19 })).closest('button')!
+    const place = (buttonTop: number) => {
+      all.getBoundingClientRect = () => ({ top: buttonTop, bottom: buttonTop + 28 }) as DOMRect
+    }
+    return { r, group, writes, all, place, setTop: (value: number) => { top = value } }
+  }
+
+  it('writes nothing on expand, a step toggle or a visible collapse, and keeps anchoring new messages', () => {
+    const { r, group, writes, all, place } = mountPlan(430)
+    fireEvent.click(all)
+    expect(all.getAttribute('aria-expanded')).toBe('true')
+    act(() => FakeResizeObserver.trigger(group))
+    expect(writes).toEqual([])
+
+    place(450)
+    fireEvent.click(all)
+    expect(all.getAttribute('aria-expanded')).toBe('false')
+    act(() => FakeResizeObserver.trigger(group))
+    expect(writes).toEqual([])
+
+    const step = r.getByText('Preparar a produção').closest('button')!
+    fireEvent.click(step)
+    expect(step.getAttribute('aria-expanded')).toBe('false')
+    act(() => FakeResizeObserver.trigger(group))
+    expect(writes).toEqual([])
+
+    r.rerender(<Timeline messages={[planCard, msg('$next:x', { kind: 'text', text: 'Mensagem nova' })]} usersById={usersById} />)
+    expect(writes).toEqual([820])
+  })
+
+  it('brings the button back by the smallest scroll after Ver menos when it left the top', () => {
+    const { writes, all, place, setTop } = mountPlan(430)
+    fireEvent.click(all)
+    setTop(700)
+    place(40)
+    fireEvent.click(all)
+    expect(writes).toEqual([700 - (100 - 40)])
+    expect(all.getAttribute('aria-expanded')).toBe('false')
   })
 })

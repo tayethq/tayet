@@ -1391,26 +1391,23 @@ export function useChat(acl: Acl, { narrow = false }: { narrow?: boolean } = {})
   // accept; the compose dialog owns the error (no .catch here) and nothing is inserted optimistically
   // (the list reconciles via channel.added — the single source of truth).
   //
-  // Seam S1 — select-on-added: the freshly-created room is NOT yet in the SDK store when the verb
-  // resolves, so selecting its id now would make the per-channel effect's getMembers throw ('channel
-  // not found'). Instead we ARM the returned id; the channel.added handler selects it when the room
-  // lands. createChannel always arms (the room is new). openDirectMessage is idempotent: if the
-  // returned DM is ALREADY in `channels` no channel.added will fire, so we select it immediately.
+  // Select immediately if sync already delivered the room. Otherwise arm the id and let channel.added
+  // select it when the per-channel reads can find it.
   //
   // Issue #421 (F4): `wanted` is the creation surface saying it is still there. A verb that succeeds after the
   // person closed it past the send lock's cap leaves the selection where the person is; the conversation still
   // enters the list by its channel.added. Callers without a surface (the profile's DM button) always select.
-  const createChannel = useCallback(
-    async (input: NewChannel, wanted?: () => boolean): Promise<void> => {
-      const id = await acl.createChannel(input)
-      if (wanted?.() !== false) pendingSelect.current = id
-    },
-    [acl],
-  )
   const selectOrArm = useCallback((id: ChannelId): void => {
     if (channelsRef.current.some((c) => c.id === id)) setSelectedId(id)
     else pendingSelect.current = id
   }, [])
+  const createChannel = useCallback(
+    async (input: NewChannel, wanted?: () => boolean): Promise<void> => {
+      const id = await acl.createChannel(input)
+      if (wanted?.() !== false) selectOrArm(id)
+    },
+    [acl, selectOrArm],
+  )
   const openDirectMessage = useCallback(
     async (user: UserId, wanted?: () => boolean): Promise<void> => {
       const id = await acl.openDirectMessage(user)

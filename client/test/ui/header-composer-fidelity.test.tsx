@@ -83,6 +83,35 @@ describe('channel header (workspace.md §12 item 1)', () => {
     expect(container.querySelector('p.channel-header__topic')?.textContent).toBe(pub.topic)
   })
 
+  it('the header and the thread header take the shared height token and do not shrink', () => {
+    for (const sel of ['.channel-header {', '.thread-panel__header {']) {
+      const r = rule(sel)
+      expect(r).toContain('min-height: var(--density-header-height)')
+      expect(r).toContain('padding: 0 var(--space-16)')
+      expect(r).toContain('flex: none')
+    }
+  })
+
+  it('the four texts take the system line heights', () => {
+    for (const sel of ['.channel-header__name {', '.thread-panel__title {']) {
+      expect(rule(sel)).toContain('line-height: var(--font-line-height-title)')
+    }
+    // The topic also sits in the grouped cut rule above: its own rule is the last one.
+    const css = readFileSync(resolve(__dirname, '../../src/ui/styles.css'), 'utf8')
+    const own = (sel: string) => css.slice(css.lastIndexOf(`\n${sel}`), css.indexOf('}', css.lastIndexOf(`\n${sel}`)))
+    for (const sel of ['.channel-header__topic {', '.thread-panel__subtitle {']) {
+      expect(own(sel)).toContain('line-height: var(--font-line-height-meta)')
+    }
+  })
+
+  it('the thread subtitle stays on one line, so a long name cannot grow the header', () => {
+    const css = readFileSync(resolve(__dirname, '../../src/ui/styles.css'), 'utf8')
+    const at = css.lastIndexOf('\n.thread-panel__subtitle {')
+    const own = css.slice(at, css.indexOf('}', at))
+    expect(own).toContain('white-space: nowrap')
+    expect(own).toContain('text-overflow: ellipsis')
+  })
+
   it('without a topic there is no element', () => {
     const { container } = render(workspaceEl(bare))
     expect(container.querySelector('.channel-header__topic')).toBeNull()

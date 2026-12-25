@@ -1,4 +1,4 @@
-import type { MessageBody } from '@tayet/shared'
+import type { MessageBody, Timestamp } from '@tayet/shared'
 import type { SearchCursor, SearchEntry, SearchStore } from './search-store'
 
 // ADR-074: the local message-search index. Lives in the ACL because it keys on raw ids (event, room,
@@ -13,6 +13,7 @@ export const EXCERPT_CONTEXT = 40
 // Reevaluation trigger (ADR-074): past this many entries the whole-index load and the linear scan are
 // reopened. Only reported, never enforced.
 export const SEARCH_SCALE_TRIGGER = 50_000
+const CURSOR_REVISION = 1
 
 export interface SearchExcerpt {
   before: string
@@ -26,7 +27,7 @@ export interface SearchExcerpt {
 export function searchableText(body: MessageBody): string | undefined {
   switch (body.kind) {
     case 'text':
-      return body.text
+    case 'card':
     case 'approval':
       return body.text
     case 'file':
@@ -113,11 +114,26 @@ export interface SearchWrites {
 
 export const SEARCH_WRITE_FAILED = '[acl] search index write failed'
 
+interface PageEntry {
+  entry: SearchEntry
+  weak: boolean
+}
+
+interface PageEdit {
+  targetId: string
+  roomId: string
+  sender: string
+  body: MessageBody
+  text: string
+  at: Timestamp
+}
+
 export class SearchIndex {
   private readonly entries = new Map<string, SearchEntry>()
   private readonly cursors = new Map<string, SearchCursor>()
-  // Removals seen before the stored index finished loading: the load must not bring them back.
-  private readonly removedBeforeLoad = new Set<string>()
+  // Keep removals for the session: a page or a late decrypt may still hold an older copy.
+  private readonly removed = new Set<string>()
+  private pendingPages: Array<{ id: string; apply: () => void }> = []
   private loaded = false
   private inFlight = 0
   private degraded = false
@@ -165,14 +181,15 @@ export class SearchIndex {
     try {
       const { entries, cursors } = await this.store.load()
       for (const e of entries) {
-        if (!this.entries.has(e.eventId) && !this.removedBeforeLoad.has(e.eventId)) this.entries.set(e.eventId, e)
+        if (!this.entries.has(e.eventId) && !this.removed.has(e.eventId)) this.entries.set(e.eventId, e)
       }
       for (const c of cursors) if (!this.cursors.has(c.roomId)) this.cursors.set(c.roomId, c)
     } catch {
       // best-effort: a store that will not open leaves an index that lives only in this session
     }
     this.loaded = true
-    this.removedBeforeLoad.clear()
+    for (const { apply } of this.pendingPages) apply()
+    this.pendingPages = []
     if (this.entries.size >= SEARCH_SCALE_TRIGGER) console.warn('[acl] search index reached its scale trigger')
   }
 
@@ -189,26 +206,61 @@ export class SearchIndex {
     return [...this.entries.values()].filter((e) => e.snapshot.body.kind === 'approval')
   }
 
-  // Idempotent by event id (dec. 2): re-indexing replaces.
+  // The stream is authoritative, including a rollback of an optimistic edit.
   upsert(entries: SearchEntry[]): void {
-    if (entries.length === 0) return
-    for (const e of entries) this.entries.set(e.eventId, e)
-    this.track(this.store.putEntries(entries))
+    const writable = entries.filter((entry) => !this.removed.has(entry.eventId))
+    if (writable.length === 0) return
+    for (const entry of writable) this.entries.set(entry.eventId, entry)
+    this.track(this.store.putEntries(writable))
+  }
+
+  upsertFromPage(items: PageEntry[]): void {
+    for (const { entry, weak } of items) {
+      this.applyPage(entry.eventId, () => {
+        const held = this.entries.get(entry.eventId)
+        if (held && (weak || (held.snapshot.editedAt ?? -Infinity) > (entry.snapshot.editedAt ?? -Infinity))) return
+        this.upsert([entry])
+      })
+    }
+  }
+
+  editFromPage({ targetId, roomId, sender, body, text, at }: PageEdit): void {
+    this.applyPage(targetId, () => {
+      const held = this.entries.get(targetId)
+      if (!held || !sender || held.sender !== sender || held.roomId !== roomId) return
+      const kind = held.snapshot.body.kind
+      if ((kind !== 'text' && kind !== 'card') || kind !== body.kind || (held.snapshot.editedAt ?? -Infinity) > at) return
+      this.upsert([{
+        ...held,
+        text,
+        norm: normalizeForSearch(text),
+        snapshot: { ...held.snapshot, body, editedAt: at },
+      }])
+    })
+  }
+
+  private applyPage(id: string, apply: () => void): void {
+    if (this.removed.has(id)) return
+    if (this.loaded) apply()
+    else this.pendingPages.push({ id, apply })
   }
 
   remove(eventId: string): void {
-    if (!this.loaded) this.removedBeforeLoad.add(eventId)
+    this.removed.add(eventId)
+    if (!this.loaded) this.pendingPages = this.pendingPages.filter(({ id }) => id !== eventId)
     if (!this.entries.delete(eventId) && this.loaded) return
     this.track(this.store.deleteEntries([eventId]))
   }
 
   cursor(roomId: string): SearchCursor | undefined {
-    return this.cursors.get(roomId)
+    const cursor = this.cursors.get(roomId)
+    return cursor?.rev === CURSOR_REVISION ? cursor : undefined
   }
 
   setCursor(cursor: SearchCursor): void {
-    this.cursors.set(cursor.roomId, cursor)
-    this.store.putCursor(cursor).catch(() => {})
+    const current = { ...cursor, rev: CURSOR_REVISION }
+    this.cursors.set(current.roomId, current)
+    this.store.putCursor(current).catch(() => {})
   }
 
   // Dec. 5: AND of folded substrings, newest first. `include` narrows by room (the caller passes the

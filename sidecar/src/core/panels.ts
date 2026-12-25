@@ -49,6 +49,7 @@ import {
 import type { RichDoc } from '@tayet/shared'
 import type { ApiPanel, ApiPanelAccepted, ApiPanelStatus } from '../api/contract'
 import {
+  anchoredOutcomeOf,
   ANCHORED_BUSY_RETRY_MS,
   ANCHORED_FAILED_ATTEMPTS,
   ANCHORED_INTERVAL_MS,
@@ -231,20 +232,8 @@ export function createPanelCore(deps: PanelDeps): PanelCore {
     const result = await deps.enqueue({ kind: 'panel', channel: roomId, content })
     if (result.ok) {
       if (panel === null) reader.remember(roomId, result.messageId)
-      return { kind: 'ok' }
     }
-    switch (result.error.kind) {
-      case 'rate-limited':
-        return { kind: 'rate-limited', retryAfterMs: result.error.retryAfterMs }
-      case 'not-member':
-        return { kind: 'not-member' }
-      case 'revoked':
-      case 'stopped':
-        return { kind: 'stop' }
-      case 'reply-in-thread':
-      case 'failed':
-        return { kind: 'failed' }
-    }
+    return anchoredOutcomeOf(result)
   }
 
   const shared =

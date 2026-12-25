@@ -1,23 +1,24 @@
-// Entry point do agente de custódia `cofre` (PLANO-CRIPTO-COBERTURA PR-3; ADR-057
-// dec. 5). Wiring puro — a lógica de custódia vive em custody-loop.ts (portas + fakes
-// nas units); aqui mora o que só a integração prova: SDK, shim de storage, sinais.
+// Entry point of the `cofre` custody agent, which receives the session keys of every encrypted
+// room it is in and deposits them in the escrow. Pure wiring: the custody logic lives in
+// custody-loop.ts (ports + fakes in the unit tests); what only the integration proves lives
+// here: SDK, storage shim, signals.
 //
-// ORDEM DE BOOT (crítica, achados S2.1/S2.3 — não reordenar):
-//   1. config fail-closed (AGENT_STORAGE_KEY ausente/errada → o processo NÃO sobe);
-//   2. chdir(AGENT_STORE_DIR) — o LevelDBManager do node-indexeddb resolve
-//      `${cwd}/indexeddb` como singleton NO IMPORT (S2.3-notas);
-//   3. whoami com o mct_ (ANTES de tocar o store): o deviceId do token é comparado ao
-//      marcador local — divergência = store de um device morto → identity-reset;
-//   4. dbManager.loadCache() ANTES do import de node-indexeddb/auto e do SDK;
-//   5. initRustCrypto persistente e cifrado (storageKey — S2.1: sem ela o store nasce
-//      em claro em disco).
+// BOOT ORDER (critical, do not reorder):
+//   1. fail-closed config (AGENT_STORAGE_KEY missing/wrong → the process does NOT start);
+//   2. chdir(AGENT_STORE_DIR): node-indexeddb's LevelDBManager resolves `${cwd}/indexeddb`
+//      as a singleton AT IMPORT;
+//   3. whoami with the mct_ (BEFORE touching the store): the token's deviceId is compared with
+//      the local marker; a mismatch = the store of a dead device → identity-reset;
+//   4. dbManager.loadCache() BEFORE importing node-indexeddb/auto and the SDK;
+//   5. persistent, encrypted initRustCrypto (storageKey: without it the store is born in
+//      cleartext on disk).
 //
-// Shutdown (SIGTERM): parar sync → flushWrites() do Level → checkpoint → exit 0.
-// SIGKILL com writes pendentes não foi medido (caveat S2.3) — risco aceito, §8.3.
+// Shutdown (SIGTERM): stop sync → Level's flushWrites() → checkpoint → exit 0.
+// SIGKILL with pending writes was not measured. Accepted risk: orderly death is the contract,
+// and a torn store falls into the observable `store-unusable` path.
 //
-// Logs: uma linha JSON por sinal (`evt`). room_id/session_id são operacionais e podem
-// aparecer; MATERIAL de chave (session_key, storageKey, token) JAMAIS — a mesma
-// disciplina do escrow.
+// Logs: one JSON line per signal (`evt`). room_id/session_id are operational and may appear;
+// key MATERIAL (session_key, storageKey, token) NEVER does, the same discipline as the escrow.
 
 import { readFile, rm, mkdir, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -38,12 +39,12 @@ import { installIdbPrune, readInstalledIdbVersion } from './idb-prune.ts'
 
 const TICK_MS = 3_000
 const CHECKPOINT_MS = 10_000
-// Margem sobre o checkpoint na paginação do catch-up: o checkpoint é escrito a cada
-// CHECKPOINT_MS, então o último instante vivo real pode ser até isso mais recente —
-// 5 min de folga custa poucas páginas e nunca perde um nascimento.
+// Margin over the checkpoint in the catch-up pagination: the checkpoint is written every
+// CHECKPOINT_MS, so the real last instant alive can be up to that much more recent. 5 min of
+// slack costs a few pages and never loses a birth.
 const CHECKPOINT_MARGIN_MS = 5 * 60_000
-// Teto de páginas por sala quando NÃO há checkpoint (primeiro boot com store virgem):
-// busca limitada por construção, nunca varredura sem fim.
+// Page cap per room when there is NO checkpoint (first boot with an empty store): a search
+// bounded by construction, never an endless sweep.
 const MAX_BACKFILL_PAGES = 50
 const SCROLLBACK_PAGE = 50
 
@@ -56,7 +57,7 @@ function fatal(line: Record<string, unknown>): never {
   process.exit(1)
 }
 
-// ── Identidade: marcador local do device/chaves (janela de perda observável, padrão F1) ──
+// ── Identity: local marker of the device/keys (makes the loss window observable) ──────────
 
 interface IdentityMarker {
   deviceId: string
@@ -86,10 +87,10 @@ async function writeJsonAtomic(file: string, value: unknown): Promise<void> {
   await rename(tmp, file)
 }
 
-// ── REST mínimo (whoami/context) — retry de 429 no idioma do harness do repo ─────────
+// ── Minimal REST (whoami/context): 429 retry in the style of the repo's harness ───────────
 
-// O status viaja no erro: o `addressedAt` distingue 404/403 (sala inacessível, ADR-079)
-// do resto sem ler a mensagem.
+// The status travels in the error: `addressedAt` tells 404/403 (inaccessible room) from the
+// rest without reading the message.
 class HttpStatusError extends Error {
   readonly status: number
   constructor(message: string, status: number) {
@@ -133,7 +134,7 @@ async function whoamiBounded(
   fatal({ stage: 'whoami', message: `homeserver/token não respondeu: ${last}` })
 }
 
-// ── Boot ─────────────────────────────────────────────────────────────────────────────
+// ── Boot ──────────────────────────────────────────────────────────────────────────────────
 
 let config: AgentConfig
 try {
@@ -143,16 +144,17 @@ try {
 }
 
 await mkdir(config.storeDir, { recursive: true })
-// ANTES de qualquer import de node-indexeddb (singleton por cwd — S2.3).
+// BEFORE any import of node-indexeddb (singleton per cwd).
 process.chdir(config.storeDir)
 
-// ── F8 (PR-3.1): remediação atômica mora no PROVISIONAMENTO, nunca aqui ─────────────
-// O A1 (§8.4) mediu por que o agente não pode se auto-remediar: wipe local com token
-// vivo renasce o MESMO device com identidade olm nova — device keys re-aceitas
-// (mutáveis), upload de OTK 400 (contador zerado colide) e o servidor serve OTK morta
-// com check_agent VERDE. A remediação correta é mint (device novo) + wipe JUNTOS, e só
-// o ensure_agent_token do dev-stack tem o mint. O agente grava a sentinela e sai alto;
-// o crash-loop do restart até a remediação é aceito e é ALTO de propósito (§8.5).
+// ── Atomic remediation lives in the PROVISIONING, never here ──────────────────────────────
+// Why the agent cannot remediate itself, as measured: a local wipe with a live token brings
+// back the SAME device with a new olm identity. The device keys are re-accepted (mutable), the
+// OTK upload gets a 400 (the reset counter collides) and the server serves dead OTKs with
+// check_agent GREEN. The correct remediation is mint (new device) + wipe TOGETHER, and the
+// mint belongs to the provisioning: ensure_agent_token, in both the dev-stack and the deploy
+// scripts. The agent writes the sentinel and exits loudly; the restart crash-loop that lasts
+// until the remediation is an accepted cost, LOUD on purpose.
 const sentinelFile = join(config.storeDir, 'REMEDIATION_NEEDED')
 
 async function haltForRemediation(reason: string, message?: string): Promise<never> {
@@ -165,8 +167,8 @@ async function haltForRemediation(reason: string, message?: string): Promise<nev
 {
   const pending = await readFile(sentinelFile, 'utf8').catch(() => null)
   if (pending !== null) {
-    // Sentinela de um boot anterior: NADA de rede nem de store — sai antes de
-    // qualquer upload de chave (rodar meio-remediado é o que envenena o servidor).
+    // Sentinel from a previous boot: NO network and no store. Exits before any key upload
+    // (running half-remediated is what poisons the server).
     log({ evt: 'remediation-needed', sentinel: pending.trim() })
     process.exit(1)
   }
@@ -182,10 +184,11 @@ const markerFile = join(config.storeDir, 'identity.json')
 const indexeddbDir = join(config.storeDir, 'indexeddb')
 let marker = await readMarker(markerFile)
 if (marker !== null && marker.deviceId !== identity.deviceId) {
-  // Token novo = device novo (cada mint MAS cunha um device). O store pertence ao
-  // device morto — segue com store virgem e a janela vira sinal, não silêncio.
-  // Único wipe que SOBREVIVE ao F8: aqui o device JÁ é outro (o mint aconteceu), então
-  // o renascimento não colide com contador de OTK nem re-usa identidade — é seguro.
+  // New token = new device (each MAS mint creates a device). The store belongs to the dead
+  // device: go on with an empty store, and the window becomes a signal, not silence.
+  // The only wipe the agent still does on its own: here the device is ALREADY another one (the
+  // mint happened), so the rebirth neither collides with an OTK counter nor reuses an
+  // identity. It is safe.
   log({
     evt: 'identity-reset',
     reason: 'device-changed',
@@ -196,14 +199,14 @@ if (marker !== null && marker.deviceId !== identity.deviceId) {
   marker = null
 }
 
-// Ordem S2.3: loadCache → shim global → SDK.
+// Order: loadCache → global shim → SDK.
 const { default: dbManager } = await import('node-indexeddb/dbManager')
 try {
   await dbManager.loadCache()
 } catch (err) {
-  // Level rasgado estoura AQUI, antes do initRustCrypto — mesma classe store-unusable,
-  // mesmo desfecho F8 (sem esta guarda o processo morreria sem sentinela e o restart
-  // re-tentaria para sempre sem sinal de remediação).
+  // A torn Level blows up HERE, before initRustCrypto: same store-unusable class, same outcome
+  // (sentinel + exit). Without this guard the process would die without a sentinel and the
+  // restart would retry forever with no remediation signal.
   await haltForRemediation('store-unusable', String(err))
 }
 await import('node-indexeddb/auto')
@@ -230,9 +233,10 @@ try {
     storageKey: config.storageKey,
   })
 } catch (err) {
-  // Store inutilizável (corrupção, chave errada). F8: NUNCA apagar o store aqui —
-  // o restart com store virgem e MESMO device é a receita do zumbi (A1). Sentinela
-  // + exit; o provisionamento re-minta (device novo) e wipa JUNTOS.
+  // Unusable store (corruption, wrong key). NEVER delete the store here: a restart with an
+  // empty store and the SAME device is the recipe for the zombie (an agent that looks healthy
+  // and receives no key). Sentinel + exit; the provisioning re-mints (new device) and wipes
+  // TOGETHER.
   await haltForRemediation('store-unusable', String(err))
 }
 
@@ -241,9 +245,9 @@ if (crypto === undefined) fatal({ stage: 'crypto', message: 'getCrypto() undefin
 
 const ownKeys = await crypto.getOwnDeviceKeys()
 if (marker !== null && (ownKeys.ed25519 !== marker.ed25519 || ownKeys.curve25519 !== marker.curve25519)) {
-  // Mesmo device, chaves novas: o store foi recriado por baixo. Seguir rodando é o
-  // MECANISMO do zumbi medido no A1 (upload de OTK 400 aborta o batch; o servidor
-  // segue servindo OTKs da identidade morta) — F8: sentinela + exit, sem tocar nada.
+  // Same device, new keys: the store was recreated underneath. Carrying on is the measured
+  // MECHANISM of the zombie (the OTK upload's 400 aborts the batch; the server keeps serving
+  // OTKs of the dead identity). Sentinel + exit, without touching anything.
   await haltForRemediation('keys-diverged')
 }
 await writeJsonAtomic(markerFile, {
@@ -253,7 +257,7 @@ await writeJsonAtomic(markerFile, {
 } satisfies IdentityMarker)
 log({ evt: 'identity', deviceId: identity.deviceId, ed25519: ownKeys.ed25519 })
 
-// ── Estado do loop: cache de depositadas (otimização; a verdade é o escrow) ───────────
+// ── Loop state: cache of deposited sessions (optimization; the truth is the escrow) ───────
 
 const depositedFile = join(config.storeDir, 'deposited.json')
 const depositedAtBoot = await readFile(depositedFile, 'utf8')
@@ -268,7 +272,7 @@ const backfillCutoffTs =
   bootCheckpoint === null ? null : bootCheckpoint.lastAliveTs - CHECKPOINT_MARGIN_MS
 log({ evt: 'boot', checkpoint: bootCheckpoint?.lastAliveTs ?? null })
 
-// ── Índice de timeline: sessionId → primeiro evento visto (menor origin_server_ts) ────
+// ── Timeline index: sessionId → first event seen (lowest origin_server_ts) ────────────────
 
 interface FirstEvent {
   eventId: string
@@ -298,7 +302,7 @@ function indexEvent(roomId: string, ev: MatrixEvent): void {
   }
 }
 
-// ── Backfill (catch-up pós-downtime): paginar para trás ATÉ o checkpoint ─────────────
+// ── Backfill (catch-up after downtime): paginate backwards UP TO the checkpoint ───────────
 
 const backfillWanted = new Set<string>()
 const backfillPages = new Map<string, number>()
@@ -308,13 +312,13 @@ async function backfillStep(): Promise<void> {
   for (const roomId of backfillWanted) {
     if (backfillExhausted.has(roomId)) continue
     const room = client.getRoom(roomId)
-    // Sala fora do alcance: o loop já pulou as sessões dela como `room-gone` (ADR-079).
+    // Room out of reach: the loop has already skipped its sessions as `room-gone`.
     if (room === null || room.getMyMembership() !== 'join') continue
     const events = room.getLiveTimeline().getEvents()
     const oldestTs = events.length > 0 ? events[0]!.getTs() : null
     if (backfillCutoffTs !== null && oldestTs !== null && oldestTs <= backfillCutoffTs) {
-      // Já cruzamos o último instante vivo: um nascimento de downtime estaria DEPOIS
-      // deste ponto. Se a sessão segue sem primeiro evento aqui, o sinal fica no log.
+      // Already past the last instant alive: a birth during the downtime would be AFTER this
+      // point. If the session still has no first event here, the signal stays in the log.
       backfillExhausted.add(roomId)
       log({ evt: 'backfill-cutoff-reached', roomId, oldestTs })
       continue
@@ -335,7 +339,7 @@ async function backfillStep(): Promise<void> {
     backfillPages.set(roomId, pages + 1)
     const after = room.getLiveTimeline().getEvents().length
     if (after === before) {
-      // Sem progresso = início da história da sala alcançado.
+      // No progress = the start of the room's history was reached.
       backfillExhausted.add(roomId)
       log({ evt: 'backfill-history-start', roomId, pages: pages + 1 })
     }
@@ -343,26 +347,25 @@ async function backfillStep(): Promise<void> {
   backfillWanted.clear()
 }
 
-// ── Portas do loop de custódia ───────────────────────────────────────────────────────
+// ── Ports of the custody loop ─────────────────────────────────────────────────────────────
 
 const depositToEscrow = escrowDepositor(config.escrowUrl, token)
 
-// ── Fila de joins (F2 join; A5 serializada/sem livelock, A6 sala morta — PR-3.1) ─────
+// ── Join queue (serialized, free of livelock; gives up only on a dead room) ───────────────
 
 const joinState = newJoinQueueState()
 
-// Classificação do erro do SDK, no shape da tipagem viva (MatrixError.data carrega o
-// corpo do erro Matrix — retry_after_ms no M_LIMIT_EXCEEDED; httpStatus é o status HTTP:
+// Classification of the SDK error, in the shape of the live typings (MatrixError.data carries
+// the Matrix error body, with retry_after_ms on M_LIMIT_EXCEEDED; httpStatus is the HTTP status:
 // agent/node_modules/matrix-js-sdk/lib/http-api/errors.d.ts:38-53).
 //
-// A6 (medido nesta fatia, sonda §0): sala convidada onde NENHUM membro local está
-// `join` → o Synapse classifica o join como REMOTO e devolve 404 M_UNKNOWN "Can't join
-// remote room because no servers that are in the room have been provided." — num
-// servidor único esse join nunca completa. 404 é o discriminador (cobre também sala
-// desconhecida/purgada: igualmente injoinável para sempre). O 429 do caminho remoto
-// (rc_joins.remote) tem o MESMO errcode do local — indistinguível client-side — mas com
-// a fila honrando retry_after um attempt eventualmente atravessa o limiter e recebe o
-// 404 que decide.
+// Measured: for an invited room where NO local member is `join`, Synapse classifies the join as
+// REMOTE and returns 404 M_UNKNOWN "Can't join remote room because no servers that are in the
+// room have been provided."; on a single server that join never completes. 404 is the
+// discriminator (it also covers an unknown/purged room: equally unjoinable forever). The 429 of
+// the remote path (rc_joins.remote) has the SAME errcode as the local one, indistinguishable
+// client-side, but with the queue honoring retry_after an attempt eventually gets past the
+// limiter and receives the 404 that decides.
 function classifyJoinError(err: unknown): JoinOutcome {
   const e = err as {
     httpStatus?: unknown
@@ -399,8 +402,9 @@ const joinPorts: JoinPorts = {
   now: () => Date.now(),
 }
 
-// Custo do export no tick corrente (#248): o export é O(sessões) a cada tick — o candidato
-// a tick lento num store acumulado. Medido aqui, no wiring, não no custody-loop.
+// Cost of the export in the current tick: the export is O(sessions) on every tick, the
+// candidate for a slow tick on an accumulated store. Measured here, in the wiring, not in
+// custody-loop.
 interface ExportCost {
   ms: number
   sessions: number
@@ -418,8 +422,8 @@ const ports: CustodyPorts = {
     return firstEvents.get(firstEventKey(roomId, sessionId))?.eventId ?? null
   },
   async addressedAt(roomId, eventId) {
-    // Estado NAQUELE evento (limit=0) — o snapshot do nascimento (F5/F7 opção C), que
-    // é correto MESMO em catch-up: /context devolve o estado do passado, não o corrente.
+    // State AT THAT event (limit=0): the birth snapshot, which is correct EVEN in catch-up,
+    // because /context returns the state of the past, not the current one.
     let data: { state?: unknown }
     try {
       data = await authedJson<{ state?: unknown }>(
@@ -427,7 +431,7 @@ const ports: CustodyPorts = {
         token,
       )
     } catch (err) {
-      // ADR-079 dec. 1: 404 (sala purgada) / 403 (cofre fora da sala) é terminal.
+      // 404 (purged room) / 403 (custody account out of the room) is terminal.
       if (err instanceof HttpStatusError && (err.status === 404 || err.status === 403)) {
         throw new RoomGoneError(err.message, err.status)
       }
@@ -446,7 +450,7 @@ const ports: CustodyPorts = {
   },
   roomDead: (roomId) => joinState.dead.has(roomId),
   roomAccess(roomId) {
-    // ADR-079 dec. 2: só depois do sync a ausência da sala no SDK é informação.
+    // Only after the sync is the room's absence from the SDK information.
     if (!syncHealthy) return 'unknown'
     const membership = client.getRoom(roomId)?.getMyMembership()
     return membership === 'join' || membership === 'invite' ? 'member' : 'gone'
@@ -455,14 +459,14 @@ const ports: CustodyPorts = {
   now: () => Date.now(),
 }
 
-// ── Loop principal ───────────────────────────────────────────────────────────────────
+// ── Main loop ─────────────────────────────────────────────────────────────────────────────
 
 let ticking = false
 let lastCheckpointWrite = 0
 let syncHealthy = false
 let syncState: string | null = null
-// #248: join com sync parado é o laço — o /join responde 200 e o SDK nunca vê a transição.
-// Um sinal por queda (zera quando o sync volta), não um por tick.
+// A join with the sync stopped is a loop: /join answers 200 and the SDK never sees the
+// transition. One signal per outage (reset when the sync comes back), not one per tick.
 let joinSkipLogged = false
 
 async function tick(): Promise<void> {
@@ -492,10 +496,10 @@ async function tick(): Promise<void> {
   } catch (err) {
     log({ evt: 'tick-error', message: String(err) })
   } finally {
-    // Só o tick que estoura o intervalo é sinal; o gauge a cada tick seria ruído.
+    // Only a tick that overruns the interval is a signal; a gauge on every tick would be noise.
     const tickMs = Date.now() - tickStart
     if (tickMs > TICK_MS) {
-      // O TS estreita para o `null` do início do tick; o export o reescreve durante o await.
+      // TS narrows to the `null` from the start of the tick; the export rewrites it during the await.
       const cost = lastExport as ExportCost | null
       log({ evt: 'tick-slow', tickMs, exportMs: cost?.ms ?? null, sessions: cost?.sessions ?? null })
     }
@@ -515,8 +519,8 @@ client.on(sdk.ClientEvent.ToDeviceEvent, (ev: MatrixEvent) => {
   void tick()
 })
 
-// Toda transição vira sinal (#248): o SDK passa por RECONNECTING num restart do homeserver
-// sem nunca chegar a ERROR, e só o ERROR era logado — a queda ficava invisível.
+// Every transition becomes a signal: on a homeserver restart the SDK goes through RECONNECTING
+// without ever reaching ERROR, and only ERROR used to be logged, so the outage was invisible.
 client.on(sdk.ClientEvent.Sync, (next: string) => {
   syncHealthy = next === 'PREPARED' || next === 'SYNCING'
   if (next !== syncState) {
@@ -525,10 +529,10 @@ client.on(sdk.ClientEvent.Sync, (next: string) => {
   }
 })
 
-// ── Shutdown ordenado (SIGTERM do compose; stop_grace_period cobre o flush) ──────────
+// ── Orderly shutdown (compose's SIGTERM; stop_grace_period covers the flush) ──────────────
 
-// O intervalo nasce ANTES do startClient — tick com estado vazio é no-op barato, e o
-// shutdown pode referenciá-lo sem janela de TDZ num SIGTERM precoce.
+// The interval is born BEFORE startClient: a tick with empty state is a cheap no-op, and the
+// shutdown can reference it without a TDZ window on an early SIGTERM.
 const interval = setInterval(() => void tick(), TICK_MS)
 let shuttingDown = false
 async function shutdown(signal: string): Promise<void> {
@@ -540,8 +544,8 @@ async function shutdown(signal: string): Promise<void> {
   try {
     if (depositedDirty) await writeJsonAtomic(depositedFile, [...state.deposited])
     await dbManager.flushWrites()
-    // Checkpoint só se o sync esteve saudável: last-alive = "vivo E sincronizando" —
-    // avançá-lo com sync quebrado encolheria indevidamente a busca do catch-up.
+    // Checkpoint only if the sync was healthy: last-alive = "alive AND syncing". Advancing it
+    // with a broken sync would wrongly shrink the catch-up search.
     if (syncHealthy) await writeCheckpoint(checkpointFile, { lastAliveTs: Date.now() })
   } catch (err) {
     log({ evt: 'shutdown-error', message: String(err) })

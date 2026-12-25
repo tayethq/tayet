@@ -73,6 +73,8 @@ export const tokens = {
     "muted": "var(--color-muted)",
     "presence-online": "var(--color-presence-online)",
     "scrim": "var(--color-scrim)",
+    "success": "var(--color-success)",
+    "success-wash": "var(--color-success-wash)",
     "surface": "var(--color-surface)",
     "surface-raised": "var(--color-surface-raised)",
     "text": "var(--color-text)",
@@ -92,6 +94,9 @@ export const tokens = {
       "avatar": "var(--density-gestao-avatar)",
       "row-height": "var(--density-gestao-row-height)",
       "row-padding": "var(--density-gestao-row-padding)"
+    },
+    "header": {
+      "height": "var(--density-header-height)"
     },
     "touch-floor": "var(--density-touch-floor)"
   },

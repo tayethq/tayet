@@ -1,10 +1,12 @@
 import { mkdir, writeFile } from 'node:fs/promises'
-import { test, expect, type BrowserContext, type Locator, type Page } from '@playwright/test'
+import { test, expect, type BrowserContext, type Locator, type Page, type Route } from '@playwright/test'
 import { mintOidcSession } from '../test/support/mint-oidc'
 import { joinOrgChannel } from '../test/support/org-membership'
+import { escapeRegExp } from '../test/support/stack-env'
 import { DALVA, ESTER, FABIO } from './fixtures/users'
 import { adminNav, openAdminOverview } from './support/admin'
 import { expectNoProtocolLeak } from './support/assertions'
+import { ConsoleLedger } from './support/console'
 import { ADMIN, ADMIN_AGENTS_PAGE, ADMIN_GROUPS as GROUPS, ADMIN_ORG, PEOPLE } from './support/labels'
 import { APP, signIn } from './support/login'
 import { orgChannel } from './support/workspace'
@@ -166,12 +168,38 @@ test('5. retry a failed save', async () => {
   test.setTimeout(90_000)
   const surface = await openEdit()
   await input(surface, GROUPS.description).fill('Escala atualizada')
-  await withFailedPut(editRoute, async () => {
-    await button(surface, GROUPS.save).click()
+  const ledger = new ConsoleLedger('dalva', [{
+    url: editRoute, pattern: new RegExp(`^${escapeRegExp(APP)}/escrow/v1/org/groups/[^/?]+$`),
+    status: 500, max: 1, per: 'page', why: 'the held edit fails once before the retry',
+  }])
+  ledger.watch(page, 'dalva')
+  let release!: () => void
+  const held = new Promise<void>((resolve) => { release = resolve })
+  const failSave = async (route: Route) => {
+    if (route.request().method() !== 'PUT') return route.continue()
+    await held
+    await route.fulfill({ status: 500 })
+  }
+  await page.route(editRoute, failSave)
+  try {
+    const save = button(surface, GROUPS.save)
+    await save.click()
+    await expect(button(surface, GROUPS.saving)).toBeDisabled()
+    await expect(surface).toBeFocused()
+    release()
     await expect(surface.getByRole('alert')).toHaveText(GROUPS.saveFailed, sync)
-    await expect(surface).toBeVisible()
-  })
+    await expect(save).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(surface).toHaveCount(0)
+    await expect(more()).toBeFocused()
+  } finally {
+    release()
+    await page.unroute(editRoute, failSave)
+  }
+  await openEdit()
+  await input(surface, GROUPS.description).fill('Escala atualizada')
   await button(surface, GROUPS.save).click()
+  ledger.expectClean()
   await expect(surface).toHaveCount(0)
   await expect(row().getByText('Escala atualizada', { exact: true })).toBeVisible(sync)
 })

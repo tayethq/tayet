@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { structuredBodies } from '../support/card-blocks'
 import { describe, it, expect, afterEach, vi } from 'vitest'
 import { render, cleanup, act, waitFor, fireEvent } from '@testing-library/react'
 import { Workspace } from '../../src/ui/components/Workspace'
@@ -116,6 +117,22 @@ describe('DOM render-scan (P1 on screen)', () => {
     },
   ]
   const usersById: Record<string, User> = { [alice.id]: alice, [bob.id]: bob }
+
+  it('renders the blocks of a card and an approval without protocol shapes', () => {
+    const agent: User = { id: uid('@a-abcdefghijkl:tayet.local'), displayName: 'Relatório', kind: 'agent' }
+    const rows = structuredBodies.map((body, index) => ({
+      ...messages[0]!, id: mid(`$card${index}:tayet.local`), author: agent.id, body,
+    }))
+    const { container } = render(<Workspace channels={channels} selectedChannelId={rows[0]!.channelId}
+      messages={rows} usersById={{ ...usersById, [agent.id]: agent }} connection="connected"
+      onSelectChannel={() => {}} onSend={() => {}} />)
+    expect(container.querySelectorAll('.card__container-content')).toHaveLength(2)
+    expect(container.querySelectorAll('.card__fields')).toHaveLength(2)
+    expect(container.querySelectorAll('.card__context')).toHaveLength(2)
+    expect(container.querySelectorAll('[role="note"]')).toHaveLength(2)
+    expect(container.querySelector('.approval__slot--blocks')).toBeTruthy()
+    expect(findProtocolLeaksInText(container.innerHTML)).toEqual([])
+  })
 
   it('renders clean domain and leaks NO protocol shape into the DOM', () => {
     const { container } = render(
@@ -272,8 +289,9 @@ describe('DOM render-scan (P1 on screen)', () => {
 
     // Waiting: the resolver never settles.
     const waiting = mount(() => new Promise(() => {}))
+    scan(waiting.container) // at rest
     clickFile(waiting)
-    expect(waiting.container.textContent).toContain(copy.timeline.downloading)
+    expect(waiting.getByText(copy.timeline.downloading).closest('[role="status"]')).not.toBeNull()
     scan(waiting.container)
     waiting.unmount()
 
@@ -283,7 +301,13 @@ describe('DOM render-scan (P1 on screen)', () => {
     })
     clickFile(failed)
     await waitFor(() => expect(failed.getAllByRole('button', { name: copy.timeline.retry })).toHaveLength(2))
-    expect(failed.container.textContent).toContain(copy.timeline.downloadFailed)
+    expect(failed.getByText(copy.timeline.downloadFailed).closest('[role="alert"]')).not.toBeNull()
+    // Each row has its own: the file's is an icon with a title, the image's is text.
+    const [ofFile, ofImage] = failed.getAllByRole('button', { name: copy.timeline.retry })
+    expect(ofFile!.closest('.message')?.textContent).toContain('notes.pdf')
+    expect([ofFile!.textContent, ofFile!.title]).toEqual(['', copy.timeline.retry])
+    expect(ofImage!.closest('.message')?.textContent).toContain('a diagram')
+    expect(ofImage!.textContent).toBe(copy.timeline.retry)
     scan(failed.container)
   })
 

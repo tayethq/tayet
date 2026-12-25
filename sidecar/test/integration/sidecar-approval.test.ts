@@ -209,4 +209,40 @@ describe.skipIf(!STACK)('sidecar A3-3 ↔ stack: approval card, answered event, 
     const r = await call('GET', `${approvals()}/${ts}`)
     expect(r.json).toMatchObject({ approval: { state: 'answered', answer: { option: 'approve', by: personToken(person.userId) } } })
   }, 240_000)
+
+  it('5. a request with blocks: the person answers; the seal read by the protocol keeps the blocks and the options', async () => {
+    const blocks = [{ type: 'header', text: `Deploy ${rand()}` }, { type: 'section', text: 'Muda **o banco**' }]
+    const r = await call('POST', approvals(), { blocks, markdown: true, options: OPTIONS })
+    expect(r.status).toBe(200)
+    const msg = r.json as unknown as ApiMessage
+    expect(msg.blocks).toEqual([blocks[0], { type: 'section', text: { text: 'Muda **o banco**', rich: expect.any(Array) as unknown } }])
+    expect(msg).not.toHaveProperty('rich')
+    const got = await person.waitForMessage((m) => m.body === msg.text)
+    expect(got.wireType).toBe('m.room.encrypted')
+    const sent = got.content['io.tayet.approval'] as { options: unknown; blocks: unknown[] }
+    expect(sent.options).toEqual(OPTIONS)
+    expect(sent.blocks).toHaveLength(2)
+    await person.answerApproval(room, got.eventId, 'approve', 'Aprovar')
+    await answered(msg.id)
+    const seal = await sealOf(got.eventId)
+    expect(seal.content['m.new_content']).toEqual({
+      msgtype: 'io.tayet.approval',
+      body: msg.text,
+      'io.tayet.approval': { options: OPTIONS, blocks: sent.blocks, closed: true },
+    })
+    // The state comes from the approval's own route; there is no GET of a single message.
+    const state = await until(async () => {
+      const s = (await call('GET', `${approvals()}/${msg.id}`)).json as unknown as ApiApprovalStatus
+      return s.approval?.state === 'answered' ? s : undefined
+    }, 30_000, 'the sealed state')
+    expect(state.approval).toMatchObject({ options: OPTIONS, state: 'answered' })
+    // The listing still shows the request's text, blocks and options after the seal.
+    // The state is proven by the approval route above; on the listing it is best-effort per read.
+    const read = await until(async () => {
+      const listing = (await call('GET', `/v1/conversations/${conv}/messages?limit=20`)).json as unknown as { messages: ApiMessage[] }
+      const m = listing.messages.find((x) => x.id === msg.id)
+      return m?.editedAt !== undefined ? m : undefined
+    }, 30_000, 'the sealed request in the listing')
+    expect(read).toMatchObject({ text: msg.text, blocks: msg.blocks, approval: { options: OPTIONS } })
+  }, 180_000)
 })

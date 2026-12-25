@@ -267,6 +267,24 @@ describe('menu ⋯ por tipo de linha (§2.3 item 5) e o teclado do C9', () => {
   })
 })
 
+it.each([
+  ['Bruna Lima', copy.admin.makeAdmin],
+  ['Lúcia Ferraz', copy.people.cancelInvite],
+])('returns focus to the row menu of %s after Escape', async (name, action) => {
+  const { ui } = mount()
+  await ready(ui)
+  const opener = more(ui, name)
+  opener.focus()
+  fireEvent.keyDown(opener, { key: 'ArrowDown' })
+  const option = ui.getByRole('menuitem', { name: action })
+  expect(document.activeElement).toBe(option)
+  // jsdom does not synthesize the native button click for Enter.
+  fireEvent.click(option)
+  fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+  expect(ui.queryByRole('alertdialog')).toBeNull()
+  await waitFor(() => expect(document.activeElement).toBe(opener))
+})
+
 describe('último admin (D6)', () => {
   it('admin único: o item fica desativado, focável, com a dica como descrição, e não abre confirm', async () => {
     const { ui, onSetOrgAdmin } = mount()

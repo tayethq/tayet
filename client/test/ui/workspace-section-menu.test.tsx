@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { useState } from 'react'
-import { act, cleanup, fireEvent, render, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { Channel, ChannelId, SectionId, Sections } from '../../src/acl'
 import { Workspace } from '../../src/ui/components/Workspace'
@@ -131,9 +131,12 @@ it.each([
   expect(document.activeElement).toBe(within(confirm).getByRole('button', { name: copy.channel.cancel }))
 })
 
-it.each([false, true])('cancels without deleting and follows the scrim behavior at each width (narrow: %s)', (narrow) => {
+it.each([false, true])('cancels without deleting and follows the scrim behavior at each width (narrow: %s)', async (narrow) => {
   const w = mount(narrow)
-  w.pick(L.deleteSection)
+  w.open()
+  const menuItem = w.item(L.deleteSection)
+  menuItem.focus()
+  fireEvent.click(menuItem)
   fireEvent.click(w.container.querySelector(narrow ? '.ui-sheet__scrim' : '.ui-dialog__scrim')!)
   if (narrow) {
     expect(w.queryByRole('alertdialog')).toBeNull()
@@ -142,11 +145,11 @@ it.each([false, true])('cancels without deleting and follows the scrim behavior 
   }
   fireEvent.keyDown(w.confirm(), { key: 'Escape' })
   expect(w.queryByRole('alertdialog')).toBeNull()
-  expect(document.activeElement).toBe(w.label('Beta'))
+  await waitFor(() => expect(document.activeElement).toBe(w.label('Beta')))
   w.pick(L.deleteSection)
   fireEvent.click(within(w.confirm()).getByRole('button', { name: copy.channel.cancel }))
   expect(w.queryByRole('alertdialog')).toBeNull()
-  expect(document.activeElement).toBe(w.label('Beta'))
+  await waitFor(() => expect(document.activeElement).toBe(w.label('Beta')))
   expect(w.remove).not.toHaveBeenCalled()
 })
 

@@ -25,7 +25,7 @@ describe.skipIf(!SYNAPSE)('group conversation verbs through the ACL (ADR-094, C2
   let dId = ''
 
   beforeAll(async () => {
-    const [a, b, c, d] = await freshUsers(['gva', 'gvb', 'gvc', 'gvd'])
+    const [a, b, c, d] = await freshUsers(['gva', 'gvb', 'gvc', 'gvd'], { oidc: ['gvb'] })
     const users = { a, b, c }
     for (const key of ['a', 'b', 'c'] as const) {
       const user = users[key]

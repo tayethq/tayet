@@ -96,7 +96,7 @@ describe.skipIf(!SYNAPSE)('gate E2E media — anexo cifrado em sala criada pela 
     }
     ;(URL as { revokeObjectURL?: (u: string) => void }).revokeObjectURL = () => {}
 
-    const [aliceUser, bobUser] = await freshUsers(['ema', 'emb'])
+    const [aliceUser, bobUser] = await freshUsers(['ema', 'emb'], { oidc: ['ema'] })
     aliceToken = aliceUser.token
     bobToken = bobUser.token
     alice = new MatrixGateway({ mode: 'strict', telemetry: noopTelemetry, serverUrl: HOMESERVER })

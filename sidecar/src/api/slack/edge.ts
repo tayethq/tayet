@@ -6,8 +6,9 @@
 //   text there, §8.20), the `files` (files.completeUploadExternal) and the `file` (files.info, S-f3) — gets
 //   the id shapes only (an mrkdwn
 //   `<@U…>` is a token, never an id). A reaction's `name` in the `reactions` of a message object is user content
-//   too: whoever reacted chose it. The content paths are these and nothing else: a `text` or a `name` anywhere
-//   else (an object that is not a message) stays structural, except the names below;
+//   too: whoever reacted chose it. So are the `blocks` of a message object, whole: the content of a card, already
+//   scanned field by field at the native edge. The content paths are these and nothing else: a `text` or a `name`
+//   anywhere else (an object that is not a message) stays structural, except the names below;
 // - NAMES WRITTEN BY PEOPLE — what translates a conversation's name and topic, a person's name and the agent's own
 //   name — get the id shapes and the two internal account identifiers; a person's name also the custody account's.
 //   By the shape of their object: a channel (`is_channel` and `is_im`): `name` and `topic.value` (`purpose` is not
@@ -163,7 +164,7 @@ function split(root: unknown): { structural: unknown; content: Array<{ path: str
         })
       } else if (k === 'view' && (viewSubmission || path === '$')) {
         out[k] = view(val, p)
-      } else if ((message || path === '$') && k === 'text') {
+      } else if ((message || path === '$') && k === 'text' || (message && k === 'blocks')) {
         content.push({ path: p, value: val })
         out[k] = STRIPPED
       } else if ((message || path === '$') && k === 'files' && Array.isArray(val)) {

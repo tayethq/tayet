@@ -103,6 +103,21 @@ const removeConfirm = async (ui: ReturnType<typeof render>, who: Person) => {
 }
 const radio = (ui: ReturnType<typeof render>, name: string) => within(dialog(ui)).getByRole('radio', { name: new RegExp(`^${name}`) })
 
+it('returns to the agent menu in Agentes after stepping out of a confirmation', async () => {
+  const { ui } = mount()
+  await agentsRead(ui)
+  fireEvent.click(within(ui.getByRole('navigation', { name: copy.admin.nav })).getByRole('button', { name: copy.admin.agents }))
+  const opener = ui.getByRole('button', { name: fill(copy.admin.actionsFor, { name: REL.user.displayName }) })
+  opener.focus()
+  fireEvent.keyDown(opener, { key: 'ArrowDown' })
+  fireEvent.click(ui.getByRole('menuitem', { name: copy.agent.edit }))
+  fireEvent.click(ui.getByRole('button', { name: copy.agent.reissueCredential }))
+  fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+  expect(ui.getByRole('button', { name: copy.agent.reissueCredential })).toBeTruthy()
+  fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+  await waitFor(() => expect(document.activeElement).toBe(opener))
+})
+
 describe('the agents read and the marks (§8.3 item 4)', () => {
   it('read on opening Pessoas and again on every people.changed (a new list)', async () => {
     const { ui, onGetOrgAgents } = mount()

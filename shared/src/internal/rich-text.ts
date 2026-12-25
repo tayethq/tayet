@@ -2,11 +2,9 @@ import type { RichDoc, RichBlock, RichInline } from '../domain'
 import { safeHref } from '../href'
 import { MENTIONS_MAX } from './product-events'
 
-// ── Rich-text boundary (ADR-012, Opção C) — the ONE module that names the Matrix rich-content
-// protocol vocabulary. `format` / `formatted_body` / `org.matrix.custom.html` appear ONLY here;
-// nothing of this crosses the acl/index.ts barrel and none of it enters an exported name. The
-// domain carries a structured RichDoc; this module owns the bidirectional translation
-// formatted_body (HTML) ↔ RichDoc.
+// ── Rich-text boundary (ADR-012, Opção C) ───────────────────────────────────────────────────
+// This module owns the HTML format identifier and the conversion between formatted_body and RichDoc.
+// The ACL barrel carries only the structured document.
 //
 // INBOUND is fail-closed BY CONSTRUCTION: a hand-rolled, allowlist-driven parser maps a bounded
 // set of tags to known nodes; everything else is dropped (dangerous subtrees like <script> wholesale,
@@ -27,8 +25,12 @@ const MATRIX_HTML_FORMAT = 'org.matrix.custom.html'
 // content (then the domain carries only the plain `text`). The literals stay confined here.
 export type MentionAnchor = (index: number, text: string) => Extract<RichInline, { t: 'mention' }> | undefined
 
+export function isHtmlFormat(value: unknown): boolean {
+  return value === MATRIX_HTML_FORMAT
+}
+
 export function richFromContent(content: Record<string, unknown>, anchor?: MentionAnchor): RichDoc | undefined {
-  if (content['format'] !== MATRIX_HTML_FORMAT) return undefined
+  if (!isHtmlFormat(content['format'])) return undefined
   const formattedBody = content['formatted_body']
   if (typeof formattedBody !== 'string') return undefined
   return htmlToRichDoc(formattedBody, anchor)
@@ -144,6 +146,15 @@ function buildTree(tokens: Token[]): DomNode[] {
   const stack: Array<typeof root | Extract<DomNode, { type: 'element' }>> = [root]
   const top = (): (typeof stack)[number] => stack[stack.length - 1]!
 
+  // Each opening is pushed and popped once, even with repeated unmatched closing tags.
+  const open = new Map<string, number[]>()
+  const pop = () => {
+    const element = stack.pop()!
+    const indices = open.get(element.tag)!
+    indices.pop()
+    if (!indices.length) open.delete(element.tag)
+  }
+
   for (const t of tokens) {
     if (t.k === 'text') {
       top().children.push({ type: 'text', text: t.text })
@@ -155,7 +166,7 @@ function buildTree(tokens: Token[]): DomNode[] {
         stack.length > 1 &&
         ((t.name === 'li' && top().tag === 'li') || (BLOCKISH.has(t.name) && top().tag === 'p'))
       ) {
-        stack.pop()
+        pop()
       }
       const el: Extract<DomNode, { type: 'element' }> = {
         type: 'element',
@@ -165,16 +176,17 @@ function buildTree(tokens: Token[]): DomNode[] {
         children: [],
       }
       top().children.push(el)
-      if (!t.self) stack.push(el)
+      if (!t.self) {
+        const indices = open.get(t.name)
+        if (indices) indices.push(stack.length)
+        else open.set(t.name, [stack.length])
+        stack.push(el)
+      }
       continue
     }
     // end tag: close down to the nearest matching open element, if any.
-    for (let j = stack.length - 1; j >= 1; j--) {
-      if (stack[j]!.tag === t.name) {
-        stack.length = j
-        break
-      }
-    }
+    const index = open.get(t.name)?.at(-1)
+    if (index !== undefined) while (stack.length > index) pop()
   }
   return root.children
 }
@@ -254,15 +266,25 @@ function textToInline(raw: string): RichInline[] {
   return text ? [{ t: 'text', text }] : []
 }
 
-// Verbatim text content for <code>/<pre> (no whitespace collapse; <br> → newline).
-function rawText(nodes: DomNode[]): string {
-  let out = ''
-  for (const n of nodes) {
-    if (n.type === 'text') out += decodeEntities(n.text)
-    else if (n.tag === 'br') out += '\n'
-    else if (!HARD_DROP.has(n.tag)) out += rawText(n.children)
+// Unwrap selected elements in document order without using the call stack for HTML nesting.
+function* unwrap(nodes: DomNode[], shouldUnwrap: (tag: string) => boolean): Generator<DomNode> {
+  const stack = [nodes.values()]
+  while (stack.length) {
+    const next = stack.at(-1)!.next()
+    if (next.done) stack.pop()
+    else if (next.value.type === 'element' && shouldUnwrap(next.value.tag)) stack.push(next.value.children.values())
+    else yield next.value
   }
-  return out
+}
+
+// Verbatim text content for <code>/<pre> (no whitespace collapse, <br> becomes a newline).
+function rawText(nodes: DomNode[]): string {
+  const out: string[] = []
+  for (const n of unwrap(nodes, (tag) => tag !== 'br' && !HARD_DROP.has(tag))) {
+    if (n.type === 'text') out.push(decodeEntities(n.text))
+    else if (n.tag === 'br') out.push('\n')
+  }
+  return out.join('')
 }
 
 function mapInline(nodes: DomNode[], depth: number, anchor?: MentionAnchor): RichInline[] {
@@ -325,41 +347,37 @@ function mapBlocks(nodes: DomNode[], depth: number, anchor?: MentionAnchor): Ric
     inlineRun = []
   }
 
-  const process = (list: DomNode[]): void => {
-    for (const n of list) {
-      if (n.type === 'text') {
-        if (n.text.trim() !== '') inlineRun.push(...textToInline(n.text))
-        continue
-      }
-      const tag = n.tag
-      if (HARD_DROP.has(tag)) continue
-      if (tag === 'p') {
-        flush()
-        const children = mapInline(n.children, depth + 1, anchor)
-        if (!isInlineEmpty(children)) blocks.push({ t: 'p', children })
-      } else if (tag === 'ul' || tag === 'ol') {
-        flush()
-        const list2 = mapList(n, tag, depth + 1, anchor)
-        if (list2) blocks.push(list2)
-      } else if (tag === 'blockquote') {
-        flush()
-        const inner = mapBlocks(n.children, depth + 1, anchor)
-        if (inner.length) blocks.push({ t: 'quote', children: inner })
-      } else if (tag === 'pre') {
-        flush()
-        const text = rawText(n.children).replace(/\n$/, '')
-        const lang = codeLang(n)
-        if (text) blocks.push(lang ? { t: 'codeblock', text, lang } : { t: 'codeblock', text })
-      } else if (INLINE_TAGS.has(tag)) {
-        inlineRun.push(...mapInline([n], depth + 1, anchor))
-      } else {
-        // Unknown block-ish wrapper (div, section, h1…): unwrap, keeping inline grouping.
-        process(n.children)
-      }
+  const wrappers = (tag: string) => !HARD_DROP.has(tag) && !INLINE_TAGS.has(tag) &&
+    tag !== 'p' && tag !== 'ul' && tag !== 'ol' && tag !== 'blockquote' && tag !== 'pre'
+  for (const n of unwrap(nodes, wrappers)) {
+    if (n.type === 'text') {
+      if (n.text.trim() !== '') inlineRun.push(...textToInline(n.text))
+      continue
+    }
+    const tag = n.tag
+    if (HARD_DROP.has(tag)) continue
+    if (tag === 'p') {
+      flush()
+      const children = mapInline(n.children, depth + 1, anchor)
+      if (!isInlineEmpty(children)) blocks.push({ t: 'p', children })
+    } else if (tag === 'ul' || tag === 'ol') {
+      flush()
+      const list2 = mapList(n, tag, depth + 1, anchor)
+      if (list2) blocks.push(list2)
+    } else if (tag === 'blockquote') {
+      flush()
+      const inner = mapBlocks(n.children, depth + 1, anchor)
+      if (inner.length) blocks.push({ t: 'quote', children: inner })
+    } else if (tag === 'pre') {
+      flush()
+      const text = rawText(n.children).replace(/\n$/, '')
+      const lang = codeLang(n)
+      if (text) blocks.push(lang ? { t: 'codeblock', text, lang } : { t: 'codeblock', text })
+    } else if (INLINE_TAGS.has(tag)) {
+      inlineRun.push(...mapInline([n], depth + 1, anchor))
     }
   }
 
-  process(nodes)
   flush()
   return blocks
 }
@@ -527,7 +545,7 @@ export function stripReplyFallback(body: string): string {
 // `{ body }` — byte-for-byte the prior plain-text contract. With `rich`, returns the plain fallback
 // (`body`, NEVER omitted — PLANO §6 "plain fallback obrigatório") PLUS the sanitized HTML in
 // `formatted_body` with `format: org.matrix.custom.html`. The serializer NEVER emits only
-// formatted_body. These three protocol literals are named ONLY in this module.
+// formatted_body. This module owns the HTML format identifier.
 export function richTextContent(
   text: string,
   rich?: RichDoc,

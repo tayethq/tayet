@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { CHANNEL_CREATE_MAX_MEMBERS, GROUP_MAX_OTHERS } from '@tayet/client'
+import { NameInUseError } from '@tayet/client'
 import type { NewChannel, Presence, User, UserId } from '@tayet/client'
 import { Avatar, Button, Dialog, Field, ScreenHeader, Segmented } from '../primitives'
 import { AgentAvatar, agentColorOf } from './AgentAvatar'
@@ -90,7 +91,7 @@ export function NewConversationDialog({
   const loadedContacts = useRef(false)
 
   const [submitting, setSubmitting] = useState(false)
-  const [submitError, setSubmitError] = useState(false)
+  const [submitError, setSubmitError] = useState<'inUse' | 'failed'>()
   // N2: the lock, its cap and whether the surface is still mounted (a late settle touches nothing then).
   const [locked, setLocked] = useState(false)
   const lockTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
@@ -154,7 +155,7 @@ export function NewConversationDialog({
   function switchMode(next: Mode) {
     setMode(next)
     setFilter('')
-    setSubmitError(false)
+    setSubmitError(undefined)
   }
 
   // PLANO-CAPACIDADE §8.5 (BG2, BG6): a channel is created with at most CHANNEL_CREATE_MAX_MEMBERS people; past
@@ -183,7 +184,7 @@ export function NewConversationDialog({
           ? current
           : [...current, user],
     )
-    setSubmitError(false)
+    setSubmitError(undefined)
   }
 
   const matches = matchesName(filter)
@@ -199,7 +200,7 @@ export function NewConversationDialog({
     e.preventDefault()
     if (!canSubmit) return
     setSubmitting(true)
-    setSubmitError(false)
+    setSubmitError(undefined)
     lock(true)
     // Closed past the cap, the surface is gone: a late success must not select (F4).
     const wanted = () => mounted.current
@@ -218,11 +219,11 @@ export function NewConversationDialog({
       // Closed past the cap: nothing to close again, no state to write.
       if (!mounted.current) return
       lock(false)
-      onClose() // await-and-close: success closes; useChat selects the room on its channel.added.
-    } catch {
+      onClose() // useChat selects once the room is in the store.
+    } catch (error) {
       if (!mounted.current) return
       lock(false)
-      setSubmitError(true) // inline error; the dialog stays open, the pick intact, nothing inserted.
+      setSubmitError(mode === 'channel' && error instanceof NameInUseError ? 'inUse' : 'failed')
       setSubmitting(false)
     }
   }
@@ -291,23 +292,26 @@ export function NewConversationDialog({
         <div className={mode === 'dm' ? 'compose-dialog__fields compose-dialog__fields--dm' : 'compose-dialog__fields'}>
           {mode === 'channel' ? (
             <>
-              <Field label={t('newConversation.name')} htmlFor="compose-name">
-                <div className="compose-dialog__name">
-                  <span className="compose-dialog__name-mark" aria-hidden="true">
-                    {GLYPH.hash}
-                  </span>
-                  <input
-                    id="compose-name"
-                    ref={nameRef}
-                    className="compose-dialog__name-input"
-                    value={name}
-                    aria-invalid={trimmedName.length === 0}
-                    onChange={(e) => {
-                      setName(e.target.value)
-                      setSubmitError(false)
-                    }}
-                  />
-                </div>
+              <Field label={t('newConversation.name')} htmlFor="compose-name" error={submitError === 'inUse' ? t('names.inUse') : undefined}>
+                {({ describedBy, invalid }) => (
+                  <div className="compose-dialog__name">
+                    <span className="compose-dialog__name-mark" aria-hidden="true">
+                      {GLYPH.hash}
+                    </span>
+                    <input
+                      id="compose-name"
+                      ref={nameRef}
+                      className="compose-dialog__name-input"
+                      value={name}
+                      aria-invalid={invalid || trimmedName.length === 0}
+                      aria-describedby={describedBy}
+                      onChange={(e) => {
+                        setName(e.target.value)
+                        setSubmitError(undefined)
+                      }}
+                    />
+                  </div>
+                )}
               </Field>
 
               <Field
@@ -318,7 +322,7 @@ export function NewConversationDialog({
                   placeholder: t('newConversation.topicPlaceholder'),
                   onChange: (e) => {
                     setTopic(e.target.value)
-                    setSubmitError(false)
+                    setSubmitError(undefined)
                   },
                 }}
               />
@@ -428,7 +432,7 @@ export function NewConversationDialog({
             </>
           )}
 
-          {submitError && (
+          {submitError === 'failed' && (
             <p className="compose-dialog__error" role="alert">
               {t('newConversation.failed')}
             </p>

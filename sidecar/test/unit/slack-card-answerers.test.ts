@@ -44,7 +44,7 @@ const post = async (args: Record<string, unknown>): Promise<Record<string, unkno
 const update = (ts: string, args: Record<string, unknown>) => call(h.client(), 'chat.update', { channel: GENERAL.id, ts, ...args })
 const requests = () => approvals.calls.filter((c) => c.op === 'request')
 const closes = () => approvals.calls.filter((c) => c.op === 'close')
-const checks = () => approvals.calls.filter((c) => c.op === 'checkAnswerers')
+const checks = () => approvals.calls.filter((c) => c.op === 'prepare')
 const edits = () => h.world.calls.filter((c) => c.op === 'edit')
 const posts = () => h.world.calls.filter((c) => c.op === 'post')
 const stateOf = async (ts: string) => (await approvals.state(GENERAL.id, ts)).approval
@@ -159,8 +159,9 @@ describe('chat.update on a card with a list', () => {
     expect(idLeaks(res)).toEqual([])
     expect(requests()).toHaveLength(2)
     expect(requests()[1]).toMatchObject({ text: 'Publicar agora?', answerers: [ALICE.id, BOB.id] })
-    expect(approvals.calls.map((c) => c.op)).toEqual(['request', 'checkAnswerers', 'close', 'request'])
-    expect(checks()).toEqual([{ op: 'checkAnswerers', conversation: GENERAL.id, answerers: [ALICE.id, BOB.id] }])
+    expect(approvals.calls.map((c) => c.op)).toEqual(['request', 'prepare', 'close', 'request'])
+    // The whole request is checked, in the place of the card it takes.
+    expect(checks()).toEqual([{ op: 'prepare', conversation: GENERAL.id, text: 'Publicar agora?', options: [{ id: 'ok', label: 'Ok' }, { id: 'cancel', label: 'Cancelar' }], answerers: [ALICE.id, BOB.id], inPlaceOf: ts }])
   })
 
   it('an approval metadata with an empty list (or no list) inherits, as a call without metadata', async () => {

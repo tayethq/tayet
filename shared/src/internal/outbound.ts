@@ -1,6 +1,7 @@
 import { RelationType } from 'matrix-js-sdk'
-import type { ApprovalOption, FormField, FormValues, RichDoc, UserId } from '../domain'
+import type { ApprovalOption, CardBlock, FormField, FormValues, RichDoc, UserId } from '../domain'
 import type { MentionMark } from './mentions'
+import { cardBlocksWire } from './card'
 import { richTextContent } from './rich-text'
 import { userIdToRaw } from './protocol-ids'
 import type { MatrixMsgtype } from './msgtype'
@@ -15,6 +16,8 @@ import {
   FORM_RESULT_MSGTYPE,
   FORM_SUBMISSION_BLOCK,
   FORM_SUBMISSION_MSGTYPE,
+  CARD_BLOCK,
+  CARD_MSGTYPE,
   APPROVAL_BLOCK,
   APPROVAL_MSGTYPE,
   APPROVAL_RESPONSE_BLOCK,
@@ -131,6 +134,32 @@ export function buildEditContent(text: string, rich: RichDoc | undefined, target
   }
 }
 
+// A structured card carries a plain fallback, with rich text in the blocks.
+export function buildCardContent(
+  text: string,
+  blocks: readonly CardBlock[],
+  { mentions, mark, thread }: { mentions?: readonly UserId[]; mark?: readonly MentionMark[]; thread?: string } = {},
+) {
+  return {
+    msgtype: CARD_MSGTYPE,
+    body: text,
+    [CARD_BLOCK]: { blocks: cardBlocksWire(blocks, { anchors: !!mark?.length }) },
+    ...(mark !== undefined && { [MENTIONS_MARKER]: mark }),
+    ...(mentions?.length && { 'm.mentions': { user_ids: mentions.map(userIdToRaw) } }),
+    ...(thread !== undefined && { 'm.relates_to': { rel_type: RelationType.Thread, event_id: thread } }),
+  }
+}
+
+export function buildCardEditContent(text: string, blocks: readonly CardBlock[], targetEventId: string) {
+  return {
+    msgtype: CARD_MSGTYPE,
+    body: `* ${text}`,
+    'm.new_content': buildCardContent(text, blocks),
+    'm.relates_to': { rel_type: RelationType.Replace, event_id: targetEventId },
+    'm.mentions': {},
+  }
+}
+
 // Reaction content: an m.annotation relation keyed by the emoji. The return type keeps the enum member
 // narrow, so the gateway passes it to sendEvent(EventType.Reaction, …) without a cast.
 export function buildReactionContent(
@@ -172,13 +201,19 @@ export function buildApprovalContent(
   thread?: string,
   needed?: number,
   answerers?: readonly UserId[],
+  blocks?: readonly CardBlock[],
 ) {
-  const fragment = richTextContent(text, rich)
+  const fragment = richTextContent(text, blocks === undefined ? rich : undefined)
   const mentionsFragment = mentions?.length ? { 'm.mentions': { user_ids: mentions.map(userIdToRaw) } } : undefined
   return {
     msgtype: APPROVAL_MSGTYPE,
     ...fragment,
-    [APPROVAL_BLOCK]: { options: approvalOptionsOf(options), ...(needed !== undefined && { needed }), ...answerersOf(answerers) },
+    [APPROVAL_BLOCK]: {
+      options: approvalOptionsOf(options),
+      ...(needed !== undefined && { needed }),
+      ...answerersOf(answerers),
+      ...(blocks !== undefined && { blocks: cardBlocksWire(blocks) }),
+    },
     ...mentionsFragment,
     ...(thread !== undefined && { 'm.relates_to': { rel_type: RelationType.Thread, event_id: thread } }),
   }
@@ -197,8 +232,9 @@ export function buildApprovalEditContent(
   targetEventId: string,
   needed?: number,
   answerers?: readonly UserId[],
+  blocks?: readonly CardBlock[],
 ) {
-  const fragment = richTextContent(text, rich)
+  const fragment = richTextContent(text, blocks === undefined ? rich : undefined)
   return {
     msgtype: APPROVAL_MSGTYPE,
     body: `* ${fragment.body}`,
@@ -209,6 +245,7 @@ export function buildApprovalEditContent(
         options: approvalOptionsOf(options),
         ...(needed !== undefined && { needed }),
         ...answerersOf(answerers),
+        ...(blocks !== undefined && { blocks: cardBlocksWire(blocks) }),
         ...(closed && { closed: true }),
       },
     },

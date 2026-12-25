@@ -78,7 +78,7 @@ describe.skipIf(!SYNAPSE)('ACL channel count from the server — DM × public ch
   const bEvents: DomainEvent[] = []
 
   beforeAll(async () => {
-    const [a, b] = await freshUsers(['cca', 'ccb'])
+    const [a, b] = await freshUsers(['cca', 'ccb'], { oidc: ['cca'] })
     aId = await whoami(a.token)
     bId = (await whoami(b.token)) as unknown as UserId
     bName = b.name

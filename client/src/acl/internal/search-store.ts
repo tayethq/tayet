@@ -36,6 +36,7 @@ export interface SearchCursor {
   roomId: string
   token?: string
   done: boolean
+  rev?: number
 }
 
 export interface SearchStore {

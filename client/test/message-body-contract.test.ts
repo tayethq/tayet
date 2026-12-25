@@ -53,6 +53,7 @@ function exhaustive(body: MessageBody): string {
   switch (body.kind) {
     case 'text':
       return body.text
+    case 'card':
     case 'approval':
       return body.text
     case 'image':
@@ -87,4 +88,9 @@ it('keeps voice optional and limits it to a numeric duration', () => {
   expect(exactVoice).toBe(true)
   expect(file).not.toHaveProperty('voice')
   expect(voice.voice?.durationMs).toBe(3000)
+})
+
+it('admits a card with a fallback and optional validated blocks', () => {
+  const body: MessageBody = { kind: 'card', text: 'Summary', blocks: [{ kind: 'header', text: 'Title' }] }
+  expect(exhaustive(body)).toBe('Summary')
 })

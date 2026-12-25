@@ -20,7 +20,7 @@ export async function openRowMenu(page: Page, row: Locator, name: string): Promi
 }
 
 // Keep the touch down until the sheet opens. Bring the target into view before reading its coordinates.
-async function touch(page: Page, target: Locator, opened: Locator): Promise<void> {
+export async function holdTouch(page: Page, target: Locator, opened: Locator): Promise<void> {
   await target.scrollIntoViewIfNeeded()
   const box = await target.boundingBox()
   if (!box) throw new Error('the press target has no touch coordinates')
@@ -40,7 +40,7 @@ async function touch(page: Page, target: Locator, opened: Locator): Promise<void
 
 export async function longPress(page: Page, row: Locator, name: string): Promise<Locator> {
   const opened = sheet(page, name)
-  await touch(page, row, opened)
+  await holdTouch(page, row, opened)
   return opened
 }
 
@@ -53,6 +53,6 @@ export const sectionSheet = (page: Page, name: string): Locator =>
 
 export async function longPressSection(page: Page, label: Locator, name: string): Promise<Locator> {
   const opened = sectionSheet(page, name)
-  await touch(page, label, opened)
+  await holdTouch(page, label, opened)
   return opened
 }

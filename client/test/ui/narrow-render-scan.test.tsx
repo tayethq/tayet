@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { structuredBodies } from '../support/card-blocks'
 import { describe, it, expect, afterEach, vi } from 'vitest'
 import { render, cleanup, fireEvent, act, within } from '@testing-library/react'
 import { Workspace } from '../../src/ui/components/Workspace'
@@ -92,6 +93,19 @@ const front = (container: HTMLElement) => container.querySelector('.workspace')!
 const covered = (el: Element | null) => el?.hasAttribute('data-stack-covered') && el.hasAttribute('inert')
 
 describe('narrow render-scan (P1 on screen)', () => {
+  it('renders the blocks of a card and an approval without protocol shapes', () => {
+    const messages = structuredBodies.map((body, index) => ({
+      ...root, id: mid(`$card${index}:tayet.local`), author: agent.id, body,
+    }))
+    const { container } = mount({ selectedChannelId: ENG.id, messages })
+    expect(container.querySelectorAll('.card__container-content')).toHaveLength(2)
+    expect(container.querySelectorAll('.card__fields')).toHaveLength(2)
+    expect(container.querySelectorAll('.card__context')).toHaveLength(2)
+    expect(container.querySelectorAll('[role="note"]')).toHaveLength(2)
+    expect(container.querySelector('.approval__slot--blocks')).toBeTruthy()
+    expect(findProtocolLeaksInText(container.innerHTML)).toEqual([])
+  })
+
   it('the list on screen: nothing selected, the others covered, connection strip, no protocol shape', () => {
     const { container } = mount()
     expect(front(container)).toBe('list')
@@ -246,7 +260,7 @@ describe('narrow render-scan (P1 on screen)', () => {
       variant === 'thumbnail'
         ? Promise.resolve({ url: 'blob:tayet/thumb', release: () => {} })
         : new Promise<ResolvedMedia>((ok, fail) => settle.push({ resolve: ok, reject: fail }))
-    const { container, getByRole, findByRole } = render(
+    const { container, getByRole, getByText, findByRole } = render(
       <MediaProvider resolve={resolve}>
         <Workspace narrow channels={channels} selectedChannelId={ENG.id} messages={[file, image]} usersById={usersById} connection="connected" onSelectChannel={() => {}} onSend={() => {}} />
       </MediaProvider>,
@@ -258,10 +272,12 @@ describe('narrow render-scan (P1 on screen)', () => {
     // The file at rest, then downloading, then failed.
     scan()
     fireEvent.click(getByRole('link', { name: /nota\.pdf/ }))
-    expect(container.querySelector('.message__file-state--loading')).not.toBeNull()
+    const row = within(getByText('nota.pdf').closest<HTMLElement>('.message')!)
+    expect(row.getByRole('status').textContent).toBe(copy.timeline.downloading)
     scan()
     await act(async () => settle[0]!.reject(new Error('media fetch failed: M_UNKNOWN_TOKEN')))
-    expect(container.querySelector('.message__file-state--failed .message__retry')).not.toBeNull()
+    expect(row.getByRole('alert').textContent).toBe(copy.timeline.downloadFailed)
+    expect(row.getByRole('button', { name: copy.timeline.retry }).title).toBe(copy.timeline.retry)
     scan()
     // The image screen: loading, failed, then ready after the retry.
     fireEvent.click(await findByRole('button', { name: /foto\.png/ }))

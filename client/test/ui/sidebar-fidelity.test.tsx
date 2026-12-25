@@ -113,6 +113,15 @@ describe('organization mark (workspace.md §38 items 2–3; K2)', () => {
   })
 })
 
+describe('brand block height (header line)', () => {
+  it('takes the shared header height token, with no vertical padding', () => {
+    const r = rule('.sidebar__brand')
+    expect(r).toContain('min-height: var(--density-header-height)')
+    expect(r).toContain('padding: 0 var(--space-12)')
+    expect(r).toContain('flex: none')
+  })
+})
+
 describe('brand block (workspace.md §13 items 1–2)', () => {
   it('is the tile and the h1, with no action and no chevron', () => {
     const { container, getByRole } = shell('connected')

@@ -29,7 +29,7 @@ describe.skipIf(!UP)('resolveNotificationTarget: ACL ↔ real stack (ADR-117 dec
   })
 
   it('a conversation of the session resolves, with the thread reply; another person\'s room does not', async () => {
-    const [a, b] = await freshUsers(['nta', 'ntb'])
+    const [a, b] = await freshUsers(['nta', 'ntb'], { oidc: ['nta'] })
     const mxidB = await whoami(b.token)
     const alice = session()
     const bob = session()
@@ -41,7 +41,7 @@ describe.skipIf(!UP)('resolveNotificationTarget: ACL ↔ real stack (ADR-117 dec
     })
     const dm = await alice.openDirectMessage(mxidB as UserId)
     await until('B is in the DM', channelOf(bob, dm))
-    const solo = await alice.createChannel({ name: 'Not for bob', kind: 'private' })
+    const solo = await alice.createChannel({ name: `Not for bob ${a.name}`, kind: 'private' })
 
     expect(await bob.resolveNotificationTarget({ conversation: String(dm) })).toEqual({ channel: dm })
 

@@ -6,7 +6,13 @@ export type MarkedMessage = ApiMessage & {
   groupMention?: true
   mentionsKey?: true
   slackPersons?: SlackPersonMark[]
+  // A card, or an approval request stored with blocks, whose blocks cannot be read: `text` is its fallback.
+  blocksUnread?: true
 }
+
+// Whether `text` is only the fallback of a structured content, with its blocks beside it or unreadable.
+export const isFallbackText = (message: ApiMessage): boolean =>
+  message.blocks !== undefined || (Object.hasOwn(message, 'blocksUnread') && (message as MarkedMessage).blocksUnread === true)
 
 export function slackMentionMode(message: ApiMessage): boolean | readonly SlackPersonMark[] {
   const marked = message as MarkedMessage
@@ -15,7 +21,7 @@ export function slackMentionMode(message: ApiMessage): boolean | readonly SlackP
     : hasGroupMention(message)
 }
 
-const INTERNAL_KEYS = ['groupMention', 'mentionsKey', 'slackPersons']
+const INTERNAL_KEYS = ['groupMention', 'mentionsKey', 'slackPersons', 'blocksUnread']
 
 export function hasGroupMention(message: ApiMessage): boolean {
   return Object.hasOwn(message, 'groupMention') && (message as MarkedMessage).groupMention === true

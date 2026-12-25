@@ -8,7 +8,7 @@ import { AGENTS, AWAITING, CONNECTION, MANAGE } from './support/labels'
 import { closeAdmin, openAdmin } from './support/admin'
 import { signIn } from './support/login'
 import { addMember, closePicker, createChannel, deleteSharedRooms, openManage } from './support/rooms'
-import { channelRow, conversations } from './support/workspace'
+import { captureHeaderLine, channelRow, conversations, expectHeaderLine, startDm } from './support/workspace'
 
 // Phone project (ADR-114, Proposto; PLANO-MOBILE §0.23 and §8.26): the connection state on opening and without a
 // network. The screen subscribes to the stream after connect resolves, so before ADR-114 the strip stayed on screen
@@ -23,7 +23,7 @@ test.use({ trace: 'off', video: 'off', screenshot: 'off' })
 
 const suffix = Math.random().toString(36).slice(2, 8)
 const NAME = `Conexão ${suffix}`
-const CHANNEL = `conexao-${suffix}`
+const CHANNEL = `conexao-canal-${suffix}`
 const SEEN_MS = 60_000
 // ADR-114: with the connection good on opening, the strip is gone 3 s after the list is on screen; the browser's
 // offline signal puts it up within 3 s.
@@ -97,6 +97,12 @@ class Agent {
     return Object.entries(body.rooms?.invite ?? {}).find(([, r]) =>
       r.invite_state?.events?.some((e) => e.type === 'm.room.name' && e.content?.name === name),
     )?.[0]
+  }
+  // The rooms the agent is invited to and has not joined (a direct conversation has no name to look for).
+  async invitedRooms(): Promise<string[]> {
+    const filter = { room: { timeline: { limit: 1 } }, account_data: { not_types: [`nonce.${Math.random().toString(36).slice(2)}`] } }
+    const body = await this.call<{ rooms?: { invite?: Record<string, unknown> } }>(`v3/sync?timeout=0&filter=${encodeURIComponent(JSON.stringify(filter))}`)
+    return Object.keys(body.rooms?.invite ?? {})
   }
   async join(room: string): Promise<void> {
     await this.call(`v3/join/${encodeURIComponent(room)}`, 'POST', {})
@@ -267,12 +273,31 @@ test('the phone: no strip after a reload; offline on the list, in the conversati
 test("the wide window: no sidebar line after a reload; offline within 3 s; back online", async () => {
   test.setTimeout(180_000)
 
+  await test.step('0. header line: a channel without a topic, then the agent’s direct conversation, share the bottom line of the organization’s block', async () => {
+    await channelRow(cris, CHANNEL).click()
+    await expect(cris.locator('.channel-header__name')).toContainText(CHANNEL)
+    await expectHeaderLine(cris)
+    await captureHeaderLine(cris, 'channel')
+    // cris opens the agent's DM; the agent joins through its own invites; the header shows the operator.
+    await startDm(cris, NAME, { agent: true })
+    await poll(async () => (await agent.invitedRooms())[0], 'the DM invite reaches the agent').then((dm) => agent.join(dm))
+    await expect(cris.locator('.channel-header [data-agent-operator]')).toBeVisible({ timeout: SEEN_MS })
+    await expectHeaderLine(cris)
+    await captureHeaderLine(cris, 'dm-agent')
+    // Back to the channel, so the steps after this one start as before.
+    await channelRow(cris, CHANNEL).click()
+    await expect(cris.locator('.channel-header__name')).toContainText(CHANNEL)
+  })
+
   await test.step('1. reload with the session valid: 3 s after the list is on screen, no connection line', async () => {
     await cris.reload()
     await expect(channelRow(cris, CHANNEL)).toBeVisible({ timeout: SEEN_MS })
     const ms = await measure('wide open → line gone', gone(list(cris)))
     expect(ms, 'the sidebar line after the list is on screen').toBeLessThanOrEqual(OPEN_MS)
     await expect(connectionIn(list(cris))).toHaveCount(0)
+    // The reload drops the selection: pick the channel again while online, so the offline cut below stays short.
+    await channelRow(cris, CHANNEL).click()
+    await expect(cris.locator('.channel-header__name')).toContainText(CHANNEL)
   })
 
   await test.step('2. offline: the line says so within 3 s', async () => {
@@ -284,6 +309,8 @@ test("the wide window: no sidebar line after a reload; offline within 3 s; back 
     const ms = await measure('wide offline → line', showsOffline(list(cris)))
     expect(ms, 'the offline line').toBeLessThanOrEqual(OFFLINE_MS)
     await expect(connectionIn(list(cris))).toHaveText(CONNECTION.offline)
+    // header-line: one read right after the line shows, with the connection line under the organization's name.
+    await expectHeaderLine(cris, { once: true })
   })
 
   await test.step('3. back online: the line goes', async () => {

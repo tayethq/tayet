@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '@playwright/test'
 import { IPHONE_SAFARI_UA, IRA } from './fixtures/users'
+import { saveProfile } from './support/account'
 import { signIn } from './support/login'
 import { conversations } from './support/workspace'
 import { expectNoProtocolLeak } from './support/assertions'
@@ -8,7 +9,7 @@ import { ACCOUNT, ACCOUNT_PHONE, APP, DATA_EXPORT, PROFILE_EDITOR } from './supp
 
 // Phone project (PLANO-MOBILE M7, account-access.md §13.2, edit-profile.md §9): "Sua conta" as screens of the
 // stack. ira walks it level by level with the system's back, opens the reset and cancels (it never resets),
-// saves a nickname and puts the old one back; with the iPhone Safari's user agent, the install row and sheet.
+// saves a nickname; with the iPhone Safari's user agent, the install row and sheet.
 
 const depth = (page: Page) => page.evaluate(() => (history.state as { depth?: number } | null)?.depth ?? 0)
 const region = (page: Page, name: string) => page.getByRole('region', { name, exact: true })
@@ -22,7 +23,7 @@ async function openAccount(page: Page) {
 }
 
 test('account, accesses, reset and back, level by level; the nickname saves', async ({ page }) => {
-  test.setTimeout(150_000)
+  test.setTimeout(240_000)
   const ledger = new ConsoleLedger('ira', [...FIRST_LOGIN_404, ...recognizedSet404(1)])
   ledger.watch(page, 'ira')
   await signIn(page, IRA)
@@ -77,18 +78,11 @@ test('account, accesses, reset and back, level by level; the nickname saves', as
   const nickname = editor.getByLabel(PROFILE_EDITOR.nickname, { exact: true })
   await expect(nickname).toBeVisible()
   await expect.poll(() => depth(page)).toBe(2)
-  const before = await nickname.inputValue()
   const save = editor.getByRole('button', { name: PROFILE_EDITOR.save, exact: true })
   await expect(save).toBeDisabled()
-  const saved = editor.getByRole('status').filter({ hasText: PROFILE_EDITOR.saved })
   await nickname.fill(`Ira ${Date.now()}`)
-  await save.click()
-  await expect(saved).toBeVisible()
+  await saveProfile(editor)
   await expectNoProtocolLeak(page)
-  // The profile persists across local runs: put back what was found.
-  await nickname.fill(before)
-  await save.click()
-  await expect(saved).toBeVisible()
 
   await page.goBack()
   await expect(editor).toHaveCount(0)

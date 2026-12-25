@@ -18,10 +18,8 @@
 import type { ApiConversation, ApiMessage } from '../contract'
 import { PAGE_MAX, ReadError } from '../../core/read'
 import { parseTs } from '../ids'
-import { slackMentionMode } from '../internal'
-import { cursorOf, offsetOf, slackConversation, slackMessage, type MessageView } from './translate'
+import { cursorOf, offsetOf, slackConversation, slackMessage, slackTextOf, type MessageView } from './translate'
 import { nameOf } from './emoji'
-import { richToMrkdwn } from './mrkdwn'
 import { bool, int, required, SlackError, str, type SlackCtx, type SlackMethods } from './router'
 
 const TYPES = ['public_channel', 'private_channel', 'im', 'mpim'] as const
@@ -68,7 +66,7 @@ export const personName = (ctx: SlackCtx) => (id: string): string | undefined =>
 export async function viewOf(ctx: SlackCtx): Promise<MessageView> {
   const me = (await ctx.me()).id
   const person = personName(ctx)
-  return { me, text: (m) => richToMrkdwn(m.text, m.rich, m.mentions ?? [], { person }, slackMentionMode(m)), reaction: nameOf, base: ctx.baseUrl() }
+  return { me, text: (m) => slackTextOf(m, person), reaction: nameOf, base: ctx.baseUrl() }
 }
 
 const boundsOf = (args: Record<string, unknown>) => {

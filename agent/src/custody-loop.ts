@@ -1,28 +1,30 @@
-// O coração do agente (F5 + F7 opção C): loop export-diff. A FONTE de sessões pendentes
-// é o próprio crypto store (`exportRoomKeysAsJson`) — que persiste (F4), logo o diff
-// sobrevive a restart sem estado auxiliar. Cada tick:
+// The heart of the agent: an export-diff loop. The SOURCE of pending sessions is the crypto
+// store itself (`exportRoomKeysAsJson`), which persists, so the diff survives a restart
+// without auxiliary state. Each tick:
 //
-//   export → para cada sessão ainda não tratada:
-//     · índice inicial > 0 ou indecodificável → PULA com sinal (sessão recebida
-//       mid-ratchet — sala anterior à entrada do cofre, ADR-057 dec. 2: a cobertura
-//       começa na primeira sessão pós-entrada);
-//     · primeiro evento da sessão ainda desconhecido → DEFERE o depósito e pede
-//       backfill (o snapshot de endereçados é o estado NO PRIMEIRO evento — sem ele
-//       não há o que snapshotar; depositar com estado corrente quebraria a opção C);
-//     · GET /context no primeiro evento → endereçados do NASCIMENTO → PUT no escrow.
-//       `exists` (200) é sucesso idempotente — a VERDADE é a idempotência do escrow;
-//       o set `deposited` local é otimização (perdê-lo só gera redepósitos exists).
-//     · falha de rede/5xx/escrow → retry com backoff exponencial, NUNCA descarta: a
-//       sessão fica pendente até o escrow aceitar;
-//     · sala inacessível (404/403 no /context, ou sala fora do alcance do SDK após o
-//       sync) → PULA com sinal `room-gone` (ADR-079): sem /context não há nascimento.
+//   export → for each session not handled yet:
+//     · initial index > 0 or undecodable → SKIPS with a signal (session received
+//       mid-ratchet: the room predates the custody account's entry, and coverage starts at
+//       the first session after that entry, because Megolm does not go backwards);
+//     · first event of the session still unknown → DEFERS the deposit and asks for a
+//       backfill (the addressed snapshot is the state AT THE FIRST event: without it there
+//       is nothing to snapshot, and depositing with the current state would address people
+//       who joined after the session was born);
+//     · GET /context at the first event → addressed set at BIRTH → PUT to the escrow.
+//       `exists` (200) is idempotent success: the TRUTH is the escrow's idempotency; the
+//       local `deposited` set is an optimization (losing it only causes `exists` redeposits).
+//     · network/5xx/escrow failure → retry with exponential backoff, NEVER discards: the
+//       session stays pending until the escrow accepts it;
+//     · inaccessible room (404/403 on /context, or room out of the SDK's reach after the
+//       sync) → SKIPS with the `room-gone` signal: without /context there is no birth.
 //
-// Puro de I/O por portas injetadas — as units provam o loop com fakes no idioma do repo.
+// Free of I/O through injected ports: the unit tests prove the loop with fakes, as elsewhere
+// in the repo.
 
 import { firstKnownIndexOf } from './megolm-index.ts'
 
-// Entry do exportRoomKeysAsJson (shape provado no spike C2). Campos extras da entry
-// (sender_key, m.shared_history, …) viajam intactos DENTRO de `session` no depósito.
+// Entry of exportRoomKeysAsJson (shape confirmed on a real export). Extra fields of the entry
+// (sender_key, m.shared_history, …) travel intact INSIDE `session` in the deposit.
 export interface SessionExportEntry {
   room_id: string
   session_id: string
@@ -30,8 +32,8 @@ export interface SessionExportEntry {
   [key: string]: unknown
 }
 
-// ADR-079 dec. 1: o wiring do `addressedAt` lança este erro quando o /context responde
-// 404/403 (sala purgada, cofre fora dela). Terminal para a sessão — nunca retry.
+// The `addressedAt` wiring throws this error when /context answers 404/403 (room purged,
+// custody account out of it). Terminal for the session, never a retry.
 export class RoomGoneError extends Error {
   readonly status: number
   constructor(message: string, status: number) {
@@ -43,20 +45,20 @@ export class RoomGoneError extends Error {
 
 export interface CustodyPorts {
   exportSessions(): Promise<SessionExportEntry[]>
-  // Primeiro evento CONHECIDO da sessão (menor origin_server_ts observado na timeline);
-  // null enquanto nenhum evento dela foi visto — o gatilho do deferral.
+  // First KNOWN event of the session (lowest origin_server_ts seen in the timeline); null
+  // while no event of it has been seen, which is what triggers the deferral.
   firstEventOf(roomId: string, sessionId: string): string | null
-  // Estado da sala NAQUELE evento (GET /context?limit=0) já reduzido a localparts.
+  // Room state AT THAT event (GET /context?limit=0), already reduced to localparts.
   addressedAt(roomId: string, eventId: string): Promise<string[]>
   deposit(entry: SessionExportEntry, addressed: string[]): Promise<'created' | 'exists'>
-  // Sinaliza ao dono da timeline que a sessão precisa de paginação para trás (catch-up).
+  // Tells the timeline's owner that the session needs backwards pagination (catch-up).
   needsBackfill(roomId: string, sessionId: string): void
-  // Sala desistida pela fila de joins (A6, PR-3.1): sem join não há /context nem
-  // snapshot — as sessões dela são irrecuperáveis POR DESENHO e saem da pendência
-  // como puladas, nunca como silêncio.
+  // Room the join queue gave up on: without a join there is no /context and no snapshot, so
+  // its sessions are unrecoverable BY DESIGN and leave the pending set as skipped, never as
+  // silence.
   roomDead(roomId: string): boolean
-  // ADR-079 dec. 2: a sala está ao alcance do SDK? `unknown` enquanto o sync não está
-  // saudável (ausência antes do sync não prova nada); `gone` = sem `join` nem `invite`.
+  // Is the room within the SDK's reach? `unknown` while the sync is not healthy (absence
+  // before the sync proves nothing); `gone` = neither `join` nor `invite`.
   roomAccess(roomId: string): 'member' | 'gone' | 'unknown'
   log(line: Record<string, unknown>): void
   now(): number
@@ -66,8 +68,9 @@ export interface CustodyState {
   deposited: Set<string>
   skipped: Set<string>
   failures: Map<string, { count: number; nextAttemptTs: number }>
-  // A2 (PR-3.1): first-seen por sessão pendente — alimenta o gauge `pending-sessions`.
-  // Em memória de propósito: restart re-observa e zera a idade (registrado no §8.5).
+  // First-seen per pending session: feeds the `pending-sessions` gauge. In memory on purpose:
+  // a restart observes again and resets the age, so the age is underestimated across restarts
+  // (the count is not).
   firstSeen: Map<string, number>
   lastGaugeTs: number
 }
@@ -84,13 +87,14 @@ export function newCustodyState(deposited: Iterable<string> = []): CustodyState 
 
 const BACKOFF_BASE_MS = 1_000
 const BACKOFF_MAX_MS = 60_000
-// A2: cadência do gauge de pendências. Zero pendências = silêncio (o gauge some).
+// Cadence of the pending gauge. Zero pending = silence (the gauge goes away).
 export const PENDING_GAUGE_INTERVAL_MS = 60_000
 
 export async function custodyTick(ports: CustodyPorts, state: CustodyState): Promise<void> {
   const skipRoomGone = (entry: SessionExportEntry, extra: Record<string, unknown> = {}): void => {
-    // ADR-079: sala inacessível — pulo terminal com sinal, no molde do `room-dead`. Em
-    // memória: um restart re-avalia e re-emite uma vez, por desenho (dec. 4).
+    // Inaccessible room: terminal skip with a signal, in the mold of `room-dead`. In memory: a
+    // restart re-evaluates and re-emits once, by design (the skip is idempotent and needs no
+    // new state on disk).
     state.skipped.add(entry.session_id)
     state.failures.delete(entry.session_id)
     ports.log({
@@ -109,8 +113,8 @@ export async function custodyTick(ports: CustodyPorts, state: CustodyState): Pro
     if (state.deposited.has(sessionId) || state.skipped.has(sessionId)) continue
 
     if (ports.roomDead(entry.room_id)) {
-      // A6: a sala nunca será joinada — sem /context não há snapshot de nascimento, e
-      // sala que todos abandonaram não terá mensagens novas. Pulo terminal com sinal.
+      // The room will never be joined: without /context there is no birth snapshot, and a room
+      // everyone abandoned will have no new messages. Terminal skip with a signal.
       state.skipped.add(sessionId)
       ports.log({
         evt: 'session-skipped',
@@ -140,8 +144,8 @@ export async function custodyTick(ports: CustodyPorts, state: CustodyState): Pro
 
     const firstEvent = ports.firstEventOf(entry.room_id, sessionId)
     if (firstEvent === null) {
-      // Sem primeiro evento E sem a sala no SDK pós-sync: o backfill não teria onde
-      // paginar — pendência muda para sempre (#254). Pula com sinal.
+      // No first event AND no room in the SDK after the sync: the backfill would have nowhere
+      // to paginate, leaving a session silently pending forever. Skips with a signal.
       if (ports.roomAccess(entry.room_id) === 'gone') {
         skipRoomGone(entry)
         continue
@@ -153,8 +157,8 @@ export async function custodyTick(ports: CustodyPorts, state: CustodyState): Pro
     try {
       const addressed = await ports.addressedAt(entry.room_id, firstEvent)
       if (addressed.length === 0) {
-        // Estado sem nenhum membro join/invite não é um nascimento válido — trata como
-        // falha transitória (retry), nunca como depósito vazio (o escrow o rejeitaria).
+        // A state with no join/invite member is not a valid birth: treated as a transient
+        // failure (retry), never as an empty deposit (the escrow would reject it).
         throw new Error('empty addressed set')
       }
       const outcome = await ports.deposit(entry, addressed)
@@ -187,10 +191,10 @@ export async function custodyTick(ports: CustodyPorts, state: CustodyState): Pro
     }
   }
 
-  // ── A2 (PR-3.1): gauge de pendências ─────────────────────────────────────────────
-  // Pendente = exportada, não-depositada, não-pulada. O sinal one-shot
-  // (`backfill-cutoff-reached`) sai uma vez e vira silêncio; o gauge re-emite a cada
-  // ~60 s ENQUANTO houver pendência — pendência permanente nunca fica muda (A2).
+  // ── Pending gauge ───────────────────────────────────────────────────────────────────────
+  // Pending = exported, not deposited, not skipped. The one-shot signal
+  // (`backfill-cutoff-reached`) goes out once and turns into silence; the gauge re-emits every
+  // ~60 s WHILE anything is pending, so a permanent pending session is never mute.
   const now = ports.now()
   const pending = entries.filter(
     (e) => !state.deposited.has(e.session_id) && !state.skipped.has(e.session_id),

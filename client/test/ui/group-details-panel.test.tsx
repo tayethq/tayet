@@ -4,6 +4,7 @@ import { useState } from 'react'
 import { render, cleanup, fireEvent, waitFor, within } from '@testing-library/react'
 import { Workspace } from '../../src/ui/components/Workspace'
 import { GroupDetailsPanel } from '../../src/ui/components/GroupDetailsPanel'
+import { NameInUseError } from '../../src/acl'
 import type { Channel, ChannelId, Presence, RosterEntry, User, UserId } from '../../src/acl'
 import { findProtocolLeaksInText } from '@tayet/shared/leak-scan'
 import { copy, fill } from '../support/copy'
@@ -90,6 +91,7 @@ describe('the management button in a group (workspace.md §22.1 item 4)', () => 
         managing={managing}
         members={roster()}
         channelAbilities={{ rename: true, editTopic: true, addPeople: true, removePeople: true, setRoles: true, setPosting: true, archive: true }}
+        onLoadUserProfile={async () => bruna}
         onManageChannel={setManaging}
         onCloseManage={() => setManaging(undefined)}
         onUpdateChannel={verb}
@@ -114,6 +116,22 @@ describe('the management button in a group (workspace.md §22.1 item 4)', () => 
     expect(queryByLabelText(copy.channel.name)).toBeNull()
     expect(queryByLabelText(copy.channel.topic)).toBeNull()
     expect(within(dialog).queryByRole('button', { name: copy.channel.archiveTitle })).toBeNull()
+  })
+
+  it('returns from the overlapping profile to its participant in the group details', async () => {
+    const ui = render(<Harness current={group} />)
+    fireEvent.click(ui.getByRole('button', { name: copy.group.details }))
+    const details = ui.getByRole('dialog', { name: copy.group.details })
+    const opener = within(details).getByRole('button', { name: fill(copy.channel.viewProfile, { name: bruna.displayName }) })
+    opener.focus()
+    fireEvent.click(opener)
+    const profile = await ui.findByRole('dialog', { name: fill(copy.profile.viewLabel, { name: bruna.displayName }) })
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    expect(profile.isConnected).toBe(false)
+    expect(details.isConnected).toBe(true)
+    await waitFor(() => expect(document.activeElement).toBe(opener))
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    expect(details.isConnected).toBe(false)
   })
 
   it('a channel still opens the channel panel', () => {
@@ -195,6 +213,23 @@ describe('convert (§10.1 item 4)', () => {
     return r
   }
 
+  it('keeps the wide confirm open on Escape during conversion and steps back after failure', async () => {
+    let reject!: (reason: Error) => void
+    const onConvertToChannel = () => new Promise<never>((_, fail) => { reject = fail })
+    const { ui } = open({ onConvertToChannel })
+    fireEvent.change(ui.getByLabelText(copy.group.convertName), { target: { value: 'lançamento' } })
+    const action = ui.getByRole('button', { name: copy.group.convert })
+    action.focus()
+    fireEvent.click(action)
+    const confirm = ui.getByRole('dialog', { name: copy.group.convert })
+    fireEvent.keyDown(confirm, { key: 'Escape' })
+    expect(ui.getByRole('dialog', { name: copy.group.convert })).toBe(confirm)
+    reject(new Error('request failed'))
+    await within(confirm).findByRole('alert')
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    expect(ui.getByRole('dialog', { name: copy.group.details })).toBe(confirm)
+  })
+
   it('the confirm: title, body, the name field, the primary action disabled without a name', () => {
     const { ui } = open()
     const dialog = ui.getByRole('dialog', { name: copy.group.convert })
@@ -231,6 +266,32 @@ describe('convert (§10.1 item 4)', () => {
     fireEvent.change(field, { target: { value: 'produto' } })
     fireEvent.keyDown(field, { key: 'Enter' })
     await waitFor(() => expect(props.onConvertToChannel).toHaveBeenCalledWith(group.id, 'produto'))
+  })
+
+  it('marks the conversion name and replaces a previous collision on retry', async () => {
+    const onConvertToChannel = vi.fn()
+      .mockRejectedValueOnce(new NameInUseError())
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockRejectedValueOnce(new NameInUseError())
+    const { ui, props } = open({ onConvertToChannel })
+    const input = ui.getByLabelText(copy.group.convertName)
+    const action = () => ui.getByRole('button', { name: copy.group.convert }) as HTMLButtonElement
+    fireEvent.change(input, { target: { value: 'produto' } })
+    fireEvent.click(action())
+    const alert = await ui.findByRole('alert')
+    expect(alert.textContent).toBe(copy.names.inUse)
+    expect(input.getAttribute('aria-invalid')).toBe('true')
+    expect(input.getAttribute('aria-describedby')).toBe(alert.id)
+    expect(ui.queryByText(copy.channel.failed)).toBeNull()
+    expect(action().disabled).toBe(false)
+    expect(props.onClose).not.toHaveBeenCalled()
+    fireEvent.click(action())
+    await ui.findByText(copy.channel.failed)
+    expect(ui.queryByText(copy.names.inUse)).toBeNull()
+    fireEvent.click(action())
+    await ui.findByText(copy.names.inUse)
+    fireEvent.change(input, { target: { value: 'different' } })
+    expect(ui.queryByRole('alert')).toBeNull()
   })
 
   it('an error keeps the confirm open with the inline error and the name', async () => {

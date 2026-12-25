@@ -49,6 +49,9 @@ device identifier and its key to the `whoami`, `identity`, `identity-reset` and 
 sends library diagnostics to stderr. Error lines carry the error's own text in `message`, which may
 name internal identifiers: it is diagnostics, kept for troubleshooting.
 
+`card-dropped` reports `removed`, `not-member` or `failed` when an edit is discarded. The line carries
+the reason alone, without a card id or its contents.
+
 ## Exit codes
 
 | Code | Meaning |
@@ -117,11 +120,14 @@ conversation.
 | `GET /v1/conversations/:id/members` | Members of a conversation. |
 | `GET /v1/conversations/:id/messages` | Messages, newest first (`limit`, `cursor`, `oldest`, `latest`, `inclusive`, `thread`). |
 | `POST /v1/conversations/:id/messages` | Post `{ text, thread?, replyTo?, mentions?, markdown? }`; waits for acceptance (up to 30 s). |
-| `PATCH /v1/conversations/:id/messages/:ts` · `DELETE …/:ts` | Edit (`{ text, markdown? }`) or remove one of the agent's own messages. On an approval card, PATCH changes only the request. |
-| `POST /v1/conversations/:id/approvals` | Ask for a decision: `{ text, options, needed?, answerers?, markdown?, thread?, mentions? }` (see below). Answers like a message POST, with `approval`. |
-| `POST /v1/conversations/:id/approvals/:ts/close` | Close one of the agent's cards (`{ text?, markdown? }`; without `text` the request stays). Closing a closed card changes nothing. May answer `answered` (see below). |
+| `PATCH /v1/conversations/:id/messages/:ts` · `DELETE …/:ts` | Edit (`{ text, markdown?, blocks? }`) or remove one of the agent's own messages. On an approval card, PATCH changes only the request; `blocks` is accepted only there (see [Blocks in an approval card](#blocks-in-an-approval-card)). |
+| `POST /v1/conversations/:id/approvals` | Ask for a decision: `{ text, blocks?, options, needed?, answerers?, markdown?, thread?, mentions? }` (see below; with `blocks`, `text` is optional). Answers like a message POST, with `approval`. |
+| `POST /v1/conversations/:id/approvals/:ts/close` | Close one of the agent's cards (`{ text?, blocks?, markdown? }`; without `text` and `blocks` the request stays). Closing a closed card changes nothing. May answer `answered` (see below). |
 | `GET /v1/conversations/:id/approvals/:ts` | The state of one of the agent's cards: `{ conversation, id, approval }`. |
 | `PUT /v1/conversations/:id/panel` · `DELETE …` · `GET …` | Write, clear or read the agent's pinned panel (see below). PUT and DELETE answer 202 when queued. |
+| `POST /v1/conversations/:id/cards` | Create a structured card (`{ blocks, text?, markdown?, thread?, mentions? }`). Returns the posted message with `blocks`. |
+| `PUT /v1/conversations/:id/cards/:ts` | Replace the agent’s card (`{ blocks, text?, markdown? }`). Returns 202 when queued. |
+| `GET /v1/conversations/:id/cards/:ts` | Read the agent’s card and its edit status (`{ message, pending }`). |
 | `PUT /v1/commands` · `DELETE …` · `GET …` | Declare, clear or read the agent's `/` commands, for every conversation it is in (see below). PUT and DELETE answer 202 when kept. |
 | `PUT /v1/conversations/:id/messages/:ts/reactions/:emoji` · `DELETE …` | Add or remove a reaction. |
 | `POST /v1/conversations/:id/files?name=&thread=` | Upload a file (the body is the bytes). |
@@ -165,6 +171,43 @@ a person had already answered (or answers up to the instant of the close), the c
 `approval.state: "answered"` and the answer, and **the `approval.answered` event has already gone out** —
 the card is closed either way. An answer that cannot be read yet keeps being watched after the close and is
 reported when it can be read. An answer after the close does not count (`closed`).
+
+#### Blocks in an approval card
+
+A request can carry the blocks of a [structured card](#structured-cards), drawn above the options, with the
+same types and limits. Send `blocks` in the POST:
+
+```json
+{ "blocks": [{ "type": "header", "text": "Deploy 42" }, { "type": "section", "text": "Changes **the database**" }], "markdown": true, "options": [{ "id": "approve", "label": "Approve" }] }
+```
+
+With `blocks`, `text` is optional and is the fallback: a client that cannot draw blocks shows only the text,
+so write a text that stands on its own. Without `text`, the agent generates one from the blocks. `markdown:
+true` formats the strings of the blocks; the top-level `text` is always plain then, and the answer carries
+`blocks` and no `rich`. `blocks: null` in the POST is a 400 `invalid_argument`.
+
+PATCH (`/v1/conversations/:id/messages/:ts`) and the close take `blocks` with three meanings:
+
+- absent: the blocks stay as they are;
+- `null`: the blocks are removed, and the request is its text again (with its formatting when `markdown` is
+  `true`); in the close, `null` without `text` keeps the current text;
+- a list: it replaces all the blocks; without `text` the fallback is generated again from the new blocks, even
+  when the request had a text of its own.
+
+In PATCH, `text` may be absent only when `blocks` is a list; `{}` is a 400 `invalid_argument`. In the close,
+`{}` still closes the request as it is. **A PATCH with only `text` changes the fallback, not the blocks people
+see.** `blocks` on a message that is not one of the agent's approval cards is a 400: `not_approval` on a
+text message, `not_editable` on a structured card (edit that with its PUT); someone else's message is a 403
+`not_own_message`.
+
+The limits are checked against the largest content the request can become, its closing edit: the fallback up
+to 4 KiB and the whole edit up to 32 KiB, as in [Structured cards](#structured-cards). A request, PATCH or close
+over them is refused before anything is sent: 400 `invalid_blocks` with `path`, or 413 `card_too_large` with
+`path`, `bytes` and `max`. This includes a new `text` on a request that keeps its blocks. A close without new
+content and the seal are never refused for size, and both keep the blocks. MCP's `request_approval` and
+`close_approval` follow the same rules and answer the same codes ([MCP](#mcp)). The Slack layer's `chat.update` replaces
+the blocks with those of the call, or removes them when the call has none
+([Slack layer](#slack-layer-web-api)).
 
 #### Cards that ask for several answers
 
@@ -270,8 +313,9 @@ adds no row to the conversation, notifies no one and is not searched. One panel 
   updatedAt }`, or `null` with no panel or a cleared one; `unreadable: true` when the panel exists but cannot
   be read any more (the store was lost). `pending` is true while a write or a clear waits for its turn.
 
-The write goes out **within 10 s**: the agent writes its panels at most once every 10 s, all conversations
-together, in turn. A newer PUT or DELETE replaces the one still waiting in that conversation, so only the
+The agent has one write every 10 s for panels, commands and card edits, across all conversations. A panel
+gets a turn within that interval when it is the only pending update and the queue is idle. A newer PUT or
+DELETE replaces the one still waiting in that conversation, so only the
 latest version is written. **Messages come first**: a panel write waits while messages are being sent. When
 the server limits the agent, the version stays pending and is written after the server's wait; a panel write
 never fails with 429.
@@ -283,6 +327,47 @@ someone who joins cannot read what was written before they joined. A panel the a
 
 Nothing about the panel is kept on disk: the agent finds its own panel on the server. A restart loses what was
 still pending, and the agent losing its membership drops it (log line `panel-dropped`).
+
+### Structured cards
+
+A card is a message in the conversation or a thread. An older Tayet client that cannot draw cards shows
+a placeholder. POST waits for acceptance and returns the message. PUT replaces all blocks and the fallback
+text, even when they match the current card. It answers **202** with `{ conversation, id, pending: true }`.
+GET shows the confirmed message and `pending` while an edit is waiting or being written. Use
+`DELETE /v1/conversations/:id/messages/:ts` to remove your card and discard any queued edit. PATCH returns
+`not_editable` for a structured card. POST accepts `thread` and `mentions` as in a message. An edit sends no
+notifications.
+
+Send between 1 and 50 top-level blocks. The table lists the supported types and fields.
+
+| Block | Fields and limits |
+|---|---|
+| `header` | `text` up to 150 characters, optional `level` from 1 to 4. |
+| `section` | `text` up to 3,000 characters, up to 10 `fields` of 2,000 characters each, or both. |
+| `context` | Up to 10 `elements`. A `text` element carries `{ type: "text", text }` with up to 3,000 characters. An `image` element carries `{ type: "image", alt_text }` and displays only the alternative text. |
+| `alert` | `text` up to 200 characters and optional `level` of `default`, `info`, `warning`, `error` or `success`. |
+| `container` | `title` and optional `subtitle`, each up to 150 characters. One to 10 `child_blocks` of type `header`, `section` or `context`. Optional booleans `is_collapsible` and `default_collapsed` appear on reads when true. |
+| `task_card` | `task_id`, `title`, `status` of `pending`, `in_progress`, `complete` or `error`, and optional `details` and `output`. |
+| `plan` | `title` and up to 50 `tasks`. Each task has the fields of a `task_card` except `type`. Its `task_id` is unique within the plan. |
+
+Write strings in section text and fields, context text, and task details and output. Set `markdown: true`
+to format those strings. On reads, each carries `{ text, rich? }` (context text elements also have `type`).
+The API accepts plain strings and Markdown and returns formatting as structured rich text. A message with
+blocks carries `blocks` at the top level in history, threads and message events, including an approval
+request with blocks. In both, `text` is the plain fallback for notifications and quotes. A card whose blocks
+cannot be read carries only the fallback. An approval with blocks carries its formatting in the blocks.
+
+Top-level `text` is optional. Supply a non-blank fallback of at most 4 KiB or let the agent generate and trim
+one from the blocks. The whole edit, including the fallback and formatting, must fit within 32 KiB even at
+creation. Invalid blocks return **400** `invalid_blocks` with `path`. A card over the limit returns **413**
+`card_too_large` with `path` (`blocks` or `text`), `bytes` and `max`. A non-card target returns **400**
+`not_card`. The GET and PUT require the agent to own the card.
+
+Card edits share one write every 10 s per agent with pinned panels and commands. An edit gets a turn within
+that interval when it is the only pending update, the message queue is idle and the server is accepting writes.
+Pending updates take turns, newer versions replace waiting versions of the same card, and ordinary messages
+take priority. A server rate limit keeps the edit pending. After three failures the edit is discarded. A
+restart loses pending edits. Cards already accepted by the server stay available for editing after a restart.
 
 ### Commands
 
@@ -304,7 +389,7 @@ A Slack app can declare them from its app manifest instead: start the agent with
 ([Slash commands](#slash-commands)).
 
 `pending` is the number of conversations still to update. The commands share the panel's budget: one write
-every 10 s per agent, panels and commands together and in turn, messages first. Declaring the same set again
+every 10 s per agent, with panels and card edits in turn, messages first. Declaring the same set again
 writes nothing; a restart writes only the conversations whose version differs. When a person joins a
 conversation, the agent writes its commands there again (after the panel, in the same random window), so
 whoever joins can read them.
@@ -335,20 +420,21 @@ Errors are `{ "error": { "code": "…", "message": "…" } }`; `rate_limited` (4
 
 A write whose content looks like an internal id is refused before anything is sent or queued: 422
 `content_refused`, with `refused`, one entry per finding. `field` is where (`text`, `title`, `files[0].name`,
-`approval.options[0].label`, `commands[0].description`, …) and `pattern` the kind of id, by product name:
+`approval.options[0].label`, `blocks[0].fields[0]`, `commands[0].description`, …) and `pattern` the kind of id, by product name:
 `user_id`, `conversation_id`, `message_id` or `media_address`. The text that matched never comes back. Rephrase
-and send again. This applies to the message POST and PATCH, the card POST and close, the panel PUT, the commands
-PUT and the file POST (a name).
+and send again. This applies to the message POST and PATCH, the approval POST and close, the structured card POST and PUT,
+the panel PUT, the commands PUT and the file POST (a name).
 
 ```json
 { "error": { "code": "content_refused", "message": "…", "refused": [{ "field": "text", "pattern": "user_id" }] } }
 ```
 
 In a read of messages (`GET …/messages`, with or without `thread`), a message whose content (its text, rich text,
-file names, card, command or the emoji of a reaction) looks like an internal id comes back withheld: `id`,
+file names, approval, block text fields, command or the emoji of a reaction) looks like an internal id comes back withheld: `id`,
 `conversation`, `author`, `mentionsMe` and `thread` (on a reply) stay, `text` is empty, `reactions` is empty and
-`unavailable` is `true`; nothing else (no `rich`, `files`, thread summary, card or command). The rest of the page
-comes back as usual. The message of an event goes out the same way.
+`unavailable` is `true`; nothing else (no `rich`, `files`, thread summary, approval, `blocks` or command). The rest of the page
+comes back as usual. The message of an event or card GET goes out the same way. The card GET keeps
+its `pending` status.
 
 The names people write — a conversation's `name` and `topic`, a person's `name`, the agent's own `name` — come back
 as written: an ordinary word in them does not withhold the answer (a channel named `Verificação de contas` is
@@ -379,7 +465,7 @@ The methods (Slack's cut for v1). Ids are the same opaque ids as the native API,
 | `conversations.info` · `conversations.members` | A conversation of the agent; its members. |
 | `conversations.history` · `conversations.replies` | Messages, newest first; a thread, its root first. |
 | `conversations.open` | The DM the agent already has with that person (`users`: one `U…`). The agent never opens a DM: the person who operates it does. No DM yet → `restricted_action` with `response_metadata.warnings: ['dm_opened_by_operator']`; an unknown `U…` → `user_not_found`; two or more `users` → `invalid_arguments`. `channel` returns that conversation; `return_im` the whole object. |
-| `chat.postMessage` · `chat.update` · `chat.delete` | Post; edit or remove the agent's own messages. An `actions` block of buttons posts an approval card (below). |
+| `chat.postMessage` · `chat.update` · `chat.delete` | Post; edit or remove the agent's own messages. Structured `blocks` post a card, and an `actions` block of buttons an approval card (below). |
 | `reactions.add` · `reactions.remove` | By Slack emoji name or the emoji itself. |
 | `files.getUploadURLExternal` · `files.completeUploadExternal` | Upload v2 (`filesUploadV2`). |
 | `files.info` | A file the agent has seen (`F…`): name, type, size, `url_private`, `url_private_download`. |
@@ -388,7 +474,7 @@ The methods (Slack's cut for v1). Ids are the same opaque ids as the native API,
 | `views.open` | A form for the person who clicked a card or sent a command, with that `trigger_id` ([Forms](#forms)). |
 
 - **Messages.** Text is mrkdwn both ways: mentions are `<@U…>`. Without `text`, `blocks` are turned into
-  text; inputs are dropped and named in `response_metadata.warnings`, and a read never returns `blocks`.
+  text, unless they are structured (next item); inputs are dropped and named in `response_metadata.warnings`.
   A `markdown` block, and the `markdown_text` argument of `chat.postMessage` and `chat.update`, render
   standard Markdown as `markdown: true` does on the local API: headings and tables come out degraded in the
   same way (a bold line, a code block). `<@U…>` and `<#C…>` inside it are resolved as in mrkdwn, except in
@@ -396,17 +482,74 @@ The methods (Slack's cut for v1). Ids are the same opaque ids as the native API,
   `markdown` block, `text` wins over `blocks`. `markdown_text` with a non-empty `text` or with `blocks` in
   the same call → `markdown_text_conflict` (nothing sent). `username`, `icon_url`, `icon_emoji`, `as_user` and `reply_broadcast` are ignored
   with a warning: the agent always speaks as itself.
+- **Structured blocks are a card.** A call whose `blocks` hold an `alert`, a `container`, a `plan`, a `task_card`
+  or a `section` with a non-empty `fields` becomes a [structured card](#structured-cards), or an approval card
+  with blocks when it also has buttons. No other block, nor `markdown_text`, does that: a call with only headers,
+  sections without `fields` and the like is still a text message.
+  - **`text` stops being the content.** The blocks are what people see. `text` is the fallback, for a client that
+    cannot draw blocks, without its formatting; with no `text`, the agent writes one from the blocks. A fallback
+    over 4 KiB, yours or the generated one, is cut, with the warning `message_truncated`.
+  - **What is taken:**
+
+    | Block | Becomes |
+    |---|---|
+    | `header` | A header, plain, with its `level` (1 to 4). |
+    | `section` | A section with its `text` and `fields`. The `accessory` is dropped with a warning (`blocks_unsupported:<its type>`). |
+    | `context` | A context: its texts, and each image as its `alt_text`. |
+    | `rich_text`, `markdown` | One or more sections. |
+    | `alert` | An alert, plain, with its `level`. |
+    | `container` | A container: plain title (`rich_text_title` or `title`) and `subtitle`, `is_collapsible`, `default_collapsed`; inside it, only `header`, `section`, `context`, `rich_text` and `markdown`. |
+    | `plan`, `task_card` | A plan, a task. `details` and `output` are `rich_text` and keep the levels of their lists. |
+    | `divider` | Nothing, with no warning. |
+
+    Any other block (`image` too) is dropped with the warning `blocks_unsupported:<type>`, and the rest goes out.
+    The `sources` and `icon` of a block and `hide_title: true` are ignored with a warning of the same form. An
+    empty piece is dropped, and so is a container left with nothing inside. If nothing structured is left, the
+    call is sent as a text.
+  - **Limits.** A malformed block, or one over a limit of [Structured cards](#structured-cards) (a section text of
+    3,000 characters, a field of 2,000, 10 blocks in a container…) → `invalid_blocks`. The limits are measured on
+    the converted card: formatting marks, dropped elements and empty fields do not count, and a mention counts as
+    `@name`. So 11 `fields` with one empty pass, and a text just under 3,000 characters can go over with the names
+    of the people it mentions. A `rich_text` or a `markdown` is never refused for its length alone: a long one
+    becomes several sections, cut at a line break where there is one; an ordered list that is cut starts again
+    at 1. A code block that is cut keeps all its text, its spaces and line breaks included. In a container those
+    sections count towards its 10 blocks. A card over the size ceiling (32 KiB) → `msg_blocks_too_long`; blank text
+    that is dropped does not count, and a call left with nothing structured is a text, with no such ceiling. A
+    `text` over 32 KiB, a blank one too, → `msg_too_long`.
+    Nothing is sent in any of these cases.
+  - **Mentions.** The people mentioned are those of `text` and those of the blocks, once each. An edit mentions
+    no one.
+  - **`chat.update` depends on the message it edits.** On one of your cards it replaces everything: with the
+    blocks of a structured call, or, for any other call, with its text in sections. The whole text goes into the
+    card and only the fallback is cut, so a text near 32 KiB can still be `msg_blocks_too_long`. **A text message
+    never becomes a card:** structured blocks edit it as a text, with the warning `card_on_text_message`. If a
+    message will need blocks later, post it as a card from the start. An approval card is in the next item.
+  - **What a read returns.** `conversations.history`, `conversations.replies`, the `message` event (new and
+    `message_changed`), `app_mention`, `block_actions` and the answers of `chat.*` carry the `blocks` of a card
+    and of an approval card that has them; a text message has none. Headers, alerts and the titles of a container
+    are `plain_text`; the texts of a section, a field and a context are `mrkdwn`; `details` and `output` are
+    `rich_text`. There is no `block_id`, and **an approval card never shows its `actions` block**: an app that
+    edits `body.message.blocks` after a click has no buttons to take out.
+  - **What a read changes.** A section comes back as mrkdwn, so a list in it comes back as lines of text and a code
+    block loses its language. An ordered list in a section near 3,000 characters can grow that way and be refused
+    if posted again. A card with only headers and plain sections (made with the native API, or by an update with a
+    text) is not structured by the rule above: its blocks, posted again, make a text message.
+  - **Who was mentioned is in `text`, not in `blocks`.** In the blocks a person is plain `@name`. In the `text` of a
+    card, and of an approval card with blocks, every person mentioned comes first as `<@U…>`, in order, and the
+    names inside the text stay `@name`.
 - **Buttons are an approval card.** An `actions` block in `chat.postMessage` becomes the product's approval
   card: people see the request with the buttons and answer it in the app; the answer reaches your app as a
   `block_actions` (Socket Mode below, or an HTTP POST with `--slack-actions-url`). The block is read even when the call has `text`, which is then the
   request; without `text`, or when the other blocks hold a `markdown` block, the request is the other blocks
-  turned into text. The rules:
+  turned into text. When the other blocks are structured, the request carries them, drawn above the buttons, and
+  `text` is its fallback (previous item). The rules:
   - one `actions` block per message, 1 to 25 `button`s; a label of 1 to 75 characters; `action_id` and
     `block_id` up to 255 characters, `value` up to 2,000, no repeated `action_id`. Breaking one →
     `invalid_blocks`, nothing sent;
   - a button with a `url`, any other element (selects, date pickers, overflow…) and a button's `confirm` are
     dropped or ignored with a warning (`blocks_unsupported:button_url`, `blocks_unsupported:<type>`,
-    `blocks_unsupported:confirm`); with no button left the message is sent as an ordinary one;
+    `blocks_unsupported:confirm`); with no button left the message is sent as if it had no `actions` block (a text, or a
+    card when the other blocks are structured);
   - more than one `primary` button: the first keeps the style, the others lose it
     (`approval_primary_demoted`);
   - your `action_id`, `block_id` and `value` come back unchanged in the click. They are kept per card in
@@ -440,7 +583,9 @@ The methods (Slack's cut for v1). Ids are the same opaque ids as the native API,
     the versions in [Cards that name who may answer](#cards-that-name-who-may-answer).
 
   `chat.update` on one of your cards changes the request and closes the card if it is still open (usually
-  the seal has closed it already, and it is only the edit). With an `actions` block, on one of your cards:
+  the seal has closed it already, and it is only the edit). The edit takes the blocks of a structured call; any
+  other call **removes the blocks** the request had, so send them again to keep them. With an `actions` block, on
+  one of your cards:
   - the card is still open (nobody answered) and the buttons give the same options (id, label and style, in
     order): the request is edited and the card stays open; new `action_id`, `block_id` or `value` replace the
     ones kept for the click;
@@ -451,8 +596,9 @@ The methods (Slack's cut for v1). Ids are the same opaque ids as the native API,
   - who may answer: the `approvers` of the call's approval metadata, or, when the call has none (no
     metadata, or approval metadata with no list or an empty one), the list of the card it updates. An open
     card with the same options and another list is another card (closed, and a new one posted); the same list
-    in any order edits in place. The list a new card would take is checked first, as on `chat.postMessage`: a
-    refusal (`invalid_arguments`, or `internal_error` when the server cannot answer) comes before anything is
+    in any order edits in place. A new card is checked whole first, as on `chat.postMessage`: the list, the
+    mentions, the blocks, the size and the thread. A refusal (`invalid_arguments`, `msg_blocks_too_long`,
+    `thread_not_found`, or `internal_error` when the server cannot answer) comes before anything is
     closed, edited or sent, and the card stays as it was. `chat.update` with no `actions` block ignores the
     metadata. The link between the cards of a chain is kept in `<store>/slack-cards.json` (at most 500 links;
     the oldest goes first). If the link of a chain is lost, an update on an old `ts` acts on that old card and
@@ -502,9 +648,10 @@ The methods (Slack's cut for v1). Ids are the same opaque ids as the native API,
   `media_address`; never the text that matched). The Slack SDKs put the lines in the error's `data` and log
   them. `internal_error` stays the agent's own failure.
 - **Messages withheld in a read.** In `conversations.history` and `conversations.replies`, a message whose content
-  (the emoji of a reaction included) looks like an internal id comes back with an empty `text` and no files or
+  (including text fields in card blocks or the emoji of a reaction) looks like an internal id comes back with an empty `text` and no files or
   reactions; a reply keeps its `thread_ts`. The rest of the page comes back. A thread's root keeps `thread_ts`, `reply_count` and `latest_reply` in `conversations.replies`,
-  counted from the replies read.
+  counted from the replies read. The same withholding applies to message events. A withheld
+  message has no `blocks`.
 - **Fixed Slack domains.** An app that checks Slack's domains in its code must also accept the sidecar's
   addresses: the `response_url` is on this listener (`<api.json url>/slack/response/…`, not
   `https://hooks.slack.com`), and so is the `upload_url` of upload v2 (not `files.slack.com`). A button whose
@@ -566,7 +713,7 @@ at once are fine: every event goes to each of them.
   answer; no `metadata` is read here). Without `replace_original`, or
   with `delete_original` → HTTP 400 `invalid_arguments`; an unknown, expired or used-up URL → 404
   `expired_url`. Content that looks like an internal id → HTTP 400 `invalid_arguments`, nothing changed (no
-  `response_metadata` here).
+  `response_metadata` here). Structured blocks over the size ceiling → HTTP 400 `msg_blocks_too_long`.
 - **Slash commands.** A person's `/` command to your app comes as a `slash_commands` envelope (below).
 - **Forms.** The `trigger_id` of a click or of a command opens one form with `views.open`, and the person's
   submission comes as a `view_submission` in an `interactive` envelope ([Forms](#forms)).
@@ -619,8 +766,8 @@ npx tayet-agent --server <your Tayet address> --token <credential> --slack-manif
   the command's thread: the thread it was sent in, or a new thread under the command's message. Everyone in the
   conversation sees it: `response_type: 'ephemeral'` and `'in_channel'` are the same. `replace_original` and
   `delete_original` have no original to apply to and are ignored (a `slash-response-flag-ignored` line). An empty
-  `ack()` writes nothing. The reply takes the `chat.postMessage` path (mrkdwn, `blocks`, an `actions` block becomes an
-  approval card). With several connections open, each gets the envelope and only the first ack counts.
+  `ack()` writes nothing. The reply takes the `chat.postMessage` path (mrkdwn, `blocks`, structured blocks become a
+  card, an `actions` block an approval card). With several connections open, each gets the envelope and only the first ack counts.
 - **`response_url`.** One per command, on this listener, valid for 30 minutes and 5 calls, with no token (the URL is
   the credential: keep it out of your logs). HTTP 200 `{ ok: true }`, also when there is nothing to write; an
   unknown, expired or used-up URL → 404 `expired_url`; content that looks like an internal id → HTTP 400
@@ -805,7 +952,8 @@ The same listener is an MCP server (Streamable HTTP) at `http://127.0.0.1:<port>
 `<store>/api.json` + `/mcp`), with `Authorization: Bearer <local token>`. It is stateless: no session, POST
 only, both protocol eras (the 2025 `initialize` handshake and 2026-07-28). The server's instructions name the
 agent; ids are opaque, and `conversation` and `cursor` values come from earlier answers. They also tell the
-agent to ask for a decision with `request_approval` and wait for it with `wait_for_approval`.
+agent to ask for a decision with `request_approval` and wait for it with `wait_for_approval`, and to use
+`send_card` and then `update_card` on the same card for a report or a progress that changes.
 
 ```js
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
@@ -822,12 +970,14 @@ const { structuredContent } = await mcp.callTool({ name: 'wait_for_mention', arg
 | `list_members` | `conversation`, `limit?`, `cursor?` | `{ people, next? }` |
 | `read_messages` | `conversation`, `after?` (a `ts`, exclusive), `limit?`, `thread?`, `cursor?` | `{ messages, next? }`, newest first |
 | `send_message` | `conversation`, `text`, `thread?`, `mentions?` (`U…`), `markdown?` (default `true`) | the message |
+| `send_card` | `conversation`, `blocks`, `text?`, `thread?`, `mentions?` (`U…`), `markdown?` (default `true`) | the message, with `blocks` |
+| `update_card` | `conversation`, `id` (the card's `ts`), `blocks`, `text?`, `markdown?` (default `true`) | `{ conversation, id, pending: true }` |
 | `react` | `conversation`, `message` (the `ts`), `emoji` (the character) | `{ changed }` |
 | `get_person` | `id` (`U…`) | the person |
 | `wait_for_mention` | `timeout_s?`, `after?` (a cursor) | `{ mention: { conversation, message }, cursor }`, `{ timedOut: true, cursor }` or `{ resync: true, cursor }` |
-| `request_approval` | `conversation`, `text`, `options` (1–25 `{ id, label, style? }`), `needed?` (2–10), `answerers?` (1–25 `U…`), `thread?`, `mentions?`, `markdown?` (default `true`) | the card (a message with `approval`) |
+| `request_approval` | `conversation`, `text` (optional with `blocks`), `blocks?`, `options` (1–25 `{ id, label, style? }`), `needed?` (2–10), `answerers?` (1–25 `U…`), `thread?`, `mentions?`, `markdown?` (default `true`) | the card (a message with `approval`) |
 | `wait_for_approval` | `conversation`, `id` (the card's `ts`), `timeout_s?` | `{ conversation, id, approval }` once answered or closed, or `{ conversation, id, timedOut: true }` (with `approval` on a card that asks for several answers) |
-| `close_approval` | `conversation`, `id`, `text?`, `markdown?` | `{ conversation, id, approval }` — `closed`, or `answered` |
+| `close_approval` | `conversation`, `id`, `text?`, `blocks?` (a list or `null`), `markdown?` (default `true`) | `{ conversation, id, approval }` — `closed`, or `answered` |
 | `set_panel` | `conversation`, `text`, `title?`, `markdown?` (default `true`) | `{ conversation, pending: true }` |
 | `clear_panel` | `conversation` | `{ conversation, pending }` — `false`: nothing to clear |
 | `set_commands` | `commands` (`{ name, description, hint? }`, at most 25) | `{ pending }` |
@@ -835,14 +985,29 @@ const { structuredContent } = await mcp.callTool({ name: 'wait_for_mention', arg
 
 The values are the local API's (same shapes as its JSON), in `structuredContent` and as JSON text in
 `content`. A refused call has `isError: true` and the local API's error code as its text (`not_member`,
-`rate_limited` with `retryAfterMs` in `structuredContent`, …). Content that looks like an internal id
-(`send_message`, `react`, `request_approval`, `close_approval`, `set_panel`, `set_commands`) is `content_refused`, with
+`rate_limited` with `retryAfterMs` in `structuredContent`, …). Two codes carry more in their text, the position
+that failed: `invalid_blocks: blocks[2].fields[0]` and `card_too_large: text (5120 bytes, at most 4096)`.
+`structuredContent` has the same in `path`, and `bytes` and `max` for the size. An unknown field is refused at the
+position of its block or item, without its name; no error repeats what was sent. Content that looks like an internal id
+(`send_message`, `send_card`, `update_card`, `react`, `request_approval`, `close_approval`, `set_panel`, `set_commands`) is `content_refused`, with
 the local API's `refused` list in `structuredContent`; nothing is sent. `read_messages` gives back the page with a
 message whose content looks like an internal id withheld, as the local API does (`unavailable: true`, no content).
 `internal` is the agent's own failure.
 
 - **`send_message`** renders `text` as Markdown by default, as the local API does with `markdown: true`;
   pass `markdown: false` to send the text literally.
+- **Structured cards** (`send_card`, `update_card`) take the blocks, the limits and the errors of the local API
+  (see [Structured cards](#structured-cards)); the description of `send_card` lists them for the model. The strings
+  that can be formatted are Markdown by default here; `text` is always plain. `update_card` replaces the whole card
+  and answers when queued: the write goes out within 10 s when nothing else waits, in turns with the panel and the
+  commands, a newer call replaces one still waiting for the same card, and it notifies no one. No tool reads one
+  card: `read_messages` carries its `blocks`, in the last version accepted.
+- **Blocks in an approval card.** With `blocks`, `request_approval` shows them above the options, and `text` is
+  optional and plain (absent: made from the blocks). In `close_approval`, `blocks` absent keeps the current ones,
+  `null` removes them and a list replaces them. Without `text`, a list makes the text again from its blocks;
+  otherwise the current text stays. A request or close over the size limit is refused with nothing written, as in
+  [Blocks in an approval card](#blocks-in-an-approval-card). No tool edits an open request. A `text` over 32 KiB
+  is `payload_too_large`.
 - **`wait_for_mention`** waits up to `timeout_s` seconds (default 25, at most 50; more is cut to 50) for
   someone to mention the agent. Pass each answer's `cursor` as `after` in the next call and no mention is
   missed between calls; without `after` it waits for mentions from now on. `timedOut`: nothing came, call

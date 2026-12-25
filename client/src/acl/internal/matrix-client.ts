@@ -6,6 +6,7 @@ import {
   SyncState,
   EventType,
   EventStatus,
+  MsgType,
   JoinRule,
   RelationType,
   Direction,
@@ -211,6 +212,7 @@ import {
   LogoFormatError,
   LogoTooLargeError,
   NameInUseError,
+  NicknameTooSoonError,
   NotMemberError,
   NotOperatorError,
   OperatesAgentsError,
@@ -234,6 +236,9 @@ import {
   eventToMessage,
   editToMessage,
   editAppliesTo,
+  editKindMatches,
+  readableOriginalContent,
+  latestEdit,
   relationsOf,
   threadSummaryOf,
   stableMessageId,
@@ -245,6 +250,8 @@ import {
   agentFieldsOf,
   foldedKind,
   APPROVAL_MSGTYPE,
+  CARD_MSGTYPE,
+  isAgentSender,
   PANEL_REL_TYPE,
   COMMANDS_REL_TYPE,
   commandNameOf,
@@ -269,6 +276,7 @@ import {
 } from '@tayet/shared/internal'
 import { ApprovalAggregator, PendingAnswers, answerFactOf, answeredCardOf, editFactOf, fetchAnswerPage, fetchEditPage, takesAnswer, type PendingAnswer } from './approval-state'
 import { AwaitingApprovals } from './awaiting-approvals'
+import { UnreadableEdits } from './unreadable-edits'
 import { PanelAggregator, fetchPanelPage } from './panel-state'
 import { AgentExitStore, exitRecordOf, type ExitRecord } from './agent-exits'
 import { CommandAggregator, fetchCommandsPage } from './command-state'
@@ -286,6 +294,8 @@ import { isAgentColor, normalizeName } from '@tayet/shared/internal'
 // ever sees the resulting public Channel arriving on the stream.
 const ORG_CHANNEL_LOCALPART = 'all'
 const MENTIONS_CONTENT_MAX = 30_000
+// Mirrors the org's nickname change interval.
+const NICKNAME_ACCEPTANCE_WINDOW_MS = 60_000
 
 // ADR-083 dec. 3: the state event that marks a person as part of the organization, written only by
 // the system account on the organization channel. Its state_key is the mxid WITHOUT the sigil: the
@@ -574,6 +584,15 @@ function reachesRoomStart(events: MatrixEvent[]): boolean {
 // awaiting-approvals predicate).
 const unreadable = (ev: MatrixEvent): boolean => ev.isDecryptionFailure() || (ev.isEncrypted() && ev.getClearContent() === null)
 
+function hasUnreadableEdit(event: MatrixEvent, prepared?: MatrixEvent): boolean {
+  const author = event.getSender()
+  const edit = event.replacingEvent() ?? prepared
+  if (edit && editAppliesTo(edit.getSender(), author)) return !edit.isRedacted() && unreadable(edit)
+  const bundle = event.getServerAggregatedRelation<Partial<IEvent>>(RelationType.Replace)
+  return bundle?.type === EventType.RoomMessageEncrypted && editAppliesTo(bundle.sender, author) &&
+    !bundle.unsigned?.redacted_because
+}
+
 // Issue #421: the first read of a live window without the room's start, in a room whose join this session saw,
 // fetches one page back, with its own deadline; past it, on a failure, or with a fetched event that does not decrypt, the read answers with the
 // live window and its cursor, as before.
@@ -835,6 +854,7 @@ export class MatrixGateway {
   private escrow: EscrowClient | undefined
   // ADR-083: undefined when no escrow is provisioned. The admin flag is asked once per connect.
   private people: PeopleClient | undefined
+  private nicknameAccepted: { key: string; acceptedAt: number } | undefined
   private orgAdmin: Promise<boolean> | undefined
   // ADR-120 (Proposto) dec. 2: the value this session wrote, read back until the stream brings a policy event
   // (so the switch does not flip back), and the last value reported on the stream (agentPolicy.changed goes
@@ -924,6 +944,11 @@ export class MatrixGateway {
   // The card events this session translated, for the re-emission when the room no longer holds them (a
   // /messages page, a thread page). Bounded like readTargets.
   private readonly approvalCards = new Map<string, MatrixEvent>()
+  private readonly unreadableEdits = new UnreadableEdits(READ_TARGET_CAP, 16, (roomId, id) =>
+    this.approvalCards.has(id) || this.awaiting.holds(id) || !!this.client?.getRoom(roomId)?.findEventById(id),
+  )
+  private readonly settledApprovalEdits = new WeakSet<MatrixEvent>()
+  private readonly cardTargets = new Map<string, MatrixEvent>()
   // ADR-091 dec. 14 (A3-2): this session's own answer per card while it is in flight or not sent. Folded
   // into the card's state (sending/failed) only while the aggregated state is open. Cleared on disconnect.
   private readonly pendingAnswers = new PendingAnswers()
@@ -1333,7 +1358,8 @@ export class MatrixGateway {
 
     // Wire the domain stream BEFORE startClient so no live event is missed. Returns the presence
     // handler so it can be re-attached on the raw self User once startClient has minted it (below).
-    const onPresence = this.wireEvents(client)
+    const bootSearchMutations = this.searchBackfill ? new Map<string, MatrixEvent[]>() : undefined
+    const onPresence = this.wireEvents(client, bootSearchMutations)
 
     // ADR-114 dec. 4: the browser's network signal, registered before startClient so a cut during
     // the first sync already counts. The initial value reads navigator.onLine. Only in the browser: a
@@ -1413,7 +1439,7 @@ export class MatrixGateway {
 
     // ADR-074 dec. 3: the search backfill starts once the client is ready. Not awaited and not
     // `detach`ed (it lives as long as the session); each request it makes is tracked instead.
-    if (this.searchBackfill) this.startSearchBackfill(client)
+    if (bootSearchMutations) this.startSearchBackfill(client, bootSearchMutations)
 
     // Org-channel invite acceptance (ADR-083 dec. 2): fire-and-forget after the first sync, same
     // discipline as the passive detection below. NOT awaited — the connect resolves without it; when
@@ -1958,7 +1984,13 @@ export class MatrixGateway {
   // domain or silently drops protocol noise (typing/presence/state) — ADR-007 §5.
   // Returns the presence handler so connect() can re-attach it on the raw self User (which the
   // SDK creates without a reEmitter — see the connect() block after the Prepared sync).
-  private wireEvents(client: MatrixClient): (event: MatrixEvent | undefined, user: SdkUser) => void {
+  private wireEvents(
+    client: MatrixClient,
+    bootSearchMutations?: Map<string, MatrixEvent[]>,
+  ): (event: MatrixEvent | undefined, user: SdkUser) => void {
+    const liveMutations = new Set<string>()
+    const handledRedactions = new Set<string>()
+    const mutationKey = (room: Room, eventId: string): string => JSON.stringify([room.roomId, eventId])
     // Live timeline tail: new messages + edits. Backfill (toStartOfTimeline) and non-live
     // events are ignored — scrollback is getTimeline's job (commit 11), not the stream.
     const onTimeline = (
@@ -1968,7 +2000,7 @@ export class MatrixGateway {
       _removed?: boolean,
       data?: IRoomTimelineData,
     ): void => {
-      if (!this.client || !room) return
+      if (this.client !== client || !room) return
       // Before the live-only filter: a Thread fills from /relations with non-live insertions (§8.37).
       this.settleReadTarget(event, room)
       // #421: before the session is live, a thread reply on any timeline came with the initial sync.
@@ -1977,9 +2009,34 @@ export class MatrixGateway {
         if (id) this.bootThreadReplies.add(id)
       }
       if (toStartOfTimeline || data?.liveEvent === false) return
-      if (event.getType() === EventType.RoomRedaction && hasServerId(event)) {
+      const redaction = event.getType() === EventType.RoomRedaction
+      const relation = (event.isEncrypted() ? event.getWireContent() : event.getContent())['m.relates_to']
+      const replacement = relation?.rel_type === RelationType.Replace
+      const eventId = event.getId()
+      if (this.live && eventId && hasServerId(event) && (redaction || replacement)) {
+        const key = mutationKey(room, eventId)
+        if (liveMutations.has(key)) return
+        liveMutations.add(key)
+      }
+      if (redaction && hasServerId(event)) {
         const target = event.getAssociatedId()
-        if (target) this.awaiting.redacted(target)
+        if (target) {
+          this.awaiting.redacted(target)
+          const cardId = this.unreadableEdits.remove(room.roomId, target)
+          if (cardId) {
+            this.pendingDecrypt.delete(target)
+            // The SDK may only have redacted its own copy; a cached page can hold another.
+            for (const card of [room.findEventById(cardId), this.approvalCards.get(cardId), this.readTargets.get(cardId)]) {
+              if (card?.getRoomId() !== room.roomId) continue
+              const applied = card.replacingEvent()
+              if (applied?.getRoomId() === room.roomId && applied.getId() === target && !applied.isRedacted()) {
+                applied.makeRedacted(event, room)
+              }
+            }
+            this.emitApprovalCard(room.roomId, cardId)
+          }
+          if (this.live && !room.findEventById(target)) onRedaction(event, room)
+        }
       }
       // A3-5: an edit of a panel (A4-1: or of a commands manifest), read or not (its relation is in clear)
       // — before the decrypt deferral below, which a settled failure skips.
@@ -2006,7 +2063,8 @@ export class MatrixGateway {
       // which defers it itself while it decrypts). Deferring it here too made onDecrypted emit it and
       // onThreadReply emit it again — every thread reply notified twice (#421, N6). The thread relation is
       // in clear on the envelope.
-      if (event.isEncrypted() && (event.isBeingDecrypted() || event.shouldAttemptDecryption())) {
+      if (event.isEncrypted() && (event.isBeingDecrypted() || event.shouldAttemptDecryption() ||
+          (replacement && event.isDecryptionFailure()))) {
         const wireRel = (event.getWireContent() as Record<string, unknown>)['m.relates_to'] as { rel_type?: string } | undefined
         if (wireRel?.rel_type === RelationType.Thread) return
         const realId = event.getId()
@@ -2056,11 +2114,11 @@ export class MatrixGateway {
 
     // Settled decrypts of LIVE-tail events (PLANO-FASE-2 §4.3). The event-mapper re-emits
     // MatrixEventEvent.Decrypted on the client for every encrypted event it maps (PF-1 item 2),
-    // so ONE client-level listener covers the whole live stream. Only events previously seen on
-    // the live tail (pendingDecrypt) or previously surfaced as `unavailable` are routed —
-    // historical/scrollback decrypts settle inside getTimeline and are not the stream's business.
+    // so ONE client-level listener covers the whole live stream. Ordinary rows route here only
+    // after live deferral (pendingDecrypt) or an `unavailable` emission. A replacement of a held
+    // approval can refresh its card even when the replacement came from a historical page.
     const onDecrypted = (event: MatrixEvent): void => {
-      if (!this.client) return
+      if (this.client !== client) return
       const realId = event.getId()
       const roomId = event.getRoomId()
       const room = roomId ? this.client.getRoom(roomId) : null
@@ -2068,6 +2126,7 @@ export class MatrixGateway {
       const wasPending = this.pendingDecrypt.delete(realId)
       const upgradeStableId = this.unavailableEmitted.get(realId)
       if (!wasPending) this.awaiting.decrypted(event, room)
+      if (this.settleApprovalEdit(event, room, realId)) return
       if (!wasPending && upgradeStableId === undefined) {
         this.noteAnchoredDecrypt(event, room)
         return
@@ -2117,7 +2176,10 @@ export class MatrixGateway {
           return
         }
         const msg = eventToMessage(event, ctx)
-        if (msg) this.emit({ t: 'message.edited', channelId: msg.channelId, message: msg })
+        if (msg) {
+          this.noteCardTarget(msg, event)
+          this.emit({ t: 'message.edited', channelId: msg.channelId, message: msg })
+        }
         return
       }
       // First settle of a deferred live event → route exactly like a live timeline message:
@@ -2174,9 +2236,15 @@ export class MatrixGateway {
     // already removed the message, ADR-075 addendum), else reaction.changed (if a reaction was removed), else
     // message.removed.
     const onRedaction = (event: MatrixEvent, room: Room): void => {
-      if (event.getContent()[EDIT_REDACTION_FIELD] === true) return
+      if (this.client !== client || event.getContent()[EDIT_REDACTION_FIELD] === true) return
       const targetId = event.getAssociatedId()
       if (!targetId) return
+      const redactionId = event.getId()
+      if (redactionId && hasServerId(event)) {
+        const key = mutationKey(room, redactionId)
+        if (handledRedactions.has(key)) return
+        handledRedactions.add(key)
+      }
       // Was the redacted event a reaction? Route to a decrement, not a message removal.
       const reactionTarget =
         this.reactionTargets.get(targetId) ??
@@ -2205,6 +2273,39 @@ export class MatrixGateway {
         channelId: brandChannelId(room.roomId),
         messageId: brandMessageId(targetId),
       })
+    }
+
+    // The SDK can leave a mutation whose parent is unknown out of every timeline. The sync
+    // event is delivered after timeline insertion, including when insertion was skipped.
+    const onSyncEvent = (event: MatrixEvent): void => {
+      const eventId = event.getId()
+      if (this.client !== client || !eventId || !hasServerId(event) || event.isState() || event.isRedacted()) return
+      const type = event.getType()
+      const redaction = type === EventType.RoomRedaction
+      if (!redaction && type !== EventType.RoomMessage && !event.isEncrypted()) return
+      const relation = event.getRelation()
+      if (!redaction && relation?.rel_type !== RelationType.Replace) return
+      const target = redaction ? event.getAssociatedId() : relation?.event_id
+      const roomId = event.getRoomId()
+      const room = roomId ? client.getRoom(roomId) : null
+      if (!target || !room || room.getMyMembership() !== 'join' || room.findEventById(eventId)) return
+      if (!this.live) {
+        if (bootSearchMutations) {
+          const mutations = bootSearchMutations.get(room.roomId) ?? []
+          mutations.push(event)
+          bootSearchMutations.set(room.roomId, mutations)
+        }
+        return
+      }
+      const key = mutationKey(room, eventId)
+      if (liveMutations.has(key)) return
+      if (redaction && room.findEventById(target)) return
+      if (!redaction && (event.getTxnId() || event.getUnsigned().transaction_id)) {
+        liveMutations.add(key)
+        return
+      }
+      onTimeline(event, room)
+      if (!redaction && unreadable(event)) this.detach(client.decryptEventIfNeeded(event))
     }
 
     // Channel metadata: rename + newly-known room.
@@ -2407,10 +2508,10 @@ export class MatrixGateway {
     const onDecryptedMention = (event: MatrixEvent): void => {
       if (!this.client || event.isDecryptionFailure()) return
       const me = this.client.getUserId()
-      if (!me || event.getSender() === me || !mentionsUser(event, me)) return
+      if (!me || event.getSender() === me) return
       const roomId = event.getRoomId()
       const room = roomId ? this.client.getRoom(roomId) : null
-      if (room) this.emitChannelChanged(room)
+      if (room && mentionsUser(event, me, this.ctx(room).editsFor)) this.emitChannelChanged(room)
     }
 
     // The SDK has refreshed each member's level by Update, after emitting Events.
@@ -2429,6 +2530,7 @@ export class MatrixGateway {
       onDecryptedMention: guarded('onDecryptedMention', m, onDecryptedMention),
       onLocalEcho: guarded('onLocalEcho', m, onLocalEcho),
       onRedaction: guarded('onRedaction', m, onRedaction),
+      onSyncEvent: guarded('onSyncEvent', m, onSyncEvent),
       onName: guarded('onName', m, onName),
       onRoom: guarded('onRoom', m, onRoom),
       onMembers: guarded('onMembers', m, onMembers),
@@ -2447,6 +2549,7 @@ export class MatrixGateway {
     client.on(MatrixEventEvent.Decrypted, G.onDecryptedMention)
     client.on(RoomEvent.LocalEchoUpdated, G.onLocalEcho)
     client.on(RoomEvent.Redaction, G.onRedaction)
+    client.on(ClientEvent.Event, G.onSyncEvent)
     client.on(RoomEvent.Name, G.onName)
     client.on(ClientEvent.Room, G.onRoom)
     client.on(RoomStateEvent.Members, G.onMembers)
@@ -2470,6 +2573,8 @@ export class MatrixGateway {
       () => client.off(MatrixEventEvent.Decrypted, G.onDecryptedMention),
       () => client.off(RoomEvent.LocalEchoUpdated, G.onLocalEcho),
       () => client.off(RoomEvent.Redaction, G.onRedaction),
+      () => client.off(ClientEvent.Event, G.onSyncEvent),
+      () => bootSearchMutations?.clear(),
       () => client.off(RoomEvent.Name, G.onName),
       () => client.off(ClientEvent.Room, G.onRoom),
       () => client.off(RoomStateEvent.Members, G.onMembers),
@@ -2495,22 +2600,38 @@ export class MatrixGateway {
   // this session delivered (readTargets), else from a read of the event; one that cannot be read is
   // never edited.
   private routeLiveEdit(editEvent: MatrixEvent, room: Room, targetRealId: string, ctx: Ctx): void {
+    if (this.settledApprovalEdits.has(editEvent)) return
     // ADR-091: a panel's update is no line (routeFolded reloads the panels before this is reached).
     if (foldedKind(editEvent) !== undefined) return
-    const original =
-      room.findEventById(targetRealId) ?? this.readTargets.get(targetRealId) ?? this.approvalCards.get(targetRealId)
+    const newContent = (editEvent.getContent()['m.new_content'] ?? {}) as Record<string, unknown>
+    const original = this.liveEditTarget(room, targetRealId)
     if (original) {
-      if (!editAppliesTo(editEvent.getSender(), original.getSender())) return
-      if (foldedKind(original) !== undefined) return
+      if (original.isRedacted() || original.getRoomId() !== room.roomId ||
+          !editAppliesTo(editEvent.getSender(), original.getSender())) return
+      const targetOriginal = readableOriginalContent(original)
+      if (!editKindMatches(newContent, targetOriginal) || foldedKind(original) !== undefined) return
       // ADR-091 dec. 7: the author's first close seen live fixes the card's close instant (before the
       // edit is translated, so the card it re-emits already reads it).
-      if ((original.getOriginalContent() as Record<string, unknown>).msgtype === APPROVAL_MSGTYPE) {
+      if (targetOriginal?.msgtype === APPROVAL_MSGTYPE) {
         const fact = editFactOf(editEvent)
         const cardId = original.getId()
-        if (fact && cardId) this.approvals.noteEdit(room.roomId, cardId, fact)
+        if (fact && cardId) {
+          this.approvals.noteEdit(room.roomId, cardId, fact)
+          const editId = editEvent.getId()
+          if (editId && editEvent.isEncrypted() && !unreadable(editEvent)) {
+            this.unreadableEdits.decrypted(room.roomId, cardId, editId, editEvent)
+            this.settledApprovalEdits.add(editEvent)
+          }
+        }
       }
-      const edited = editToMessage(editEvent, stableMessageId(original), ctx, original)
-      this.emit({ t: 'message.edited', channelId: edited.channelId, message: edited })
+      const applied = original.replacingEvent?.()
+      const best = latestEdit(original.getSender(), targetRealId, [
+        editEvent, ...(applied ? [applied] : []), ...(ctx.editsFor?.(targetRealId) ?? []),
+      ], targetOriginal)
+      if (best === null || best.getId() === editEvent.getId()) {
+        const edited = editToMessage(editEvent, stableMessageId(original), ctx, original)
+        this.emit({ t: 'message.edited', channelId: edited.channelId, message: edited })
+      }
       this.awaiting.edited(targetRealId, editEvent)
       return
     }
@@ -2521,17 +2642,23 @@ export class MatrixGateway {
       client
         .fetchRoomEvent(room.roomId, targetRealId)
         .then((target) => {
-          if (this.client !== client || !editAppliesTo(editEvent.getSender(), target.sender)) return
-          // A card's edit needs the card's original options; without the card at hand it waits for the
-          // card's next translation (the UI does not hold a card the room does not).
-          const newContent = (editEvent.getContent()['m.new_content'] ?? {}) as Record<string, unknown>
-          if (newContent.msgtype === APPROVAL_MSGTYPE) return
+          if (this.client !== client || target.unsigned?.redacted_because || (target.room_id && target.room_id !== room.roomId) ||
+              !editAppliesTo(editEvent.getSender(), target.sender)) return
           const markSource = target.type === EventType.RoomMessage ? target.content : undefined
+          if (!editKindMatches(newContent, markSource)) return
+          // An approval edit needs its original options.
+          if (newContent.msgtype === APPROVAL_MSGTYPE) return
+          const best = latestEdit(target.sender, targetRealId, [editEvent, ...(ctx.editsFor?.(targetRealId) ?? [])], markSource)
+          if (best !== null && best.getId() !== editEvent.getId()) return
           const edited = editToMessage(editEvent, targetRealId, ctx, undefined, markSource)
           this.emit({ t: 'message.edited', channelId: edited.channelId, message: edited })
         })
         .catch(() => undefined),
     )
+  }
+
+  private liveEditTarget(room: Room | null | undefined, id: string): MatrixEvent | undefined {
+    return room?.findEventById(id) ?? this.readTargets.get(id) ?? this.approvalCards.get(id) ?? this.cardTargets.get(id)
   }
 
   // Emit a message.received, recording an `unavailable` body for the late-decrypt upgrade
@@ -2544,6 +2671,7 @@ export class MatrixGateway {
     }
     this.rememberReadTarget(event)
     this.noteApprovalCard(msg, event)
+    this.noteCardTarget(msg, event)
     this.emit({ t: 'message.received', channelId: msg.channelId, message: msg })
     if (msg.body.kind !== 'approval') return
     const room = this.client?.getRoom(channelIdToRaw(msg.channelId))
@@ -2620,6 +2748,7 @@ export class MatrixGateway {
     // Veredito é POR sessão de uso (ADR-057 dec. 7): a próxima sessão re-consulta e re-prova.
     this.custodyImportedSessions = undefined
     this.people = undefined
+    this.nicknameAccepted = undefined
     this.orgAdmin = undefined
     this.writtenPolicy = undefined
     this.reportedPolicy = undefined
@@ -2641,6 +2770,8 @@ export class MatrixGateway {
     this.awaiting.reset()
     this.approvals.clear()
     this.approvalCards.clear()
+    this.unreadableEdits.clear()
+    this.cardTargets.clear()
     this.pendingAnswers.clear()
     this.panels.clear()
     this.agentExits.clear()
@@ -2943,7 +3074,7 @@ export class MatrixGateway {
 
   // When a room is given, reactions are aggregated from its relations container (keyed by the
   // message's real event id). Room-agnostic callers (getChannels) omit it.
-  private ctx(room?: Room): Ctx {
+  private ctx(room?: Room, cachedApprovals = false): Ctx {
     const dmPeer = this.dmPeerByRoom()
     const myUserId = this.client?.getUserId() ?? null
     return {
@@ -2961,6 +3092,13 @@ export class MatrixGateway {
       reactionsFor: room
         ? (realEventId) => aggregateReactions(room, realEventId, myUserId)
         : undefined,
+      editsFor: room
+        ? (id) => [
+            ...(room.relations.getChildEventsForEvent(id, RelationType.Replace, EventType.RoomMessage)?.getRelations() ?? []),
+            ...this.unreadableEdits.readable(room.roomId, id),
+          ]
+        : undefined,
+      unreadableEditAt: room ? (id) => this.unreadableEdits.latest(room.roomId, id) : undefined,
       // ADR-066: the SDK's Thread rooted at this event, if the room has one (summary source #1).
       threadFor: room ? (realEventId) => room.getThread(realEventId) ?? undefined : undefined,
       mediaRefFor: (mxc, encrypted, mimetype) => this.mintMediaRef(mxc, encrypted, mimetype),
@@ -2982,11 +3120,15 @@ export class MatrixGateway {
         this.custodyReconsult?.exhausted(sessionId) === true,
       // ADR-077 dec. 1: todo evento não decifrável avisa a sua sessão; a re-consulta decide.
       onUndecryptable: (sessionId) => this.custodyReconsult?.note(sessionId),
-      // ADR-091: the card's aggregated state — cached, else open/closed while the read runs.
+      // ADR-091: the card's aggregated state, with a fallback while the read runs or has yet to start.
       // A3-2: this session's own answer in flight folds in while the card is open (the aggregated state wins).
       approvalStateFor: room
-        ? (realEventId, card) =>
-            this.pendingAnswers.overlay(room.roomId, realEventId, this.approvals.stateFor(room.roomId, realEventId, card), this.client?.getUserId() ?? undefined)
+        ? (realEventId, card) => {
+            const state = cachedApprovals
+              ? this.approvals.cachedStateFor(room.roomId, realEventId, card)
+              : this.approvals.stateFor(room.roomId, realEventId, card)
+            return this.pendingAnswers.overlay(room.roomId, realEventId, state, this.client?.getUserId() ?? undefined)
+          }
         : undefined,
       formReplyFor: room ? (realEventId, anchor) => this.formReplies.replyFor(room.roomId, realEventId, anchor) : undefined,
     }
@@ -3149,22 +3291,59 @@ export class MatrixGateway {
     this.noteAnchored(event, room, kind)
   }
 
+  private heldApprovalTarget(room: Room, id: string): MatrixEvent | undefined {
+    return room.findEventById(id) ?? this.approvalCards.get(id) ?? this.readTargets.get(id)
+  }
+
+  private settleApprovalEdit(event: MatrixEvent, room: Room, id: string): boolean {
+    const relation = event.getRelation?.()
+    const cardId = relation?.event_id
+    if (!cardId || relation.rel_type !== RelationType.Replace || event.isRedacted()) return false
+    const card = this.heldApprovalTarget(room, cardId)
+    if (!card || card.getRoomId() !== room.roomId || !editAppliesTo(event.getSender(), card.getSender())) return false
+    if (readableOriginalContent(card)?.msgtype !== APPROVAL_MSGTYPE) return false
+
+    if (event.isDecryptionFailure()) {
+      const body = eventToMessage(card, { mode: 'lenient', isDm: () => false, telemetry: { untranslated: () => {} } })?.body
+      if (body?.kind === 'approval' && this.unreadableEdits.record(room.roomId, cardId, id, event.getTs())) {
+        this.emitApprovalCard(room.roomId, cardId, true)
+      }
+      return false
+    }
+
+    if (this.settledApprovalEdits.has(event)) return true
+    if (unreadable(event) || (!this.unreadableEdits.has(room.roomId, cardId, id) && card.replacingEvent()?.getId() !== id)) return false
+    this.settledApprovalEdits.add(event)
+    // Translate once with the readable copy included in the normal latest-edit selection,
+    // even when the SDK has not applied that copy or the target only exists in a page cache.
+    this.unreadableEdits.decrypted(room.roomId, cardId, id, event)
+    const fact = editFactOf(event)
+    if (fact && foldedKind(event) === undefined) {
+      this.approvals.noteEdit(room.roomId, cardId, fact)
+      this.awaiting.edited(cardId, event)
+    }
+    this.emitApprovalCard(room.roomId, cardId, true)
+    return true
+  }
+
   // A card's state moved: re-translate it and emit it in place (message.edited — the UI applies it only
   // to a message it holds). The card comes from the room, else from what this session translated.
-  private emitApprovalCard(roomId: string, cardId: string): void {
+  // A decrypt can come from the reader before it tracks the card, so use cached state even then.
+  private emitApprovalCard(roomId: string, cardId: string, cachedOnly = false): void {
     this.awaiting.update(cardId)
     const room = this.client?.getRoom(roomId)
     if (!room) return
-    const card = room.findEventById(cardId) ?? this.approvalCards.get(cardId) ?? this.readTargets.get(cardId)
+    const card = this.heldApprovalTarget(room, cardId)
     if (!card) return
-    const msg = eventToMessage(card, this.awaiting.holds(cardId) ? this.observedCtx(room) : this.ctx(room))
+    const ctx = cachedOnly || this.awaiting.holds(cardId) ? this.observedCtx(room) : this.ctx(room)
+    const msg = eventToMessage(card, ctx)
     if (msg?.body.kind === 'approval') this.emit({ t: 'message.edited', channelId: msg.channelId, message: msg })
   }
 
-  // ADR-099: an observed card is translated with what is cached only; a form reply's read would run
-  // outside the awaiting read's limit. A card the UI shows already has that reply cached.
+  // ADR-099: an observed card uses cached approval state and form replies. Their background reads
+  // would run outside the awaiting reader's limit.
   private observedCtx(room: Room): Ctx {
-    return { ...this.ctx(room), formReplyFor: (id) => this.formReplies.peek(room.roomId, id) }
+    return { ...this.ctx(room, true), formReplyFor: (id) => this.formReplies.peek(room.roomId, id) }
   }
 
   private noteApprovalCard(msg: Message, event: MatrixEvent): void {
@@ -3173,13 +3352,33 @@ export class MatrixGateway {
     this.holdApprovalCard(id, event)
   }
 
+  private noteCardTarget(msg: Message, event: MatrixEvent): void {
+    const id = event.getId()
+    if (msg.body.kind !== 'card' || !id) return
+    this.cardTargets.delete(id)
+    this.cardTargets.set(id, event)
+    if (this.cardTargets.size > READ_TARGET_CAP) {
+      const oldest = this.cardTargets.keys().next().value
+      if (oldest !== undefined) this.cardTargets.delete(oldest)
+    }
+  }
+
   // Past the cap the oldest goes, except a card the awaiting list observes (ADR-099).
   private holdApprovalCard(id: string, event: MatrixEvent): void {
     this.approvalCards.delete(id)
     this.approvalCards.set(id, event)
     for (const key of this.approvalCards.keys()) {
       if (this.approvalCards.size <= READ_TARGET_CAP) break
-      if (!this.awaiting.holds(key)) this.approvalCards.delete(key)
+      if (this.awaiting.holds(key)) continue
+      const roomId = this.approvalCards.get(key)?.getRoomId()
+      this.approvalCards.delete(key)
+      if (roomId && !this.client?.getRoom(roomId)?.findEventById(key)) this.unreadableEdits.dropCard(roomId, key)
+    }
+    const edit = event.replacingEvent?.()
+    const editId = edit?.getId()
+    const roomId = event.getRoomId()
+    if (roomId && edit && editId && !edit.isRedacted() && unreadable(edit) && editAppliesTo(edit.getSender(), event.getSender())) {
+      this.unreadableEdits.record(roomId, id, editId, edit.getTs())
     }
   }
 
@@ -3224,16 +3423,47 @@ export class MatrixGateway {
     if (input.topic) {
       initial_state.push({ type: EventType.RoomTopic, state_key: '', content: { topic: input.topic } })
     }
-    const res = await client.createRoom({
-      name: input.name,
-      preset: input.kind === 'public' ? Preset.PublicChat : Preset.PrivateChat,
-      invite: input.members?.map((u) => userIdToRaw(u)),
-      initial_state,
-    })
+    const { people, ticket } = await this.reserveOrThrow(input.name)
+    let roomId: string
+    try {
+      const res = await client.createRoom({
+        name: input.name,
+        preset: input.kind === 'public' ? Preset.PublicChat : Preset.PrivateChat,
+        invite: input.members?.map((u) => userIdToRaw(u)),
+        initial_state,
+      })
+      roomId = res.room_id
+    } catch (error) {
+      await people.releaseName(ticket)
+      throw error
+    }
     // ADR-057 dec. 2: só sala CIFRADA ganha destinatário estrutural. Canal público nasce em claro
     // (ADR-045) — não há sessão Megolm para custodiar, então o cofre não tem o que fazer lá.
-    if (encrypted) await this.inviteCustodian(res.room_id)
-    return brandChannelId(res.room_id)
+    try {
+      if (encrypted) await this.inviteCustodian(roomId)
+    } finally {
+      await this.confirmReserved(people, ticket, roomId)
+    }
+    return brandChannelId(roomId)
+  }
+
+  private async reserveOrThrow(name: string, room?: string): Promise<{ people: PeopleClient; ticket: string }> {
+    const people = this.people
+    if (!people) throw new PeopleUnavailableError()
+    const outcome = await people.reserveName(name, room)
+    if (outcome.kind === 'in_use') throw new NameInUseError()
+    if (outcome.kind === 'unavailable') throw new PeopleUnavailableError()
+    if (outcome.kind === 'rejected') throw new Error('Name rejected')
+    return { people, ticket: outcome.ticket }
+  }
+
+  // A name already written to the room is visible even if the registry cannot confirm it.
+  private async confirmReserved(people: PeopleClient, ticket: string, room: string): Promise<void> {
+    for (const delay of [0, 1_000, 2_000]) {
+      if (delay > 0) await new Promise<void>((resolve) => setTimeout(resolve, delay))
+      const outcome = await people.confirmName(ticket, room)
+      if (outcome.kind !== 'unavailable') return
+    }
   }
 
   // ── Destinatário estrutural da org (ADR-057 dec. 2; F1 fail-open, F3) ─────────────────────
@@ -3587,7 +3817,16 @@ export class MatrixGateway {
     this.assertNotGroup(id)
     const client = this.require()
     const raw = channelIdToRaw(id)
-    if (patch.name !== undefined) await client.setRoomName(raw, patch.name)
+    if (patch.name !== undefined) {
+      const { people, ticket } = await this.reserveOrThrow(patch.name, raw)
+      try {
+        await client.setRoomName(raw, patch.name)
+      } catch (error) {
+        await people.releaseName(ticket)
+        throw error
+      }
+      await this.confirmReserved(people, ticket, raw)
+    }
     if (patch.topic !== undefined) await client.setRoomTopic(raw, patch.topic)
   }
 
@@ -3623,6 +3862,7 @@ export class MatrixGateway {
   // admin's, with the admin's own token. A channel that fails does not undo the invite.
   async invitePerson({ name, email, kind, channels }: NewPerson): Promise<PersonInvite> {
     const outcome = await (this.people?.invite({ name, email, kind }) ?? { kind: 'unavailable' as const })
+    if (outcome.kind === 'name_in_use') throw new NameInUseError()
     if (outcome.kind === 'exists') throw new PersonExistsError()
     if (outcome.kind === 'unavailable') throw new PeopleUnavailableError()
     if (outcome.kind === 'forbidden') this.orgAccessDenied()
@@ -4329,8 +4569,8 @@ export class MatrixGateway {
   // ADR-094 (Proposto) dec. 9: the same room becomes a private channel. Name first, marker second: a failure
   // on the marker leaves an intact group (with a name it never shows, dec. 4), and repeating the verb
   // completes. The power to send both is read from the room's power levels — a PL 50 member of the
-  // organization has it from birth, a guest or an agent does not. No alias and no unique-name check, as in
-  // createChannel. The memo entry pointing at the room drops: it is no longer a group.
+  // organization has it from birth, a guest or an agent does not. The name is reserved as in createChannel.
+  // The memo entry pointing at the room drops: it is no longer a group.
   async convertToChannel(id: ChannelId, name: string): Promise<void> {
     const client = this.require()
     const raw = channelIdToRaw(id) as string
@@ -4346,9 +4586,16 @@ export class MatrixGateway {
       !room.currentState.maySendStateEvent(CONVERSATION_EVENT as never, me)
     )
       throw new Error('Not allowed to turn this conversation into a channel')
-    for (const [key, roomId] of this.groupRoomBySet) if (roomId === raw) this.groupRoomBySet.delete(key)
-    await client.setRoomName(raw, trimmed)
-    await client.sendStateEvent(raw, CONVERSATION_EVENT as never, { kind: 'channel' } as never, '')
+    const { people, ticket } = await this.reserveOrThrow(trimmed, raw)
+    try {
+      for (const [key, roomId] of this.groupRoomBySet) if (roomId === raw) this.groupRoomBySet.delete(key)
+      await client.setRoomName(raw, trimmed)
+      await client.sendStateEvent(raw, CONVERSATION_EVENT as never, { kind: 'channel' } as never, '')
+    } catch (error) {
+      await people.releaseName(ticket)
+      throw error
+    }
+    await this.confirmReserved(people, ticket, raw)
   }
 
   // ADR-094 (Proposto) dec. 7 and 13: a group has fixed members and no management — adding, removing, a
@@ -4888,6 +5135,20 @@ export class MatrixGateway {
     const nickname = patch.nickname?.trim()
     if (nickname && this.knownAgentNames().has(normalizeName(nickname))) throw new NameInUseError()
     if ('nickname' in patch) {
+      const session = this.orgSession
+      const key = normalizeName(nickname ?? '')
+      let acceptance = this.nicknameAccepted
+      if (acceptance?.key !== key || Date.now() - acceptance.acceptedAt >= NICKNAME_ACCEPTANCE_WINDOW_MS) {
+        const people = this.people
+        if (!people) throw new PeopleUnavailableError()
+        const outcome = await people.setNickname(nickname ?? '')
+        if (outcome.kind === 'in_use') throw new NameInUseError()
+        if (outcome.kind === 'too_soon') throw new NicknameTooSoonError(outcome.retryAfterSeconds)
+        if (outcome.kind === 'unavailable' || session !== this.orgSession) throw new PeopleUnavailableError()
+        if (outcome.kind === 'rejected') throw new Error('Nickname rejected')
+        acceptance = { key, acceptedAt: Date.now() }
+        this.nicknameAccepted = acceptance
+      }
       const raw = client.getAccountData(PROFILE_KEY as keyof AccountDataEvents)?.getContent()
       const existing = readProfile(raw)
       const fullName = existing.fullName ?? (await this.cleanSelfDisplayName())
@@ -4896,7 +5157,8 @@ export class MatrixGateway {
         PROFILE_KEY as keyof WritableAccountDataEvents,
         content as unknown as AccountDataEvents[keyof WritableAccountDataEvents],
       )
-      await client.setDisplayName((patch.nickname ?? '').trim() || fullName)
+      await client.setDisplayName(nickname || fullName)
+      if (session === this.orgSession && this.nicknameAccepted === acceptance) this.nicknameAccepted = undefined
     }
     if ('pronouns' in patch) {
       const p = patch.pronouns?.trim()
@@ -5233,36 +5495,91 @@ export class MatrixGateway {
     )
   }
 
-  private translateAll(events: MatrixEvent[], ctx: Ctx): Message[] {
+  private translateAll(
+    events: MatrixEvent[],
+    ctx: Ctx,
+    pageEdits?: ReadonlyMap<MatrixEvent, MatrixEvent>,
+  ): Message[] {
     const items: Message[] = []
-    const indexed: SearchEntry[] = []
+    const page = new Map(events.map((ev) => [ev.getId(), ev]))
     for (const ev of events) {
-      const m = eventToMessage(ev, ctx)
-      if (m) {
-        this.noteApprovalCard(m, ev)
-        // ADR-074 dec. 2 (ii): every page this returns feeds the search index — the UI's scrollback
-        // and the backfill alike. Keyed by the event's own id.
-        const realId = ev.getId()
-        if (this.search && realId) {
-          const entry = this.toSearchEntry(m, realId)
-          if (entry) indexed.push(entry)
+      const relation = ev.getRelation()
+      const edit = relation?.rel_type === RelationType.Replace ? readableOriginalContent(ev) : undefined
+      let original: MatrixEvent | undefined
+      if (edit && relation?.event_id) {
+        const roomId = ev.getRoomId()
+        const room = roomId ? this.client?.getRoom(roomId) : undefined
+        const pageTarget = page.get(relation.event_id)
+        original = readableOriginalContent(pageTarget) ? pageTarget : this.liveEditTarget(room, relation.event_id) ?? pageTarget
+        if (!editKindMatches(edit['m.new_content'], readableOriginalContent(original))) {
+          this.indexPageEvent(ev, ctx, null, undefined, original)
+          continue
         }
-        // A page item surfaced as `unavailable` is registered for the late-decrypt upgrade,
-        // exactly like a stream emission (the Decrypted handler upgrades via message.edited).
-        if (m.body.kind === 'unavailable') {
-          const realId = ev.getId()
-          if (realId) this.unavailableEmitted.set(realId, messageIdToRaw(m.id))
-        }
-        items.push(m)
-      } else if (ev.isRedacted()) {
-        // A page that brings the event already redacted drops its old entry (ADR-075): otherwise the
-        // index, and getMessage through it, would keep a message that no longer exists.
-        const realId = ev.getId()
-        if (realId) this.search?.remove(realId)
       }
+      const message = eventToMessage(ev, ctx)
+      if (message) {
+        this.noteApprovalCard(message, ev)
+        this.noteCardTarget(message, ev)
+        // Raw backfill copies only listen on their own objects. SDK window objects still forward keys.
+        if (!pageEdits && message.body.kind === 'unavailable') {
+          const id = ev.getId()
+          if (id) this.unavailableEmitted.set(id, messageIdToRaw(message.id))
+        }
+        items.push(message)
+      }
+      this.indexPageEvent(ev, ctx, message, pageEdits?.get(ev), original)
     }
-    this.search?.upsert(indexed)
     return items
+  }
+
+  private indexPageEvent(
+    event: MatrixEvent, ctx: Ctx, message: Message | null, preparedEdit?: MatrixEvent, knownTarget?: MatrixEvent,
+  ): void {
+    const search = this.search
+    const id = event.getId()
+    if (!search || !id || !hasServerId(event)) return
+    if (event.getType() === EventType.RoomRedaction) {
+      const target = event.getAssociatedId()
+      if (target) search.remove(target)
+      return
+    }
+    const relation = event.getRelation()
+    if (relation?.rel_type === RelationType.Replace) {
+      search.remove(id)
+      const targetId = relation.event_id
+      const sender = event.getSender()
+      const roomId = event.getRoomId()
+      if (!targetId || !sender || !roomId || event.getType() !== EventType.RoomMessage || foldedKind(event) !== undefined) return
+      const newContent = readableOriginalContent(event)?.['m.new_content'] as Record<string, unknown> | undefined
+      const msgtype = newContent?.msgtype
+      const kind = msgtype === CARD_MSGTYPE && isAgentSender(sender) ? 'card'
+        : msgtype === MsgType.Text || msgtype === MsgType.Notice || msgtype === MsgType.Emote ? 'text'
+        : undefined
+      if (!kind) return
+      const original = knownTarget ?? this.liveEditTarget(this.client?.getRoom(roomId), targetId)
+      if (original && (original.getRoomId() !== roomId || !editAppliesTo(sender, original.getSender()) ||
+          !editKindMatches(newContent, readableOriginalContent(original)))) return
+      const held = search.get(targetId)
+      if (held && (held.roomId !== roomId || !editAppliesTo(sender, held.sender) || held.snapshot.body.kind !== kind)) return
+      // A target may still be in the store load or queued earlier in this page.
+      const edited = editToMessage(event, targetId, ctx, original)
+      const text = searchableText(edited.body)
+      if (text !== undefined && edited.editedAt !== undefined) {
+        search.editFromPage({ targetId, roomId, sender, body: edited.body, text, at: edited.editedAt })
+      }
+      return
+    }
+    if (event.isRedacted()) {
+      search.remove(id)
+      return
+    }
+    if (!message) return
+    const weak = hasUnreadableEdit(event, preparedEdit)
+    const view = weak && ctx.editsFor ? eventToMessage(event, { ...ctx, editsFor: undefined }) : message
+    const entry = view ? this.toSearchEntry(view, id) : undefined
+    if (!entry) return
+    if (weak) delete entry.snapshot.editedAt
+    search.upsertFromPage([{ entry, weak }])
   }
 
   // ── Local message search (ADR-074) ──────────────────────────────────────────────────────
@@ -5381,7 +5698,7 @@ export class MatrixGateway {
   }
 
   // Dec. 3: the ports of the backfill runner (search-backfill.ts) over this client.
-  private startSearchBackfill(client: MatrixClient): void {
+  private startSearchBackfill(client: MatrixClient, bootMutations = new Map<string, MatrixEvent[]>()): void {
     this.searchBackfillRun += 1
     const run = this.searchBackfillRun
     const cancelled = (): boolean => run !== this.searchBackfillRun || this.client !== client || !this.search
@@ -5391,16 +5708,13 @@ export class MatrixGateway {
       this.detach(work)
       return work
     }
-    const indexPage = async (room: Room, events: MatrixEvent[]): Promise<void> => {
-      await tracked(this.settleDecryption(events))
-      if (!cancelled()) this.translateAll(events, this.ctx(room))
-    }
     const roomOf = (roomId: string): Room => {
       const room = client.getRoom(roomId)
       if (!room) throw new Error('channel not found')
       return room
     }
     runSearchBackfill({
+      ready: this.search?.ready ?? Promise.resolve(),
       rooms: () =>
         client
           .getRooms()
@@ -5411,13 +5725,42 @@ export class MatrixGateway {
       liveStart: async (roomId) => {
         const room = roomOf(roomId)
         const timeline = room.getLiveTimeline()
-        await indexPage(room, timeline.getEvents())
+        const events = timeline.getEvents()
+        const mutations = bootMutations.get(roomId)
+        bootMutations.delete(roomId)
+        const indexed = mutations
+          ? [...new Map([...mutations, ...events].map((event) => [event.getId(), event])).values()]
+            .sort((a, b) => a.getTs() - b.getTs())
+          : events
+        await tracked(this.settleDecryption(indexed))
+        const stale = (): boolean => cancelled() || room.getMyMembership() !== 'join'
+        if (stale()) return undefined
+        this.translateAll(indexed, this.observedCtx(room))
+        for (const event of indexed) {
+          if (event.getRelation()?.rel_type === RelationType.Replace) {
+            this.whenPageDecrypts(event, stale, () => this.indexPageEvent(event, this.observedCtx(room), null))
+          }
+        }
         return timeline.getPaginationToken(Direction.Backward) ?? undefined
       },
       fetchOlder: async (roomId, token) => {
         const room = roomOf(roomId)
         const res = await tracked(client.createMessagesRequest(roomId, token, BACKFILL_PAGE_SIZE, Direction.Backward))
-        await indexPage(room, res.chunk.map((raw) => new MatrixEvent(raw)))
+        if (cancelled()) return {}
+        const { events, edits } = await tracked(this.preparePage(roomId, res.chunk))
+        if (cancelled()) return {}
+        this.translateAll(events, this.observedCtx(room), edits)
+        const reindex = (event: MatrixEvent, edit?: MatrixEvent): void => {
+          const ctx = this.observedCtx(room)
+          this.indexPageEvent(event, ctx, eventToMessage(event, ctx), edit)
+        }
+        for (const event of events) {
+          const edit = edits.get(event)
+          this.whenPageDecrypts(event, cancelled, () => reindex(event, edit))
+          if (edit) this.whenPageDecrypts(edit, cancelled, () => {
+            if (this.applyPageEdit(event, edit) && !unreadable(event)) reindex(event, edit)
+          })
+        }
         return { end: res.end ?? undefined }
       },
       rateLimitWait: (err) => {
@@ -5535,7 +5878,11 @@ export class MatrixGateway {
     let event = room?.findEventById(realId)
     if (!event) {
       try {
-        event = new MatrixEvent(await client.fetchRoomEvent(roomId, realId))
+        const raw = await client.fetchRoomEvent(roomId, realId)
+        if (this.client !== client || (raw.room_id !== undefined && raw.room_id !== roomId)) return undefined
+        event = (await this.preparePage(roomId, [raw])).events[0]!
+        if (this.client !== client || event.isRedacted()) return undefined
+        return eventToMessage(event, this.ctx(room)) ?? undefined
       } catch (e) {
         if (e instanceof MatrixError && (e.errcode === 'M_NOT_FOUND' || e.errcode === 'M_FORBIDDEN')) return undefined
         if (this.isConnectionFailure(e, client)) throw new ConnectionError()
@@ -5660,7 +6007,7 @@ export class MatrixGateway {
       TIMELINE_PAGE,
       Direction.Backward,
     )
-    const older = await this.olderPage(res.chunk, res.end)
+    const older = await this.olderPage(room.roomId, res.chunk, res.end)
     this.noteAgentExits(room.roomId, older.events)
     return { items: this.mainTimelineItems(older.events, ctx), nextCursor: older.nextCursor }
   }
@@ -5687,7 +6034,7 @@ export class MatrixGateway {
         ),
         ended,
       ])
-      return await Promise.race([this.olderPage(res.chunk.map((raw) => ({ ...raw, room_id: roomId })), res.end), ended])
+      return await Promise.race([this.olderPage(roomId, res.chunk, res.end), ended])
     } finally {
       clearTimeout(timer)
       own.abort()
@@ -5696,23 +6043,76 @@ export class MatrixGateway {
 
   // A /messages page (dir=b, newest first) as the cursor branch reads it: chronological, decrypted, the author's
   // bundled edit applied, the thread summaries noted; no cursor once the page holds the room's start.
-  private async olderPage(chunk: Partial<IEvent>[], end: string | undefined): Promise<{ events: MatrixEvent[]; nextCursor: PageCursor | undefined }> {
-    // /messages dir=b yields newest→oldest; reverse to chronological for prepend-above.
-    const events = chunk.map((raw) => new MatrixEvent(raw)).reverse()
-    for (const ev of events) {
-      const evId = ev.getId()
-      const latest = latestReplyFromAggregation(ev)
-      if (evId && latest) this.pagedThreadLatest.set(evId, latest)
+  private async preparePage(
+    roomId: string, chunk: Partial<IEvent>[],
+  ): Promise<{ events: MatrixEvent[]; edits: Map<MatrixEvent, MatrixEvent> }> {
+    // /messages dir=b yields newest→oldest. Work on copies outside the SDK timeline.
+    const events = chunk
+      .filter((raw) => raw.room_id === undefined || raw.room_id === roomId)
+      .map((raw) => new MatrixEvent({ ...raw, room_id: roomId })).reverse()
+    const edits = new Map<MatrixEvent, MatrixEvent>()
+    for (const event of events) {
+      const raw = event.getServerAggregatedRelation<Partial<IEvent>>(RelationType.Replace)
+      if (!raw || !editAppliesTo(raw.sender, event.getSender()) ||
+          (raw.room_id !== undefined && raw.room_id !== roomId)) continue
+      edits.set(event, new MatrixEvent({ ...raw, room_id: roomId }))
     }
-    // A raw event carries its latest edit bundled; the SDK applies it only to events in a timeline.
-    const replaced = events.flatMap((ev) => {
-      const edit = ev.getServerAggregatedRelation<Partial<IEvent>>(RelationType.Replace)
-      return edit ? [{ ev, edit: new MatrixEvent(edit) }] : []
-    })
-    await this.settleDecryption([...events, ...replaced.map((r) => r.edit)])
-    // Only the author's edit applies (PLANO-AGENTES §8.30), even if the server already filtered.
-    for (const { ev, edit } of replaced) {
-      if (!edit.isDecryptionFailure() && editAppliesTo(edit.getSender(), ev.getSender())) ev.makeReplaced(edit)
+    await this.settleDecryption([...events, ...edits.values()])
+    for (const [event, edit] of edits) {
+      if (!unreadable(edit)) {
+        this.applyPageEdit(event, edit)
+        edits.delete(event)
+      }
+    }
+    return { events, edits }
+  }
+
+  private applyPageEdit(event: MatrixEvent, edit: MatrixEvent): boolean {
+    const relation = edit.getRelation()
+    if (event.isRedacted() || edit.getType() !== EventType.RoomMessage || edit.isRedacted() ||
+        edit.getRoomId() !== event.getRoomId() || !editAppliesTo(edit.getSender(), event.getSender()) ||
+        (relation && (relation.rel_type !== RelationType.Replace || relation.event_id !== event.getId())) ||
+        !editKindMatches(edit.getContent()['m.new_content'], readableOriginalContent(event))) return false
+    event.makeReplaced(edit)
+    return true
+  }
+
+  private whenPageDecrypts(event: MatrixEvent, cancelled: () => boolean, apply: () => void): void {
+    if (!unreadable(event) || event.isRedacted()) return
+    const onDecrypt = (): void => {
+      if (!cancelled() && unreadable(event) && !event.isRedacted()) return
+      event.off(MatrixEventEvent.Decrypted, onDecrypt)
+      if (!cancelled() && !event.isRedacted()) apply()
+    }
+    event.on(MatrixEventEvent.Decrypted, onDecrypt)
+  }
+
+  private async olderPage(roomId: string, chunk: Partial<IEvent>[], end: string | undefined): Promise<{ events: MatrixEvent[]; nextCursor: PageCursor | undefined }> {
+    const client = this.require()
+    const { events, edits } = await this.preparePage(roomId, chunk)
+    for (const event of events) {
+      const id = event.getId()
+      const latest = latestReplyFromAggregation(event)
+      if (id && latest) this.pagedThreadLatest.set(id, latest)
+      // Raw pages bypass the SDK mapper, so forward once, after the first decrypt attempt.
+      if (unreadable(event)) client.reEmitter.reEmit(event, [MatrixEventEvent.Decrypted])
+      const edit = edits.get(event)
+      if (!edit) continue
+      if (readableOriginalContent(event)?.msgtype === APPROVAL_MSGTYPE) {
+        client.reEmitter.reEmit(edit, [MatrixEventEvent.Decrypted])
+        event.makeReplaced(edit)
+        continue
+      }
+      this.whenPageDecrypts(edit, () => this.client !== client, () => {
+        if (!this.applyPageEdit(event, edit) || unreadable(event)) return
+        const room = client.getRoom(roomId) ?? undefined
+        const message = eventToMessage(event, this.ctx(room))
+        if (message) {
+          this.noteApprovalCard(message, event)
+          this.noteCardTarget(message, event)
+          this.emit({ t: 'message.edited', channelId: message.channelId, message })
+        }
+      })
     }
     return { events, nextCursor: end && !reachesRoomStart(events) ? (end as PageCursor) : undefined }
   }

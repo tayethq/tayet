@@ -2,6 +2,7 @@
 export * from './translate'
 export * from './edit-author'
 export * from './approval'
+export * from './card'
 export * from './panel'
 export * from './commands'
 export * from './mention-groups'

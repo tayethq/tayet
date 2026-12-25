@@ -43,7 +43,7 @@ describe.skipIf(!SYNAPSE)('gate do pertencimento à org — #all por convite e k
     events.flatMap((e) => (e.t === 'channel.added' && e.channel.kind === 'public' ? [e.channel] : []))
 
   beforeAll(async () => {
-    ;[member, guest] = await freshUsers(['orgmm', 'orgmg'])
+    ;[member, guest] = await freshUsers(['orgmm', 'orgmg'], { oidc: ['orgmg'] })
     ;({ token: systemToken, roomId } = await orgSystemSession())
   }, 120_000)
 
@@ -94,7 +94,7 @@ describe.skipIf(!SYNAPSE)('gate do pertencimento à org — #all por convite e k
       expect((await acl.getChannels()).filter((c) => c.kind === 'public')).toHaveLength(0)
 
       // O próprio criador do canal, com PL de dono, é guest no roster dele: guest vem de kind.
-      const channel = await acl.createChannel({ name: 'guest-room', kind: 'public' })
+      const channel = await acl.createChannel({ name: `guest-room-${guest.name}`, kind: 'public' })
       const roster = await until(async () => {
         const known = (await acl.getChannels()).some((c) => c.id === channel)
         const ms = known ? await acl.getMembers(channel) : []

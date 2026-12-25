@@ -1,3 +1,4 @@
+import type { CardBlock } from './card'
 import type { Brand } from './brand'
 import type { ChannelId, UserId, MessageId, DeviceId, MediaRef, FormId } from './ids'
 import type { RichDoc } from './rich'
@@ -244,8 +245,9 @@ export type UnsupportedShape = { msgtype?: string; eventType: string }
 // is never a Message: it folds into the card.
 export type MessageBody =
   | { kind: 'text'; text: string; rich?: RichDoc }
+  | { kind: 'card'; text: string; blocks?: CardBlock[] }
   // `answerers`: the only people whose answer counts, present only on a card that names them.
-  | { kind: 'approval'; text: string; request?: RichDoc; options: ApprovalOption[]; answerers?: UserId[]; state: ApprovalState }
+  | { kind: 'approval'; text: string; request?: RichDoc; blocks?: CardBlock[]; changedAt?: Timestamp; options: ApprovalOption[]; answerers?: UserId[]; state: ApprovalState }
   | { kind: 'image'; media: MediaRef; alt?: string; width?: number; height?: number; blurhash?: string }
   | {
       kind: 'file'

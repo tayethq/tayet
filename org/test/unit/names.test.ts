@@ -353,17 +353,19 @@ describe('reservations', () => {
     expect((await reserve('tok-cofre', 'Vendas')).status).toBe(403)
   })
 
-  it('holds at most five pending per account; asking the same name again replaces the ficha', async () => {
+  it('holds at most five pending per account and keeps the original ficha on conflict', async () => {
     const first = await reserve('tok-alice', 'n1')
-    const again = await reserve('tok-alice', 'N1')
-    expect(again.status).toBe(201)
-    expect(again.body.ficha).not.toBe(first.body.ficha)
-    expect((await confirm('tok-alice', first.body.ficha, R1)).status).toBe(404)
-    for (const n of ['n2', 'n3', 'n4', 'n5']) expect((await reserve('tok-alice', n)).status).toBe(201)
+    expect(first.status).toBe(201)
+    expect(await reserve('tok-alice', 'N1')).toEqual({ status: 409, body: { reason: 'name_in_use' } })
+    const second = await reserve('tok-alice', 'n2')
+    expect(second.status).toBe(201)
+    for (const n of ['n3', 'n4', 'n5']) expect((await reserve('tok-alice', n)).status).toBe(201)
     expect(await reserve('tok-alice', 'n6')).toEqual({ status: 429, body: { reason: 'too_many_pending' } })
     expect((await reserve('tok-bob', 'n6')).status).toBe(201)
-    expect((await release('tok-alice', again.body.ficha)).status).toBe(204)
+    expect((await release('tok-alice', second.body.ficha)).status).toBe(204)
     expect((await reserve('tok-alice', 'n6b')).status).toBe(201)
+    nameRoom(R1, 'N1', { alice: 100 })
+    expect((await confirm('tok-alice', first.body.ficha, R1)).status).toBe(204)
   })
 
   it('a reservation expires after ten minutes: the name is free and the ficha unknown', async () => {
@@ -383,6 +385,59 @@ describe('reservations', () => {
     expect((await release('tok-alice', r.body.ficha)).status).toBe(204)
     expect((await release('tok-alice', 'b'.repeat(32))).status).toBe(204)
     expect((await reserve('tok-bob', 'Vendas')).status).toBe(201)
+  })
+})
+
+describe('same-account reservations', () => {
+  const alice = identities['tok-alice']!
+  const reserveForAlice = (name: string, room?: string) => names.reserve(alice, name, room)
+
+  beforeEach(async () => {
+    names = build()
+    await names.start()
+  })
+
+  it('refuses a second reservation without a room and lets the first confirm', async () => {
+    const first = await reserveForAlice('Vendas')
+    expect(first.status).toBe(201)
+    expect(await reserveForAlice('Vendas')).toEqual({ status: 409, body: { reason: 'name_in_use' } })
+    expect(lines.at(-1)).toEqual({ sub: 'sub-alice', verb: 'names.reserve', outcome: 'conflict' })
+    nameRoom(R1, 'Vendas', { alice: 100 })
+    expect((await names.confirm(alice, String(first.body.ficha), R1, 'tok-alice')).status).toBe(204)
+  })
+
+  it('reuses the same room ficha and expiry even at the pending limit', async () => {
+    const first = await reserveForAlice('Vendas', R1)
+    expect(first.status).toBe(201)
+    clock += 1_000
+    expect(await reserveForAlice('Vendas', R1)).toEqual(first)
+    expect(lines.at(-1)).toEqual({ sub: 'sub-alice', verb: 'names.reserve', outcome: 'unchanged' })
+    for (const n of ['n2', 'n3', 'n4', 'n5']) expect((await reserveForAlice(n)).status).toBe(201)
+    expect(await reserveForAlice('Vendas', R1)).toEqual(first)
+    expect(await reserveForAlice('n6')).toEqual({ status: 429, body: { reason: 'too_many_pending' } })
+  })
+
+  it('refuses a second room for the same account and lets the first room confirm', async () => {
+    const first = await reserveForAlice('Vendas', R1)
+    expect(first.status).toBe(201)
+    expect(await reserveForAlice('Vendas', R2)).toEqual({ status: 409, body: { reason: 'name_in_use' } })
+    nameRoom(R1, 'Vendas', { alice: 100 })
+    expect((await names.confirm(alice, String(first.body.ficha), R1, 'tok-alice')).status).toBe(204)
+  })
+
+  it('refuses to bind a live reservation without a room to an explicit room', async () => {
+    expect((await reserveForAlice('Vendas')).status).toBe(201)
+    expect(await reserveForAlice('Vendas', R1)).toEqual({ status: 409, body: { reason: 'name_in_use' } })
+  })
+
+  it('issues a fresh ficha to the same account after expiry', async () => {
+    const first = await reserveForAlice('Vendas', R1)
+    expect(first.status).toBe(201)
+    clock += RESERVATION_TTL_MS
+    const again = await reserveForAlice('Vendas', R1)
+    expect(again.status).toBe(201)
+    expect(again.body.ficha).toMatch(/^[0-9a-f]{32}$/)
+    expect(again.body.ficha).not.toBe(first.body.ficha)
   })
 })
 

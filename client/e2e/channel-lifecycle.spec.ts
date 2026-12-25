@@ -7,7 +7,7 @@ import { LIST, MANAGE, PROFILE } from './support/labels'
 import { signIn } from './support/login'
 import { addMember, createChannel, deleteSharedRooms, leaveChannel, openManage, removeMember, saveChannel, setRole } from './support/rooms'
 import { channelFacts, liftSendLimit, syncCarriesStateAfter, type ChannelFacts } from './support/server-facts'
-import { channelRow, send } from './support/workspace'
+import { captureHeaderLine, channelRow, expectHeaderLine, send } from './support/workspace'
 
 // ROTEIRO-U2 2.3: a channel's whole life, end to end (PLANO-RELEASE-PUBLICA §8.55). ari (A) creates
 // and administers; bel (B) is added, promoted, demoted, removed, added again, and leaves on her own —
@@ -134,6 +134,10 @@ test('channel lifecycle: private, rename, roles, honest refusal, remove and re-a
       await expect(channelRow(pageB, renamed)).toBeVisible({ timeout: 30_000 })
       await expect(channelRow(pageB, channelName)).toHaveCount(0)
       await expect(headerName(pageB)).toContainText(renamed)
+      // header-line: a channel with a topic, on ari's page.
+      await expect(pageA.locator('.channel-header__topic')).toContainText(topic)
+      await expectHeaderLine(pageA)
+      await captureHeaderLine(pageA, 'channel-topic')
       await expectNoProtocolLeak(pageA, pageB)
     })
 

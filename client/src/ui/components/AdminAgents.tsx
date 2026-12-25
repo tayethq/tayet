@@ -26,7 +26,7 @@ export function AdminAgents({
   policy: AgentPolicy
   onSetPolicy?: (policy: AgentPolicy) => Promise<void>
   onAddAgent?: () => void
-  onAction: (person: Person, action: RowAction) => void
+  onAction: (person: Person, action: RowAction, opener: HTMLButtonElement | null) => void
 }) {
   const [openId, setOpenId] = useState<UserId | undefined>(undefined)
   const [busy, setBusy] = useState(false)
@@ -151,7 +151,7 @@ export function AdminAgents({
                     open={openId === user.id}
                     onOpen={() => setOpenId(user.id)}
                     onDismiss={() => setOpenId(undefined)}
-                    onPick={(action) => onAction(person, action)}
+                    onPick={(action, opener) => onAction(person, action, opener)}
                   />
                 </div>
               )

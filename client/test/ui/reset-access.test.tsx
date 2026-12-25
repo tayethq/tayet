@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, afterEach, vi } from 'vitest'
-import { render, cleanup, act, fireEvent } from '@testing-library/react'
+import { render, cleanup, act, fireEvent, waitFor } from '@testing-library/react'
 import { ResetAccessBanner } from '../../src/ui/components/ResetAccessBanner'
 import { AccountSettings } from '../../src/ui/components/AccountSettings'
 import { App } from '../../src/ui/App'
@@ -8,6 +8,7 @@ import { findProtocolLeaksInText } from '@tayet/shared/leak-scan'
 import type { Acl, DomainEvent, Device, UserId } from '../../src/acl'
 import { noExport } from '../support/data-export-fake'
 import { idleLanguage } from '../support/language-fake'
+import { copy } from '../support/copy'
 
 afterEach(cleanup)
 
@@ -317,6 +318,26 @@ describe('App — reset entry points end to end (ADR-019)', () => {
     fireEvent.click(getByRole('button', { name: /Redefinir o acesso$/i }))
     expect(resetCalls()).toBe(1)
     await findByText('Confirme na janela que abriu. Esta tela segue sozinha depois.')
+  })
+
+  it('leaves a pending reset in the banner after stepping back through the account with Escape', async () => {
+    const { acl, resetCalls } = fakeAcl(() => new Promise(() => {}))
+    const ui = render(<App acl={acl} onSignOut={() => {}} />)
+    fireEvent.click(await ui.findByRole('button', { name: /Sua conta/i }))
+    fireEvent.click(ui.getByRole('button', { name: /Acessos à sua conta/i }))
+    fireEvent.click(ui.getByRole('button', { name: /Redefinir o acesso da conta/i }))
+    fireEvent.click(ui.getByRole('button', { name: /^Redefinir o acesso$/i }))
+    const pending = ui.getByRole('dialog')
+    expect(pending.querySelector('button')).toBeNull()
+    await waitFor(() => expect(document.activeElement).toBe(pending))
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    expect(document.activeElement).toBe(ui.getByText(copy.account.accessSubtitle))
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    expect(document.activeElement).toBe(ui.getByRole('dialog', { name: /Sua conta/i }))
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    expect(ui.queryByRole('dialog')).toBeNull()
+    expect(await ui.findByText('Confirme na janela que abriu. Esta tela segue sozinha depois.')).toBeTruthy()
+    expect(resetCalls()).toBe(1)
   })
 
   it('settings entry drives the SAME verb, available without any device.attention', async () => {

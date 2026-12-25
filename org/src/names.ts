@@ -352,12 +352,16 @@ export function createNames(deps: {
         await audit.record({ sub: actor.sub, verb: 'names.reserve', outcome: 'conflict' })
         return inUse
       }
-      const held = live(pendingByKey.get(key))
-      if (held !== undefined && held.sub !== actor.sub) {
+      const heldFicha = pendingByKey.get(key)
+      const held = live(heldFicha)
+      if (held !== undefined) {
+        if (heldFicha !== undefined && held.sub === actor.sub && room !== undefined && held.room === room) {
+          await audit.record({ sub: actor.sub, verb: 'names.reserve', outcome: 'unchanged' })
+          return { status: 201, body: { ficha: heldFicha, expiresAt: new Date(held.expiresAt).toISOString() } }
+        }
         await audit.record({ sub: actor.sub, verb: 'names.reserve', outcome: 'conflict' })
         return inUse
       }
-      if (held !== undefined) dropPending(pendingByKey.get(key)!)
       const mine = [...pending.keys()].filter((f) => live(f)?.sub === actor.sub).length
       if (mine >= MAX_PENDING_PER_ACCOUNT) {
         await audit.record({ sub: actor.sub, verb: 'names.reserve', outcome: 'rate_limited' })

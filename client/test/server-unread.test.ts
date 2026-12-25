@@ -114,7 +114,7 @@ function ev(id: string, o: { sender?: string; mention?: boolean; type?: string; 
   }
 }
 
-function fakeRoom(opts: { encrypted: boolean; main?: (FakeEvent | MatrixEvent)[]; thread?: FakeEvent[]; read?: string[] }) {
+function fakeRoom(opts: { encrypted: boolean; main?: (FakeEvent | MatrixEvent)[]; thread?: FakeEvent[]; read?: string[]; edits?: MatrixEvent[] }) {
   return {
     roomId: ROOM,
     name: 'room',
@@ -131,6 +131,12 @@ function fakeRoom(opts: { encrypted: boolean; main?: (FakeEvent | MatrixEvent)[]
     // What the SDK would answer in an encrypted room: the server's non-zero counts were dropped.
     getUnreadNotificationCount: () => 0,
     getUnfilteredTimelineSet: () => ({ getTimelines: () => [{ getEvents: () => opts.main ?? [] }] }),
+    relations: {
+      getChildEventsForEvent: (id: string, relation: string, type: string) =>
+        relation === 'm.replace' && type === 'm.room.message'
+          ? { getRelations: () => (opts.edits ?? []).filter((edit) => edit.getRelation()?.event_id === id) }
+          : undefined,
+    },
     getThreads: () => [{ events: opts.thread ?? [] }],
     hasUserReadEvent: (_me: string, id: string) => (opts.read ?? []).includes(id),
   }
@@ -227,4 +233,24 @@ describe('encryptedUnreadMentions (ADR-068 D4)', () => {
     expect(encryptedUnreadMentions(room as never, ME)).toBe(2)
     expect(encryptedUnreadMentions(room as never, null)).toBe(0)
   })
+})
+
+it('counts encrypted unread mentions from the winning edit in the room relations', () => {
+  const original = new MatrixEvent({
+    event_id: '$target', room_id: ROOM, sender: OTHER, type: 'm.room.message', origin_server_ts: 1000,
+    content: { msgtype: 'm.text', body: 'before' },
+  })
+  const edit = (id: string, mentions: object) => new MatrixEvent({
+    event_id: id, room_id: ROOM, sender: OTHER, type: 'm.room.message', origin_server_ts: 2000,
+    content: {
+      'm.relates_to': { rel_type: 'm.replace', event_id: '$target' },
+      'm.new_content': { msgtype: 'm.text', body: 'revised', 'm.mentions': mentions },
+    },
+  })
+  original.makeReplaced(edit('$a', {}))
+  const winner = edit('$z', { user_ids: [ME] })
+  const room = fakeRoom({ encrypted: true, main: [original], edits: [winner] })
+  expect(encryptedUnreadMentions(room as never, ME)).toBe(1)
+  const ctx = { ...ctxWith(undefined), editsFor: () => [winner] }
+  expect(roomToChannel(room as never, ctx).unread.mentions).toBe(1)
 })

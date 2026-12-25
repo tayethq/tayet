@@ -1,3 +1,4 @@
+import { withNames } from './support/names-fake'
 import { describe, it, expect, afterEach } from 'vitest'
 import { MatrixError } from 'matrix-js-sdk'
 import { MatrixGateway } from '../src/acl/internal/matrix-client'
@@ -154,6 +155,7 @@ function harness() {
   const gateway = new MatrixGateway({ mode: 'strict', telemetry, serverUrl: 'http://x' })
   const internals = gateway as unknown as { client: unknown; live: boolean; wireEvents(client: unknown): void }
   internals.client = fakeClient
+  withNames(gateway)
   internals.wireEvents(fakeClient)
   internals.live = true // the first sync has prepared
   gateways.push(gateway)

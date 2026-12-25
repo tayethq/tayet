@@ -146,6 +146,16 @@ describe('AgentFormDialog — the shell', () => {
     expect(document.activeElement).toBe(r.getByLabelText('Título da página'))
   })
 
+  it('links the plain form context', () => {
+    const address = 'https://example.com'
+    const fields: FormField[] = [{ kind: 'context', text: `Ver ${address}.` }, ...FIELDS]
+    const { getByRole } = render(<AgentFormDialog form={formOf({ kind: 'open' }, fields)} agent={AGENT} onSubmit={vi.fn()} onClose={vi.fn()} />)
+    const link = getByRole('link', { name: address })
+    expect(link.getAttribute('href')).toBe(address)
+    expect(link.getAttribute('target')).toBe('_blank')
+    expect(link.getAttribute('rel')).toBe('noopener noreferrer nofollow')
+  })
+
   it('a rich context goes by the card body path (RichText)', () => {
     const fields: FormField[] = [
       { kind: 'context', text: 'Revise o título', rich: [{ t: 'p', children: [{ t: 'text', text: 'Revise o ' }, { t: 'strong', children: [{ t: 'text', text: 'título' }] }] }] },

@@ -361,11 +361,14 @@ describe('R4: a late leave closes only the details it started from', () => {
     } else {
       fireEvent.click(v.getByRole('button', { name: copy.group.leave }))
       fireEvent.click(v.getByRole('button', { name: copy.channel.leave }))
-      for (const name of [copy.group.leave, copy.group.details]) fireEvent.keyDown(v.getByRole('dialog', { name }), { key: 'Escape' })
+      const confirm = v.getByRole('dialog', { name: copy.group.leave })
+      fireEvent.keyDown(confirm, { key: 'Escape' })
+      expect(v.getByRole('dialog', { name: copy.group.leave })).toBe(confirm)
     }
     expect(v.queryByRole(narrow ? 'region' : 'dialog', { name: copy.group.details })).toBeNull()
     act(() => v.select(GROUP2.id))
     v.press(v.more())
+    expect(v.queryByRole('dialog', { name: copy.group.leave })).toBeNull()
     await act(async () => verb.resolve())
     v.h.land()
     expect(v.leave).toHaveBeenCalledWith(GROUP.id)

@@ -1,3 +1,4 @@
+import { withNames } from './support/names-fake'
 import { describe, it, expect, vi } from 'vitest'
 import { MatrixGateway } from '../src/acl/internal/matrix-client'
 import { createPeopleClient, type PeopleClient } from '../src/acl/internal/escrow-client'
@@ -222,7 +223,10 @@ describe('updateMyProfile recusa apelido de agente (ADR-086 dec. 6, UX)', () => 
 
   it.each(['Relatórios', '  relatorios ', 'RELATÓRIOS', 'Ajudante'])('"%s" → NameInUseError antes de qualquer escrita', async (nickname) => {
     const { gateway, setDisplayName, setAccountData } = gatewayWith(rooms())
+    const setNickname = vi.fn()
+    withNames(gateway, { setNickname })
     await expect(gateway.updateMyProfile({ nickname })).rejects.toBeInstanceOf(NameInUseError)
+    expect(setNickname).not.toHaveBeenCalled()
     expect(setDisplayName).not.toHaveBeenCalled()
     expect(setAccountData).not.toHaveBeenCalled()
   })
@@ -230,6 +234,7 @@ describe('updateMyProfile recusa apelido de agente (ADR-086 dec. 6, UX)', () => 
   it('nome de lápide, nome de pessoa e limpar o apelido passam', async () => {
     for (const nickname of ['Antigo', 'Eu', '']) {
       const { gateway, setDisplayName } = gatewayWith(rooms())
+      withNames(gateway)
       await gateway.updateMyProfile({ nickname })
       expect(setDisplayName).toHaveBeenCalled()
     }

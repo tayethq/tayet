@@ -1,15 +1,16 @@
+import { mkdir, writeFile } from 'node:fs/promises'
 import { test, expect, type Locator, type Page } from '@playwright/test'
 import { mintOidcSession } from '../test/support/mint-oidc'
 import { APP_URL, ESCROW_URL, escapeRegExp } from '../test/support/stack-env'
 import { HOMESERVER, whoami } from '../test/support/synapse'
 import { NARA, OTTO } from './fixtures/users'
-import { accountSettings, closeAccount } from './support/account'
+import { accountSettings, closeAccount, openProfileEditor } from './support/account'
 import { expectNoProtocolLeak } from './support/assertions'
 import { ConsoleLedger, FIRST_LOGIN_404, recognizedSet404 } from './support/console'
-import { AGENT_EXIT, AGENTS, MANAGE, OWN_AGENT_EDIT, OWN_AGENTS } from './support/labels'
+import { ACCOUNT, ACCOUNT_PHONE, AGENT_EXIT, AGENTS, APP, DATA_EXPORT, LIST, MANAGE, NEW_CONVERSATION, OWN_AGENT_EDIT, OWN_AGENTS } from './support/labels'
 import { signIn } from './support/login'
 import { addMember, closePicker, createChannel, deleteSharedRooms, openManage } from './support/rooms'
-import { channelRow, messages } from './support/workspace'
+import { channelRow, conversations, messages } from './support/workspace'
 
 // The operator's edit on the wide window, subslice 2c-2 (PLANO-ADMIN §8.19 X1 to X9; account-access.md §18.4 items 1
 // and 2, §22; ADR-120 Proposto dec. 10 and 15). nara, a member, creates her agent in "Seus agentes" and puts it in two
@@ -24,7 +25,7 @@ import { channelRow, messages } from './support/workspace'
 // writes the organization's policy (org-admin-agents.spec.ts is the only one that does); a creation refused by it is
 // repeated, as the dialog allows (S4).
 //
-// Secrets: the credential is in the DOM while the dialog is open → no trace, video or screenshot.
+// Secrets: no automatic captures. The fidelity sweep asserts that no credential is in the DOM before each shot.
 test.use({ trace: 'off', video: 'off', screenshot: 'off' })
 
 const suffix = Math.random().toString(36).slice(2, 7)
@@ -34,8 +35,12 @@ const SHARED = `relatorios-${suffix}`
 const SOLO = `rascunhos-${suffix}`
 const SEEN_MS = 60_000
 
-const org = (method: string, path: string, token: string): Promise<Response> =>
-  fetch(`${ESCROW_URL}${path}`, { method, headers: { Authorization: `Bearer ${token}` } })
+const org = (method: string, path: string, token: string, body?: unknown): Promise<Response> =>
+  fetch(`${ESCROW_URL}${path}`, {
+    method,
+    headers: { Authorization: `Bearer ${token}`, ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}) },
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+  })
 
 // The agent, by raw fetch with the credential shown once. No id or token reaches a log line.
 class Agent {
@@ -96,6 +101,189 @@ async function openOwnAgents(page: Page): Promise<void> {
   await expect(page.getByRole('dialog', { name: OWN_AGENTS.entry })).toBeVisible()
 }
 
+async function expectInsideViewport(locator: Locator, width: number, height: number): Promise<void> {
+  const box = await locator.boundingBox({ timeout: 1_000 })
+  if (!box) throw new Error('Missing bounds for the dialog or one of its controls')
+  expect(box.x).toBeGreaterThanOrEqual(0)
+  expect(box.y).toBeGreaterThanOrEqual(0)
+  expect(box.x + box.width).toBeLessThanOrEqual(width)
+  expect(box.y + box.height).toBeLessThanOrEqual(height)
+}
+
+const ownAgentsList = (surface: Locator): Locator => surface.getByRole('list', { name: OWN_AGENTS.entry, exact: true })
+const ownAgentsButton = (surface: Locator, name: string): Locator => surface.getByRole('button', { name, exact: true })
+
+async function ownAgentsBox(locator: Locator) {
+  return locator.evaluate((el) => {
+    const style = getComputedStyle(el)
+    const fields = ['max-height', 'overflow-y', 'min-height', 'padding', 'margin', 'gap']
+    return {
+      box: el.getBoundingClientRect().toJSON(),
+      styles: Object.fromEntries(fields.map((field) => [field, style.getPropertyValue(field)])),
+      scrollHeight: el.scrollHeight,
+      clientHeight: el.clientHeight,
+      scrollTop: el.scrollTop,
+    }
+  })
+}
+
+async function captureOwnAgents(
+  surface: Locator,
+  body: Locator,
+  state: string,
+  folder: string,
+  sweep: Record<string, unknown>,
+): Promise<void> {
+  const page = surface.page()
+  const wide = state.startsWith('wide-')
+  const root = page.locator('html')
+  const original = await root.getAttribute('data-theme')
+  try {
+    for (const theme of ['light', 'dark']) {
+      await root.evaluate((el, theme) => {
+        if (theme === 'dark') el.setAttribute('data-theme', 'dark')
+        else el.removeAttribute('data-theme')
+      }, theme)
+      const shot = `${state}-${theme}`
+      const clip = wide ? await surface.boundingBox() : undefined
+      if (wide && !clip) throw new Error(`Missing dialog bounds for ${state}`)
+      const bodyBox = await ownAgentsBox(body)
+      if (state === 'wide-720') expect(bodyBox.scrollHeight).toBe(bodyBox.clientHeight)
+      const close = ownAgentsButton(surface, ACCOUNT.close)
+      if (!wide) await expect(close).toHaveCount(0)
+      sweep[shot] = {
+        viewport: page.viewportSize(),
+        card: await ownAgentsBox(surface),
+        body: bodyBox,
+        list: await ownAgentsList(surface).boundingBox(),
+        rowsHeight: await ownAgentsList(surface).getByRole('listitem').evaluateAll((rows) =>
+          rows.reduce((height, row) => height + row.getBoundingClientRect().height, 0)),
+        header: await surface.locator(wide ? '.ui-dialog__header' : '.account-screen__header').boundingBox(),
+        close: wide ? await close.boundingBox() : null,
+        back: await ownAgentsButton(surface, ACCOUNT_PHONE.back).boundingBox(),
+        create: await ownAgentsButton(surface, OWN_AGENTS.create).boundingBox(),
+      }
+      await expect(page.locator('[data-agent-credential]')).toHaveCount(0)
+      await page.screenshot({
+        path: `${folder}/${shot}.png`,
+        ...(clip ? { clip } : { fullPage: true }),
+        scale: 'css',
+        caret: 'hide',
+        animations: 'disabled',
+      })
+    }
+  } finally {
+    await root.evaluate((el, theme) => {
+      if (theme === null) el.removeAttribute('data-theme')
+      else el.setAttribute('data-theme', theme)
+    }, original)
+  }
+}
+
+async function hitTarget(button: Locator, size: number) {
+  await expect(button).toBeVisible()
+  const points = await button.evaluate((el, size) => {
+    const card = el.closest('.ui-dialog')!
+    // Tab and screenshot capture can leave the header scrolled and its hit area clipped.
+    card.scrollTop = 0
+    const bounds = card.getBoundingClientRect()
+    const border = getComputedStyle(card)
+    const box = el.getBoundingClientRect()
+    const x = Math.max(bounds.left + parseFloat(border.borderLeftWidth),
+      Math.min(box.x + (box.width - size) / 2, bounds.right - parseFloat(border.borderRightWidth) - size))
+    const y = Math.max(bounds.top + parseFloat(border.borderTopWidth),
+      Math.min(box.y + (box.height - size) / 2, bounds.bottom - parseFloat(border.borderBottomWidth) - size))
+    const neighborPoints = () => {
+      const hits: Array<Element | null> = []
+      for (let dy = 0.5; dy < size; dy++) {
+        for (let dx = 0.5; dx < size; dx++) {
+          hits.push(document.elementFromPoint(x + dx, y + dy)?.closest('button, a[href], input, [role="button"]') ?? null)
+        }
+      }
+      return hits
+    }
+    const withTargets = neighborPoints()
+    const baseline = document.createElement('style')
+    baseline.textContent = '.ui-dialog__close::after, .ui-dialog__back::after { content: none }'
+    document.head.append(baseline)
+    const lostNeighborPoints = neighborPoints().filter((hit, index) => hit && hit !== el && hit !== withTargets[index]).length
+    baseline.remove()
+    const edges = [
+      { x: x + 1, y: y + size / 2 },
+      { x: x + size - 1, y: y + size / 2 },
+      { x: x + size / 2, y: y + 1 },
+      { x: x + size / 2, y: y + size - 1 },
+    ].map((point) => ({
+      ...point,
+      hits: document.elementFromPoint(point.x, point.y) === el,
+      outside: point.x < box.left || point.x >= box.right || point.y < box.top || point.y >= box.bottom,
+    }))
+    return { edges, lostNeighborPoints }
+  }, size)
+  expect(points.lostNeighborPoints).toBe(0)
+  expect(points.edges.every(({ hits }) => hits), `${size}px hit target: ${JSON.stringify(points)}`).toBe(true)
+  const outside = points.edges.find((point) => point.outside)
+  expect(outside).toBeDefined()
+  return outside!
+}
+
+async function captureDialogFocus(surface: Locator, state: string, folder: string, sweep: Record<string, unknown>) {
+  const page = surface.page()
+  const root = page.locator('html')
+  const original = await root.getAttribute('data-theme')
+  const close = surface.locator('.ui-dialog__close')
+  await expect(surface).toBeVisible()
+  const { baseline, boxes } = await surface.evaluate(async (card) => {
+    await document.fonts.ready
+    const box = (selector: string, glyph = false) => {
+      const el = card.querySelector(selector)
+      if (!el) return null
+      const range = document.createRange()
+      range.selectNodeContents(el)
+      return (glyph ? range.getBoundingClientRect() : el.getBoundingClientRect()).toJSON()
+    }
+    const measure = () => ({
+      header: box('.ui-dialog__header'), title: box('.ui-dialog__title'),
+      close: box('.ui-dialog__close'), closeGlyph: box('.ui-dialog__close', true),
+      back: box('.ui-dialog__back'), backGlyph: box('.ui-dialog__back', true),
+    })
+    const boxes = measure()
+    // Take both readings in one task so contact or agent data cannot resize the card between them.
+    const style = document.createElement('style')
+    style.textContent = '.ui-dialog__hit { display: contents } .ui-dialog__close::after, .ui-dialog__back::after { content: none }'
+    document.head.append(style)
+    try {
+      return { baseline: measure(), boxes }
+    } finally {
+      style.remove()
+    }
+  })
+  expect(boxes, `${state}: header and glyph boxes`).toEqual(baseline)
+  sweep[state] = { viewport: page.viewportSize(), baseline, boxes }
+  try {
+    for (const theme of ['light', 'dark']) {
+      await root.evaluate((el, mode) => el.setAttribute('data-theme', mode), theme)
+      await surface.focus()
+      await expect(surface).toBeFocused()
+      await expect(surface).toHaveCSS('outline-style', 'none')
+      await expect(page.locator('[data-agent-credential]')).toHaveCount(0)
+      await page.screenshot({ path: `${folder}/${state}-${theme}-card.png`, animations: 'disabled' })
+      const controls = await surface.locator('button, input, select, textarea, a[href], [tabindex]').count()
+      for (let i = 0; i < controls + 2 && !(await close.evaluate((el) => el === document.activeElement)); i++) {
+        await page.keyboard.press('Tab')
+      }
+      await expect(close).toBeFocused()
+      await expect(page.locator('[data-agent-credential]')).toHaveCount(0)
+      await page.screenshot({ path: `${folder}/${state}-${theme}-close.png`, animations: 'disabled' })
+    }
+  } finally {
+    await root.evaluate((el, mode) => {
+      if (mode === null) el.removeAttribute('data-theme')
+      else el.setAttribute('data-theme', mode)
+    }, original)
+  }
+}
+
 async function confirmTakeOut(confirm: Locator): Promise<void> {
   const button = confirm.getByRole('button', { name: OWN_AGENT_EDIT.takeOutConfirm, exact: true })
   const alert = confirm.getByRole('alert')
@@ -129,7 +317,7 @@ async function addAgentTo(page: Page, agent: Agent, channel: string): Promise<vo
 }
 
 test("own agent edit: the operator lists the agent's conversations, takes it out, renames, reissues and removes it", async ({ browser }) => {
-  test.setTimeout(480_000)
+  test.setTimeout(660_000)
   await deleteSharedRooms('nara', 'otto')
   const ravi = (await mintOidcSession('ravi', 'ravipass123')).accessToken
   const ctxA = await browser.newContext()
@@ -290,6 +478,203 @@ test("own agent edit: the operator lists the agent's conversations, takes it out
       await confirm.getByRole('button', { name: AGENTS.removeConfirm, exact: true }).click()
       await expect(confirm).toHaveCount(0, { timeout: 30_000 })
       await expect(ownAgent(pageA, RENAMED)).toHaveCount(0, { timeout: SEEN_MS })
+    })
+
+    await test.step('11. AG1: with five agents in a short wide window, the body scrolls and the header stays in view', async () => {
+      // Nara signs in through Dex in step 0. Reuse that session for the org API.
+      const token = await pageA.evaluate(() => {
+        const session = JSON.parse(localStorage.getItem('tayet.session') ?? '{}') as { accessToken?: string }
+        return session.accessToken
+      })
+      if (!token) throw new Error('Missing session token for the signed-in agent operator')
+      const names = Array.from({ length: 5 }, (_, i) => `Teto ${suffix} ${i + 1}`)
+      const ids: string[] = []
+      const wide = { width: 1280, height: 720 }
+      const short = { width: 1280, height: 360 }
+      const narrow = { width: 390, height: 844 }
+      const folder = 'fidelity-results/own-agents-cap'
+      const sweep: Record<string, unknown> = {}
+      const dialog = pageA.getByRole('dialog', { name: OWN_AGENTS.entry, exact: true })
+      const body = dialog.locator(':scope > .account-settings--agents')
+      const close = ownAgentsButton(dialog, ACCOUNT.close)
+      const back = ownAgentsButton(dialog, ACCOUNT_PHONE.back)
+      const create = ownAgentsButton(dialog, OWN_AGENTS.create)
+      async function expectRows(surface: Locator) {
+        await expect(ownAgentsList(surface).getByRole('listitem')).toHaveCount(names.length, { timeout: 1_000 })
+        for (const name of names) await expect(ownAgent(pageA, name)).toBeVisible({ timeout: 1_000 })
+        await expect(ownAgentsButton(surface, OWN_AGENTS.create)).toBeVisible({ timeout: 1_000 })
+      }
+
+      try {
+        await closeAccount(pageA)
+        let creationStatus: number | undefined
+        // Resume at the first missing agent after a policy refusal.
+        await expect(async () => {
+          for (const name of names.slice(ids.length)) {
+            const response = await org('POST', '/v1/agents', token, { name }).catch(() => undefined)
+            creationStatus = response?.status
+            if (response?.status === 403) {
+              const refusal = (await response.json().catch(() => null)) as { reason?: string } | null
+              expect(refusal?.reason === 'policy', 'agent creation is disabled by policy').toBe(false)
+            }
+            if (response?.status !== 201) return
+            const created = (await response.json().catch(() => null)) as { userId?: string } | null
+            if (!created?.userId) return
+            ids.push(created.userId)
+          }
+        }).toPass({ timeout: 120_000, intervals: [1_000] })
+        expect(creationStatus, 'create owned agent').toBe(201)
+        expect(ids.length, 'created agent IDs').toBe(names.length)
+
+        await pageA.setViewportSize(short)
+        await openOwnAgents(pageA)
+        await expect(async () => {
+          await expectRows(dialog)
+          const sizes = await body.evaluate((el) => ({ scroll: el.scrollHeight, client: el.clientHeight }))
+          expect(sizes.scroll, 'short wide body has content to scroll').toBeGreaterThan(sizes.client)
+          const list = await ownAgentsList(dialog).evaluate((el) => ({
+            client: el.clientHeight,
+            scroll: el.scrollHeight,
+            rowsHeight: Array.from(el.children).reduce((height, row) => height + row.getBoundingClientRect().height, 0),
+          }))
+          expect(list.scroll, 'the list does not clip rows').toBe(list.client)
+          expect(Math.round(list.rowsHeight)).toBe(list.client)
+          await expectInsideViewport(dialog, short.width, short.height)
+          await expectInsideViewport(close, short.width, short.height)
+          await expectInsideViewport(back, short.width, short.height)
+        }).toPass({ timeout: SEEN_MS })
+
+        await mkdir(folder, { recursive: true })
+        await body.evaluate((el) => { el.scrollTop = 0 })
+        await captureOwnAgents(dialog, body, 'wide-short-top', folder, sweep)
+        const headerAtTop = await dialog.locator('.ui-dialog__header').boundingBox()
+        await body.evaluate((el) => { el.scrollTop = el.scrollHeight })
+        await expectInsideViewport(create, short.width, short.height)
+        await expect(create).toBeInViewport({ ratio: 1 })
+        await expectInsideViewport(close, short.width, short.height)
+        expect(await dialog.locator('.ui-dialog__header').boundingBox()).toEqual(headerAtTop)
+        await captureOwnAgents(dialog, body, 'wide-short-end', folder, sweep)
+        await close.click({ timeout: 10_000 })
+        await expect(dialog).toHaveCount(0)
+
+        await pageA.setViewportSize(wide)
+        await openOwnAgents(pageA)
+        await expect(async () => {
+          await expectRows(dialog)
+          const sizes = await body.evaluate((el) => ({ scroll: el.scrollHeight, client: el.clientHeight }))
+          expect(sizes.scroll).toBe(sizes.client)
+          await expectInsideViewport(dialog, wide.width, wide.height)
+        }).toPass({ timeout: SEEN_MS })
+        await captureOwnAgents(dialog, body, 'wide-720', folder, sweep)
+
+        await pageA.setViewportSize(narrow)
+        const screen = pageA.getByRole('region', { name: OWN_AGENTS.entry, exact: true }).and(pageA.locator('.account-screen'))
+        const screenBody = screen.locator('.account-screen__body')
+        await expect(async () => {
+          await expect(dialog).toHaveCount(0, { timeout: 1_000 })
+          await expectRows(screen)
+          await expectInsideViewport(ownAgentsButton(screen, ACCOUNT_PHONE.back), narrow.width, narrow.height)
+        }).toPass({ timeout: SEEN_MS })
+        await captureOwnAgents(screen, screenBody, 'narrow-844', folder, sweep)
+        await writeFile(`${folder}/sweep.json`, `${JSON.stringify(sweep, null, 2)}\n`)
+      } finally {
+        try {
+          for (const id of ids) {
+            const response = await org('DELETE', `/v1/agents/${encodeURIComponent(id)}`, token).catch(() => undefined)
+            expect.soft([200, 404], 'delete owned agent fixture').toContain(response?.status)
+          }
+        } finally {
+          await pageA.setViewportSize(wide)
+        }
+      }
+    })
+
+    await test.step('Dialog focus, Escape and the close and back hit targets', async () => {
+      const folder = 'fidelity-results/dialog-focus'
+      const sweep: Record<string, unknown> = {}
+      const workspace = pageA.locator('.workspace')
+      const opener = pageA.getByRole('button', { name: APP.account, exact: true })
+      const account = pageA.getByRole('dialog', { name: ACCOUNT.dialog, exact: true })
+      const agents = pageA.getByRole('dialog', { name: OWN_AGENTS.entry, exact: true })
+      const escape = () => pageA.keyboard.press('Escape')
+      await mkdir(folder, { recursive: true })
+      await pageA.setViewportSize({ width: 1280, height: 720 })
+      await expect(workspace).not.toHaveAttribute('data-stack')
+      await closeAccount(pageA)
+      await opener.click()
+      await expect(account).toBeFocused()
+      await escape()
+      await expect(opener).toBeFocused()
+      await opener.click()
+      await account.locator('.ui-dialog__title').click()
+      await expect(account).toBeFocused()
+      await account.click({ position: { x: 8, y: 8 } })
+      await expect(account).toBeFocused()
+      await escape()
+      await expect(account).toHaveCount(0)
+      await openOwnAgents(pageA)
+      await expect(agents).toBeFocused()
+      await escape()
+      await expect(account).toBeFocused()
+      await escape()
+      await expect(opener).toBeFocused()
+      const editor = await openProfileEditor(pageA)
+      await expect(editor).toBeVisible()
+      await escape()
+      await expect(account).toBeFocused()
+      const controls = await account.locator('button, input, select, textarea, a[href], [tabindex]').count()
+      for (let i = 0; i < controls + 2; i++) {
+        await pageA.keyboard.press('Tab')
+        expect(await account.evaluate((el) => el.contains(document.activeElement))).toBe(true)
+      }
+      await captureDialogFocus(account, 'account', folder, sweep)
+      const close = await hitTarget(account.locator('.ui-dialog__close'), 28)
+      await pageA.mouse.click(close.x, close.y)
+      await expect(opener).toBeFocused()
+      await openOwnAgents(pageA)
+      await captureDialogFocus(agents, 'agents', folder, sweep)
+      const back = await hitTarget(agents.locator('.ui-dialog__back'), 28)
+      await pageA.mouse.click(back.x, back.y)
+      await expect(account).toBeFocused()
+      await escape()
+      await conversations(pageA).getByRole('button', { name: LIST.newDm }).click()
+      const compose = pageA.getByRole('dialog', { name: NEW_CONVERSATION.dialog })
+      await captureDialogFocus(compose, 'new-conversation', folder, sweep)
+      await hitTarget(compose.locator('.ui-dialog__close'), 28)
+      await escape()
+      await expect(compose).toHaveCount(0)
+      await pageA.setViewportSize({ width: 390, height: 844 })
+      const chatBack = pageA.getByRole('main').getByRole('button', { name: ACCOUNT_PHONE.back, exact: true })
+      // The workspace only has data-stack in the narrow layout.
+      await expect(workspace).toHaveAttribute('data-stack', /^(list|chat)$/)
+      if (await workspace.getAttribute('data-stack') === 'chat') await chatBack.click()
+      await expect(workspace).toHaveAttribute('data-stack', 'list')
+      await expect(opener).toBeVisible()
+      await opener.click()
+      const narrowAccount = pageA.getByRole('region', { name: ACCOUNT.dialog, exact: true }).and(pageA.locator('.account-screen'))
+      await expect(narrowAccount).toBeVisible()
+      await narrowAccount.getByRole('button', { name: new RegExp(`^${OWN_AGENTS.entry}`) }).click()
+      const screen = pageA.getByRole('region', { name: OWN_AGENTS.entry, exact: true }).and(pageA.locator('.account-screen'))
+      await expect(screen).toBeVisible()
+      sweep.narrow = {
+        viewport: pageA.viewportSize(),
+        header: await screen.locator('.account-screen__header').boundingBox(),
+        title: await screen.getByText(OWN_AGENTS.entry, { exact: true }).first().boundingBox(),
+        back: await ownAgentsButton(screen, ACCOUNT_PHONE.back).boundingBox(),
+      }
+      await expect(pageA.locator('[data-agent-credential]')).toHaveCount(0)
+      await pageA.screenshot({ path: `${folder}/agents-narrow.png`, animations: 'disabled' })
+      await ownAgentsButton(screen, ACCOUNT_PHONE.back).click()
+      await expect(narrowAccount).toBeVisible()
+      await pageA.setViewportSize({ width: 600, height: 844 })
+      expect(await pageA.evaluate(() => matchMedia('(pointer: fine)').matches)).toBe(true)
+      await narrowAccount.getByRole('button', { name: new RegExp(`^${DATA_EXPORT.entry}`) }).click()
+      const exportDialog = pageA.getByRole('dialog', { name: DATA_EXPORT.dialog })
+      const touchClose = await hitTarget(exportDialog.locator('.ui-dialog__close'), 44)
+      await pageA.mouse.click(touchClose.x, touchClose.y)
+      await expect(exportDialog).toHaveCount(0)
+      await expect(narrowAccount).toBeVisible()
+      await writeFile(`${folder}/sweep.json`, `${JSON.stringify(sweep, null, 2)}\n`)
     })
 
     await test.step('P1: no protocol id on either screen', async () => {

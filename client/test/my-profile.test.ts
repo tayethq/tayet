@@ -1,6 +1,9 @@
-import { describe, it, expect, vi } from 'vitest'
+import { withNames } from './support/names-fake'
+import { afterEach, describe, it, expect, vi } from 'vitest'
 import { MatrixGateway } from '../src/acl/internal/matrix-client'
+import { NameInUseError, NicknameTooSoonError, PeopleUnavailableError } from '../src/acl'
 import type { AclTelemetry } from '../src/acl'
+import type { PeopleClient } from '../src/acl/internal/escrow-client'
 import { findProtocolLeaks } from '@tayet/shared/leak-scan'
 
 // P1 boundary assert for getMyProfile()/updateMyProfile() (ADR-040 → ADR-042 → ADR-053). fullName is
@@ -30,6 +33,7 @@ function gatewayWith(opts: {
   orgDoc?: Record<string, unknown>
 }): {
   gateway: MatrixGateway
+  fakeClient: object
   setDisplayName: ReturnType<typeof vi.fn>
   setAccountData: ReturnType<typeof vi.fn>
   setExtendedProfileProperty: ReturnType<typeof vi.fn>
@@ -60,6 +64,7 @@ function gatewayWith(opts: {
     getUserId: () => (opts.userId === undefined ? MXID : opts.userId),
     // ADR-086 dec. 6: the nickname refusal reads the agents this session knows (none here).
     getRooms: () => [],
+    stopClient: () => {},
     getUser: (_id: string) => ({ rawDisplayName: opts.rawDisplayName }),
     getProfileInfo: () => Promise.reject(new Error('down')),
     getAccountData: (_type: string) =>
@@ -72,8 +77,10 @@ function gatewayWith(opts: {
   }
   const gateway = new MatrixGateway({ mode: 'strict', telemetry: noopTelemetry, serverUrl: 'http://x' })
   ;(gateway as unknown as { client: unknown }).client = fakeClient
+  withNames(gateway)
   return {
     gateway,
+    fakeClient,
     setDisplayName,
     setAccountData,
     setExtendedProfileProperty,
@@ -412,5 +419,168 @@ describe('updateMyProfile() NÃO escreve a camada organizacional (ADR-054 dec. 3
     // passaria de graça com um spy morto).
     expect(written).toContain('io.tayet.pronouns')
     expect(deleted).toContain('io.tayet.note')
+  })
+})
+
+
+describe('organization nickname writes', () => {
+  it('accepts the nickname before writing account data, display name and extended fields', async () => {
+    const { gateway, setAccountData, setDisplayName, setExtendedProfileProperty } = gatewayWith({})
+    const setNickname = vi.fn(async () => ({ kind: 'set' } as const))
+    withNames(gateway, { setNickname })
+    await gateway.updateMyProfile({ nickname: ' Ali ', pronouns: 'she/her', note: 'Away' })
+    expect(setNickname).toHaveBeenCalledWith('Ali')
+    const order = [setNickname, setAccountData, setDisplayName, setExtendedProfileProperty]
+      .map((write) => write.mock.invocationCallOrder[0])
+    expect(order).toEqual([...order].sort((a, b) => a! - b!))
+  })
+
+  it.each([
+    ['in_use', NameInUseError], ['too_soon', NicknameTooSoonError],
+    ['unavailable', PeopleUnavailableError], ['rejected', Error], [undefined, PeopleUnavailableError],
+  ] as const)('writes nothing when the nickname outcome is %s', async (kind, error) => {
+    const { gateway, setAccountData, setDisplayName, setExtendedProfileProperty } = gatewayWith({})
+    if (kind === undefined) Object.assign(gateway, { people: undefined })
+    else withNames(gateway, { setNickname: async () => ({ kind, retryAfterSeconds: 17 }) })
+    const refusal: unknown = await gateway.updateMyProfile({ nickname: 'Ali', pronouns: 'she/her', note: 'Away' })
+      .catch((cause: unknown) => cause)
+    expect(refusal).toBeInstanceOf(error)
+    if (kind === 'too_soon') expect(refusal).toMatchObject({ retryAfterSeconds: 17 })
+    for (const write of [setAccountData, setDisplayName, setExtendedProfileProperty]) expect(write).not.toHaveBeenCalled()
+  })
+
+  it('reuses a normalized acceptance after a write failure and clears it after success', async () => {
+    const { gateway, setDisplayName } = gatewayWith({})
+    const setNickname = vi.fn(async () => ({ kind: 'set' } as const))
+    withNames(gateway, { setNickname })
+    setDisplayName.mockRejectedValueOnce(new Error('write failed'))
+    await expect(gateway.updateMyProfile({ nickname: 'Ali Stone' })).rejects.toThrow('write failed')
+    await gateway.updateMyProfile({ nickname: '  ALI  STONE  ' })
+    expect(setNickname).toHaveBeenCalledTimes(1)
+    setDisplayName.mockRejectedValueOnce(new Error('write failed'))
+    await expect(gateway.updateMyProfile({ nickname: 'Ali Stone' })).rejects.toThrow('write failed')
+    await gateway.updateMyProfile({ nickname: 'Another name' })
+    await gateway.updateMyProfile({ note: 'Away' })
+    expect(setNickname.mock.calls).toEqual([['Ali Stone'], ['Ali Stone'], ['Another name']])
+  })
+
+  describe('remembered acceptance window', () => {
+    const nickname = 'Ali Stone'
+
+    afterEach(() => vi.useRealTimers())
+
+    async function failedAccountWrite() {
+      vi.useFakeTimers()
+      const profile = gatewayWith({})
+      const setNickname = vi.fn<PeopleClient['setNickname']>(async () => ({ kind: 'set' }))
+      withNames(profile.gateway, { setNickname })
+      profile.setAccountData.mockRejectedValueOnce(new Error('account data write failed'))
+      await expect(profile.gateway.updateMyProfile({ nickname })).rejects.toThrow('account data write failed')
+      expect(profile.setAccountData).toHaveBeenCalledTimes(1)
+      expect(profile.setDisplayName).not.toHaveBeenCalled()
+      profile.setAccountData.mockClear()
+      return { ...profile, setNickname }
+    }
+
+    it('reuses the normalized acceptance at 59,999 ms and retries both writes in order', async () => {
+      const { gateway, setNickname, setAccountData, setDisplayName } = await failedAccountWrite()
+      vi.advanceTimersByTime(59_999)
+
+      await gateway.updateMyProfile({ nickname: '  ALI  STONE  ' })
+
+      expect(setNickname.mock.calls).toEqual([[nickname]])
+      expect(setAccountData).toHaveBeenCalledTimes(1)
+      expect(setDisplayName.mock.calls).toEqual([['ALI  STONE']])
+      expect(setAccountData).toHaveBeenCalledBefore(setDisplayName)
+    })
+
+    it('sends the PUT again at 60,000 ms and clears the acceptance after both writes', async () => {
+      const { gateway, setNickname, setAccountData, setDisplayName } = await failedAccountWrite()
+      vi.advanceTimersByTime(60_000)
+
+      await gateway.updateMyProfile({ nickname })
+
+      expect(setNickname.mock.calls).toEqual([[nickname], [nickname]])
+      expect(setAccountData).toHaveBeenCalledTimes(1)
+      expect(setDisplayName.mock.calls).toEqual([[nickname]])
+      expect(setNickname.mock.invocationCallOrder[1]!).toBeLessThan(setAccountData.mock.invocationCallOrder[0]!)
+      expect(setAccountData).toHaveBeenCalledBefore(setDisplayName)
+
+      await gateway.updateMyProfile({ nickname })
+      expect(setNickname.mock.calls).toEqual([[nickname], [nickname], [nickname]])
+    })
+
+    it.each([
+      [{ kind: 'in_use' }, NameInUseError],
+      [{ kind: 'too_soon', retryAfterSeconds: 17 }, NicknameTooSoonError],
+    ] as const)('refuses an expired retry on %j without writing', async (outcome, error) => {
+      const { gateway, setNickname, setAccountData, setDisplayName } = await failedAccountWrite()
+      vi.advanceTimersByTime(60_000)
+      setNickname.mockResolvedValueOnce(outcome)
+
+      const refusal: unknown = await gateway.updateMyProfile({ nickname }).catch((cause: unknown) => cause)
+
+      expect(setNickname.mock.calls).toEqual([[nickname], [nickname]])
+      expect(refusal).toBeInstanceOf(error)
+      if (outcome.kind === 'too_soon') expect(refusal).toMatchObject({ retryAfterSeconds: 17 })
+      expect(setAccountData).not.toHaveBeenCalled()
+      expect(setDisplayName).not.toHaveBeenCalled()
+    })
+
+    it('starts a new window when the PUT is accepted again', async () => {
+      const { gateway, setNickname, setAccountData, setDisplayName } = await failedAccountWrite()
+      vi.advanceTimersByTime(60_000)
+      setAccountData.mockRejectedValueOnce(new Error('second account data write failed'))
+      await expect(gateway.updateMyProfile({ nickname })).rejects.toThrow('second account data write failed')
+      expect(setNickname.mock.calls).toEqual([[nickname], [nickname]])
+      expect(setDisplayName).not.toHaveBeenCalled()
+      setAccountData.mockClear()
+
+      vi.advanceTimersByTime(40_000)
+      await gateway.updateMyProfile({ nickname })
+
+      expect(setNickname).toHaveBeenCalledTimes(2)
+      expect(setAccountData).toHaveBeenCalledTimes(1)
+      expect(setDisplayName.mock.calls).toEqual([[nickname]])
+      expect(setAccountData).toHaveBeenCalledBefore(setDisplayName)
+    })
+  })
+
+  it('does not reuse an acceptance that arrived after disconnect', async () => {
+    const { gateway, setDisplayName } = gatewayWith({})
+    setDisplayName.mockRejectedValueOnce(new Error('old write failed'))
+    type NicknameWrite = Awaited<ReturnType<PeopleClient['setNickname']>>
+    let accept!: (outcome: NicknameWrite) => void
+    const old = new Promise<NicknameWrite>((resolve) => { accept = resolve })
+    withNames(gateway, { setNickname: () => old })
+    const pending = gateway.updateMyProfile({ nickname: 'Ali' })
+    await gateway.disconnect()
+    const setNickname = vi.fn(async (_name: string) => ({ kind: 'set' } as const))
+    Object.assign(gateway, { client: gatewayWith({}).fakeClient })
+    withNames(gateway, { setNickname })
+    accept({ kind: 'set' })
+    await expect(pending).rejects.toBeInstanceOf(PeopleUnavailableError)
+    expect(setDisplayName).not.toHaveBeenCalled()
+    await gateway.updateMyProfile({ nickname: 'Ali' })
+    expect(setNickname).toHaveBeenCalledWith('Ali')
+  })
+
+  it('does not clear a new session acceptance when an old display write finishes', async () => {
+    const { gateway, setDisplayName } = gatewayWith({})
+    let finish!: () => void
+    setDisplayName.mockReturnValueOnce(new Promise<object>((resolve) => { finish = () => resolve({}) }))
+    const pending = gateway.updateMyProfile({ nickname: 'Ali' })
+    await vi.waitFor(() => expect(setDisplayName).toHaveBeenCalled())
+    await gateway.disconnect()
+    const session = gatewayWith({})
+    Object.assign(gateway, { client: session.fakeClient })
+    const setNickname = vi.fn(async () => ({ kind: 'set' } as const))
+    withNames(gateway, { setNickname })
+    session.setDisplayName.mockRejectedValueOnce(new Error('write failed'))
+    await expect(gateway.updateMyProfile({ nickname: 'Ali' })).rejects.toThrow('write failed')
+    finish()
+    await pending
+    await gateway.updateMyProfile({ nickname: 'Ali' })
+    expect(setNickname).toHaveBeenCalledTimes(1)
   })
 })

@@ -1,3 +1,4 @@
+import { withNames } from './support/names-fake'
 import { describe, it, expect, vi } from 'vitest'
 import { MatrixGateway } from '../src/acl/internal/matrix-client'
 import { brandChannelId, brandUserId } from '@tayet/shared/internal'
@@ -65,6 +66,7 @@ function gatewayWith(rooms: unknown[]) {
   }
   const gateway = new MatrixGateway({ mode: 'strict', telemetry: noopTelemetry, serverUrl: 'http://x' })
   ;(gateway as unknown as { client: unknown }).client = client
+  withNames(gateway)
   // The structural recipient (ADR-057) is infra; stub it so createRoom/invite counts are about the target.
   ;(gateway as unknown as { inviteCustodian: () => Promise<void> }).inviteCustodian = async () => {}
   return { gateway, invite, createRoom }

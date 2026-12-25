@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
+import { NameInUseError } from '@tayet/client'
 import type { Channel, ChannelId, Presence, RosterEntry, UserId } from '@tayet/client'
 import { Button, Field, ScreenHeader } from '../primitives'
 import { useCoveringScreen } from '../covering-screen'
@@ -66,7 +67,7 @@ function GroupDetails({
   onConvertToChannel: (id: ChannelId, name: string) => Promise<void>
   onLeaveChannel: (id: ChannelId) => Promise<void>
   // Perfil-de-outro (ADR-043): the row opens the person's profile, as on the channel's roster.
-  onOpenProfile?: (user: UserId) => void
+  onOpenProfile?: (user: UserId, opener: HTMLButtonElement) => void
   // Presence of a row (ADR-056): the picker's dot on whoever is online. Optional — the bare harness
   // omits it and no row gets a dot.
   presenceOf?: (user: UserId) => Presence
@@ -77,7 +78,7 @@ function GroupDetails({
 }) {
   const [confirm, setConfirm] = useState<Confirm | undefined>(undefined)
   const [pending, setPending] = useState(false)
-  const [failed, setFailed] = useState(false)
+  const [failure, setFailure] = useState<'inUse' | 'failed'>()
   const [name, setName] = useState('')
   const nameRef = useRef<HTMLInputElement>(null)
   const mounted = useMounted()
@@ -96,11 +97,12 @@ function GroupDetails({
     // G3: the sheet reopens on where leaving stands; only a hidden convert confirm leaves nothing behind.
     if (narrow && confirm !== 'convert') return
     setPending(false)
-    setFailed(false)
+    setFailure(undefined)
   }
   function closeConfirm() {
+    if (!narrow && pending) return
     setConfirm(undefined)
-    setFailed(false)
+    setFailure(undefined)
     if (!narrow) setPending(false)
   }
   // Both entries here, bottom first, so they push in that order when both open in one commit.
@@ -112,17 +114,17 @@ function GroupDetails({
     // The channel name follows creation's rule (NewConversationDialog): required, trimmed.
     if (confirm === 'convert' && trimmedName.length === 0) return
     setPending(true)
-    setFailed(false)
+    setFailure(undefined)
     try {
       if (confirm === 'convert') await onConvertToChannel(channel.id, trimmedName)
       else await onLeaveChannel(channel.id)
       // R4: a verb closes only the details it started from, never another group's opened meanwhile.
       if (mounted.current) onClose()
-    } catch {
+    } catch (error) {
       // The panel may be gone by now: channel.removed can land before the verb rejects, or the person left it.
       if (!mounted.current) return
       // Not in a finally: never setState after the success path unmounts the panel.
-      setFailed(true)
+      setFailure(confirm === 'convert' && error instanceof NameInUseError ? 'inUse' : 'failed')
       setPending(false)
     }
   }
@@ -165,7 +167,7 @@ function GroupDetails({
             action={t('channel.leave')}
             tone="danger"
             pending={pending}
-            failed={failed}
+            failed={failure === 'failed'}
             onConfirm={() => void handleConfirm()}
             onClose={closeConfirm}
           />
@@ -218,33 +220,36 @@ function GroupDetails({
     >
       {confirm === undefined && participants}
       {confirm !== undefined && (
-        <ConfirmBody body={copy.body} failed={failed}>
+        <ConfirmBody body={copy.body} failed={failure === 'failed'}>
           {confirm === 'convert' && (
             // §10.1 item 4: the new conversation dialog's name field, by its recipe (§10.2).
-            <Field label={t('group.convertName')} htmlFor="group-convert-name">
-              <div className="compose-dialog__name">
-                <span className="compose-dialog__name-mark" aria-hidden="true">
-                  {GLYPH.hash}
-                </span>
-                <input
-                  id="group-convert-name"
-                  ref={nameRef}
-                  className="compose-dialog__name-input"
-                  value={name}
-                  aria-invalid={trimmedName.length === 0}
-                  disabled={pending}
-                  onChange={(e) => {
-                    setName(e.target.value)
-                    setFailed(false)
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault()
-                      void handleConfirm()
-                    }
-                  }}
-                />
-              </div>
+            <Field label={t('group.convertName')} htmlFor="group-convert-name" error={failure === 'inUse' ? t('names.inUse') : undefined}>
+              {({ describedBy, invalid }) => (
+                <div className="compose-dialog__name">
+                  <span className="compose-dialog__name-mark" aria-hidden="true">
+                    {GLYPH.hash}
+                  </span>
+                  <input
+                    id="group-convert-name"
+                    ref={nameRef}
+                    className="compose-dialog__name-input"
+                    value={name}
+                    aria-invalid={invalid || trimmedName.length === 0}
+                    aria-describedby={describedBy}
+                    disabled={pending}
+                    onChange={(e) => {
+                      setName(e.target.value)
+                      setFailure(undefined)
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault()
+                        void handleConfirm()
+                      }
+                    }}
+                  />
+                </div>
+              )}
             </Field>
           )}
         </ConfirmBody>
@@ -289,7 +294,7 @@ function ParticipantRow({
   presence,
 }: {
   member: RosterEntry
-  onOpenProfile?: (user: UserId) => void
+  onOpenProfile?: (user: UserId, opener: HTMLButtonElement) => void
   presence?: Presence
 }) {
   const { user, self } = member
@@ -299,7 +304,7 @@ function ParticipantRow({
         <button
           type="button"
           className="channel-management-panel__member-open"
-          onClick={() => onOpenProfile?.(user.id)}
+          onClick={(e) => onOpenProfile?.(user.id, e.currentTarget)}
           aria-label={t('channel.viewProfile', { name: user.displayName })}
         >
           <MemberAvatar user={user} self={self} presence={presence} />

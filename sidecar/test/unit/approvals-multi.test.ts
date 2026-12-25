@@ -70,12 +70,12 @@ class FakeEvent extends EventEmitter {
 
 const answer = (id: string, sender: string, ts: number, option?: string, extra: Partial<Raw> = {}) => new FakeEvent({ id, sender, ts, option, ...extra })
 
-function reader(answers: FakeEvent[][]) {
+function reader(answers: FakeEvent[][], edits: FakeEvent[][] = [[]]) {
   const calls: Array<{ relType: string; from: unknown }> = []
   const client = {
     fetchRelations: vi.fn((_room: string, _card: string, relType: string, _type: unknown, opts: { from?: string }) => {
       calls.push({ relType, from: opts.from })
-      const list = relType === 'm.replace' ? [[]] : answers
+      const list = relType === 'm.replace' ? edits : answers
       const i = opts.from === undefined ? 0 : Number(opts.from)
       return Promise.resolve({ chunk: list[i] ?? [], ...(i + 1 < list.length && { next_batch: String(i + 1) }) })
     }),
@@ -568,4 +568,17 @@ describe('approval facade with `needed` (ADR-104)', () => {
     expect(block(f.jobs[1])).toEqual({ options: OPTIONS, needed: 3, closed: true })
     await f.cleanup()
   })
+})
+
+it('a kind-changing edit with a close marker does not disqualify a later answer', async () => {
+  const closingEdit = (id: string, ts: number, msgtype: string) => Object.assign(answer(id, ME, ts), {
+    getContent: () => ({ 'm.new_content': { msgtype, 'io.tayet.approval': { closed: true } } }),
+  })
+  const { reader: cardReader } = reader([[answer('$answer', A, 20, 'approve')]], [
+    [closingEdit('$rejected', 10, 'io.tayet.card')],
+    [closingEdit('$close', 30, 'io.tayet.approval')],
+  ])
+  const out = await cardReader.read(ROOM, CARD, OPTIONS, { needed: 2 })
+  expect(out.closedAt).toBe(30)
+  expect(out.counted?.map((a) => a.eventId)).toEqual(['$answer'])
 })

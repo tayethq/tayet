@@ -589,3 +589,21 @@ describe('gateway — the close is the author’s first closing edit and it neve
     expect(stateOf(cardEdits(events).at(-1))).toEqual({ kind: 'answered', by: BOB, at: 2500, option: 'reject' })
   })
 })
+
+it('counts an answer after an ineligible close and before the eligible one', async () => {
+  const close = (id: string, ts: number, msgtype: string) => ({
+    event_id: id, room_id: ROOM_ID, sender: AGENT, type: 'm.room.message', origin_server_ts: ts,
+    content: { 'm.new_content': { msgtype, [APPROVAL_BLOCK]: { options: OPTIONS, closed: true } } },
+  })
+  const chunk = [close('$rejected', 3000, 'io.tayet.card'), close('$close', 6000, APPROVAL_MSGTYPE)]
+  const client = {
+    fetchRelations: async () => ({ chunk }),
+    getEventMapper: () => (raw: Partial<IEvent>) => new MatrixEvent(raw),
+    decryptEventIfNeeded: async () => {},
+  }
+  const page = await fetchEditPage(client as never, ROOM_ID, CARD_ID, undefined)
+  const { agg } = aggregator({ start: { answers: [fact('$answer', BOB, 4000, 'approve')] } }, { start: page })
+  agg.stateFor(ROOM_ID, CARD_ID, EDITED(6000))
+  await flush()
+  expect(agg.stateFor(ROOM_ID, CARD_ID, EDITED(6000))).toMatchObject({ kind: 'answered' })
+})

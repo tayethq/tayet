@@ -22,6 +22,7 @@ export function ManageShell({
   ariaLabel,
   onClose,
   closeLabel,
+  closeDisabled,
   footer,
   actions,
   children,
@@ -32,6 +33,7 @@ export function ManageShell({
   ariaLabel?: string
   onClose: () => void
   closeLabel?: string
+  closeDisabled?: boolean
   // The sub-view's footer (the confirm's buttons, the picker's Close).
   footer?: ReactNode
   // The main view's high-consequence verbs, side by side, pinned to the modal foot (sibling of the
@@ -46,6 +48,7 @@ export function ManageShell({
       title={title}
       onClose={onClose}
       closeLabel={closeLabel}
+      closeDisabled={closeDisabled}
       ariaLabel={ariaLabel}
       footer={main ? undefined : footer}
     >

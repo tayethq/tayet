@@ -3,7 +3,8 @@ import { HOMESERVER } from '../test/support/synapse'
 import { ELZA, FABI } from './fixtures/users'
 import { expectNoProtocolLeak } from './support/assertions'
 import { ConsoleLedger, FIRST_LOGIN_404, recognizedSet404 } from './support/console'
-import { AGENTS, APPROVAL, AWAITING, MANAGE } from './support/labels'
+import { AGENTS, APPROVAL, AWAITING, MANAGE, TIMELINE } from './support/labels'
+import { captureChangedApproval } from './support/approval-fidelity'
 import { closeAdmin, openAdmin } from './support/admin'
 import { signIn } from './support/login'
 import { addMember, closePicker, createChannel, deleteSharedRooms, openManage } from './support/rooms'
@@ -27,6 +28,7 @@ const CHANNEL = `quem-responde-e-${suffix}`
 const SEEN_MS = 60_000
 // The product's wire names, literal as in awaiting.narrow.spec.ts (ADR-088 dec. 3).
 const APPROVAL_TYPE = 'io.tayet.approval'
+const changedText = () => new RegExp(`^${APPROVAL.changed('\\d{2}:\\d{2}')}$`)
 const RESPONSE_REL = 'io.tayet.response'
 const OPTIONS = [
   { id: 'yes', label: 'Aprovar', style: 'primary' },
@@ -63,11 +65,25 @@ class Agent {
     const body = await this.call<{ joined?: Record<string, unknown> }>(`v3/rooms/${encodeURIComponent(room)}/joined_members`)
     return Object.keys(body.joined ?? {}).find((id) => id.startsWith(`@${username}:`))
   }
-  async card(room: string, text: string, answerers: string[]): Promise<string> {
+  private async send(room: string, content: Record<string, unknown>): Promise<string> {
     this.txn += 1
     const path = `v3/rooms/${encodeURIComponent(room)}/send/m.room.message/answerers${this.txn}_${suffix}`
-    const content = { msgtype: APPROVAL_TYPE, body: text, [APPROVAL_TYPE]: { options: OPTIONS, answerers } }
     return (await this.call<{ event_id: string }>(path, 'PUT', content)).event_id
+  }
+  card(room: string, text: string, answerers: string[], needed?: number): Promise<string> {
+    return this.send(room, { msgtype: APPROVAL_TYPE, body: text, [APPROVAL_TYPE]: { options: OPTIONS, answerers, ...(needed !== undefined && { needed }) } })
+  }
+  edit(room: string, target: string, text: string, answerers: string[], needed?: number, closed = false): Promise<string> {
+    const content = {
+      msgtype: APPROVAL_TYPE, body: text,
+      [APPROVAL_TYPE]: { options: OPTIONS, answerers, ...(needed !== undefined && { needed }), ...(closed && { closed }) },
+    }
+    return this.send(room, {
+      ...content, body: `* ${text}`, 'm.new_content': content, 'm.relates_to': { rel_type: 'm.replace', event_id: target },
+    })
+  }
+  barrier(room: string, text: string): Promise<string> {
+    return this.send(room, { msgtype: 'm.text', body: text })
   }
   async answers(room: string, anchor: string): Promise<unknown[]> {
     const path = `v1/rooms/${encodeURIComponent(room)}/relations/${encodeURIComponent(anchor)}/${encodeURIComponent(RESPONSE_REL)}?dir=f&limit=100`
@@ -180,8 +196,9 @@ test('a card that names who may answer it, on the phone: the disabled options at
       await expect(awaitingRow(fabi)).toHaveCount(0)
     })
 
+    let card2 = ''
     await test.step('4. a card that names fabi enters her list, and the count counts it alone', async () => {
-      await agent.card(roomId, ask2, [ids.elza, ids.fabi])
+      card2 = await agent.card(roomId, ask2, [ids.elza, ids.fabi])
       await expect(async () => {
         await expect(awaitingRow(fabi).locator('.awaiting-row__count')).toHaveText('1', { timeout: 1_000 })
         await expect(awaitingRow(fabi)).toContainText(AWAITING.summary(1, NAME), { timeout: 1_000 })
@@ -194,6 +211,28 @@ test('a card that names who may answer it, on the phone: the disabled options at
       // §41.1 item 10: there it shows the named viewer's line.
       await expect(who(cards.first())).toHaveText(APPROVAL.whoMany('você e elza'))
       await expectNoProtocolLeak(fabi, elza)
+    })
+
+    await test.step('5. the changed request appears in the conversation and in the awaiting list', async () => {
+      await fabi.goBack()
+      await expect.poll(() => depth(fabi)).toBe(0)
+      await channelRow(fabi, CHANNEL).click()
+      const updated = `Revisar a escala atualizada ${suffix}?`
+      await agent.edit(roomId, card2, updated, [ids.elza, ids.fabi])
+      const barrier = `Após a alteração ${suffix}`
+      await agent.barrier(roomId, barrier)
+      await expect(row(fabi, barrier)).toBeVisible({ timeout: SEEN_MS })
+      const c = card(fabi, updated)
+      await expect(c.locator('.approval__changed')).toHaveText(changedText(), { timeout: SEEN_MS })
+      await expect(optionButtons(c)).toHaveCount(2)
+      await expect(row(fabi, updated).getByText(TIMELINE.edited, { exact: true })).toHaveCount(0)
+      await captureChangedApproval(fabi, c, 'narrow')
+      await fabi.goBack()
+      await expect.poll(() => depth(fabi)).toBe(0)
+      await awaitingRow(fabi).click()
+      const screen = fabi.getByRole('region', { name: AWAITING.title, exact: true })
+      const item = screen.getByRole('group', { name: APPROVAL.title }).filter({ hasText: updated })
+      await expect(item.locator('.approval__changed')).toHaveText(changedText(), { timeout: SEEN_MS })
     })
 
     ledgerElza.expectClean()

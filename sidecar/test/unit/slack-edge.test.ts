@@ -268,6 +268,23 @@ describe('the Slack edge — names written by people', () => {
   })
 })
 
+// The blocks of a message in the Slack shape are user content, whole: the id shapes only, and no key check.
+describe('the Slack edge — the blocks of a message are content', () => {
+  const found = (v: unknown): string[] => scanSlack(v).map((l) => `${l.path} ${l.pattern}`)
+  const blocks = (text: string) => [{ type: 'header', text: { type: 'plain_text', text } }]
+
+  it('the vocabulary passes and an id shape flags, in a message and in an app_mention', () => {
+    for (const type of ['message', 'app_mention']) {
+      expect(found({ type, ts: '1.000001', text: 'ok', blocks: blocks('vou verificar a room') })).toEqual([])
+      expect(found({ type, ts: '1.000001', text: 'ok', blocks: blocks('@alice:tayet.local') })).toEqual(['$.blocks[0].text.text mxid'])
+    }
+  })
+
+  it('outside a message, `blocks` stays structural', () => {
+    expect(found({ ok: true, blocks: blocks('verificar') })).toEqual(['$.blocks[0].text.text verify'])
+  })
+})
+
 // A reaction's name in the Slack shape (`reactions[].name` of a message) is user content: the id shapes only.
 describe('the Slack edge — a reaction’s name is content', () => {
   const found = (v: unknown): string[] => scanSlack(v).map((l) => `${l.path} ${l.pattern}`)

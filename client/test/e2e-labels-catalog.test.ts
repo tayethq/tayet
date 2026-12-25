@@ -23,6 +23,7 @@ import {
   DEVICE_NOTIFICATIONS,
   DATA_EXPORT,
   PROFILE_EDITOR,
+  NAMES,
   PROFILE,
   PEOPLE,
   ADMIN,
@@ -35,6 +36,7 @@ import {
   OWN_AGENT_NARROW,
   AGENTS,
   APPROVAL,
+  CARD,
   AWAITING,
   PANEL,
   COMMANDS,
@@ -42,7 +44,7 @@ import {
   LANGUAGE,
   VIEWER,
 } from '../e2e/support/labels'
-import { APP_NAME, GLYPH } from '../src/ui/i18n'
+import { APP_NAME } from '../src/ui/i18n'
 import { en } from '../src/ui/i18n/en'
 
 // e2e/support/labels.ts mirrors the catalog (ADR-080 D5). The E2E tier never imports src/ (ADR-060
@@ -50,6 +52,12 @@ import { en } from '../src/ui/i18n/en'
 // A copy change in the catalog without the same change in labels.ts is red here, before any browser.
 
 describe('e2e labels mirror the catalog (ADR-080 D5)', () => {
+  it('names and nickname wait', () => {
+    expect(NAMES.inUse).toBe(copy.names.inUse)
+    const wait = fill(copy.profile.nicknameTooSoon, { n: 17 })
+    expect(NAMES.nicknameTooSoon.exec(wait)?.[1]).toBe('17')
+  })
+
   it('shell, list and search', () => {
     expect(APP).toEqual({ title: APP_NAME, account: copy.shell.account })
     expect(CONNECTION).toEqual({ connecting: copy.shell.connecting, reconnecting: copy.shell.reconnecting, offline: copy.shell.offline })
@@ -299,6 +307,7 @@ describe('e2e labels mirror the catalog (ADR-080 D5)', () => {
       block: undefined,
       people: undefined,
       details: copy.group.details,
+      close: copy.channel.close,
       convert: copy.group.convert,
       convertName: copy.group.convertName,
       leave: copy.group.leave,
@@ -312,6 +321,7 @@ describe('e2e labels mirror the catalog (ADR-080 D5)', () => {
       createChannel: copy.newConversation.createChannel,
       startConversation: copy.newConversation.startConversation,
       cancel: copy.newConversation.cancel,
+      failed: copy.newConversation.failed,
       close: copy.newConversation.close,
       dm: copy.newConversation.dm,
     })
@@ -403,10 +413,11 @@ describe('e2e labels mirror the catalog (ADR-080 D5)', () => {
     expect(TIMELINE.replies(1)).toBe(fill(copy.timeline.replies.one, { n: 1 }))
     expect(TIMELINE.replies(4)).toBe(fill(copy.timeline.replies.other, { n: 4 }))
     expect(TIMELINE.react('👍')).toBe(fill(copy.timeline.react, { emoji: '👍' }))
-    expect(TIMELINE.fileLink('a.pdf')).toBe(`${GLYPH.file} a.pdf`)
+    expect(TIMELINE.fileLink('a.pdf')).toBe(fill(copy.timeline.fileDownload, { name: 'a.pdf' }))
     const { replies: _p, react: _e, fileLink: _f, ...fixed } = TIMELINE
     expect(fixed).toEqual({
       log: copy.timeline.messages,
+      unsupported: copy.timeline.unsupported,
       dayToday: copy.timeline.dayToday,
       sending: copy.timeline.sending,
       edit: copy.timeline.editMessage,
@@ -447,7 +458,15 @@ describe('e2e labels mirror the catalog (ADR-080 D5)', () => {
     expect(APPROVAL.progress(1, 2)).toBe(fill(copy.approval.progress, { k: 1, n: 2 }))
     expect(APPROVAL.whoOne('Ana')).toBe(fill(copy.approval.whoOne, { name: 'Ana' }))
     expect(APPROVAL.whoMany('você e Ana')).toBe(fill(copy.approval.whoMany, { names: 'você e Ana' }))
-    const { answered: _a, needs: _nd, progress: _pg, whoOne: _wo, whoMany: _wm, ...approval } = APPROVAL
+    expect(APPROVAL.changed('09:28')).toBe(fill(copy.approval.changed, { time: '09:28' }))
+    expect(APPROVAL.titled('Publicar?')).toBe(fill(copy.approval.titled, { title: 'Publicar?' }))
+    expect(CARD.noticeFrom('Relatório')).toBe(fill(copy.card.noticeFrom, { agent: 'Relatório' }))
+    expect(CARD.planCount(9, 19)).toBe(fill(copy.card.planCount, { done: 9, total: 19 }))
+    expect(CARD.planCountSpoken(9, 19)).toBe(fill(copy.card.planCountSpoken, { done: 9, total: 19 }))
+    expect(CARD.planAll(19)).toBe(fill(copy.card.planAll, { n: 19 }))
+    expect([CARD.planLess, CARD.stepDone, CARD.stepRunning, CARD.stepError, CARD.stepPending]).toEqual(
+      [copy.card.planLess, copy.card.stepDone, copy.card.stepRunning, copy.card.stepError, copy.card.stepPending])
+    const { titled: _t, answered: _a, needs: _nd, progress: _pg, whoOne: _wo, whoMany: _wm, changed: _ch, ...approval } = APPROVAL
     expect(approval).toEqual({ title: copy.approval.title, closed: copy.approval.closed, you: copy.timeline.you, whoSelf: copy.approval.whoSelf })
     expect(AWAITING.title).toBe(copy.awaiting.title)
     expect(AWAITING.summary(1, 'Ana')).toBe(fill(copy.awaiting.summary.one, { n: 1, agents: 'Ana' }))

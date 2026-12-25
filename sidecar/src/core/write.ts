@@ -25,7 +25,7 @@
 // - The message text and the file bytes never reach a log line; a refusal logs errcode/status only.
 import type { IEvent, MatrixClient, MatrixEvent, Room } from 'matrix-js-sdk'
 import { ClientPrefix, EventType, Method, RelationType } from 'matrix-js-sdk'
-import { aggregateReactions, APPROVAL_MSGTYPE, buildAttachmentContent, mimetypeToMsgtype, type AttachmentMedia } from '@tayet/shared/internal'
+import { aggregateReactions, APPROVAL_MSGTYPE, CARD_MSGTYPE, buildAttachmentContent, mimetypeToMsgtype, type AttachmentMedia } from '@tayet/shared/internal'
 import { decryptAttachment, encryptAttachment, type EncryptedFileInfo } from '@tayet/shared/internal/attachment-crypto'
 import type { RichDoc } from '@tayet/shared'
 import type { ApiMessage, ApiRich } from '../api/contract'
@@ -50,6 +50,7 @@ export type WriteErrorCode =
   | 'not_editable'
   // ADR-091 (A3-3): the message is not one of the agent's approval cards (close, state).
   | 'not_approval'
+  | 'not_card'
   | 'rate_limited'
   | 'upstream_failed'
   | 'unavailable'
@@ -126,9 +127,10 @@ export interface WriteDeps {
   // on that.)
   onRevoked: () => void
   log: Log
-  // ADR-091 (A3-3): the PATCH of one of the agent's own approval cards (core/approvals.ts). Absent → a
-  // card is `not_editable`, as before.
-  editCard?: (room: Room, eventId: string, ev: MatrixEvent, text: string, rich: RichDoc | undefined, raw?: Partial<IEvent>) => Promise<ApiMessage>
+  // ADR-091 (A3-3): the PATCH of one of the agent's own approval cards (core/approvals.ts), which reads the
+  // card again in its turn among the writes of that card. Absent → a card is `not_editable`, as before.
+  editCard?: (room: Room, eventId: string, text: string, rich: RichDoc | undefined) => Promise<ApiMessage>
+  onRemoved?: (roomId: string, eventId: string) => void
 }
 
 // A failure of the queue → the error of the API (the errcode/status of `failed` go to the log only).
@@ -171,6 +173,12 @@ const relatesOf = (ev: MatrixEvent): Relates => {
   return rel !== null && typeof rel === 'object' ? rel : {}
 }
 
+// The root of the thread an event is a reply in, by its own relation.
+const threadIdOf = (ev: MatrixEvent): string | undefined => {
+  const rel = relatesOf(ev)
+  return rel.rel_type === RelationType.Thread && typeof rel.event_id === 'string' ? rel.event_id : undefined
+}
+
 // The lookups and the send step every write shares — the write facade below and the approval cards'
 // (core/approvals.ts): the same membership rule, the same message lookup, the same accepted `ts`.
 export function writeHelpers(deps: WriteDeps) {
@@ -207,8 +215,9 @@ export function writeHelpers(deps: WriteDeps) {
 
   // A message row of the conversation by its ts: not redacted (nor being redacted by this agent — a
   // removal accepted but not yet back in the sync), not an edit.
-  const messageAt = async (room: Room, ts: string): Promise<{ eventId: string; ev: MatrixEvent; raw?: Partial<IEvent> }> => {
-    const eventId = await resolver.eventOf(room, ts)
+  const messageAt = async (room: Room, ts: string): Promise<{ eventId: string; ev: MatrixEvent; raw?: Partial<IEvent> }> =>
+    messageById(room, await resolver.eventOf(room, ts))
+  const messageById = async (room: Room, eventId: string): Promise<{ eventId: string; ev: MatrixEvent; raw?: Partial<IEvent> }> => {
     const loaded = await loadWithRaw(room, eventId)
     const ev = loaded?.ev
     if (
@@ -226,9 +235,10 @@ export function writeHelpers(deps: WriteDeps) {
   // §0.3.7 item 5: a thread named by one of its replies → the thread's root.
   const threadRoot = async (room: Room, ts: string): Promise<string> => {
     const { eventId, ev } = await messageAt(room, ts)
-    const rel = relatesOf(ev)
-    return rel.rel_type === RelationType.Thread && typeof rel.event_id === 'string' ? rel.event_id : eventId
+    return threadIdOf(ev) ?? eventId
   }
+  // The root of the thread a message is a reply in; undefined for a message at the top.
+  const threadOf = async (room: Room, ts: string): Promise<string | undefined> => threadIdOf((await messageAt(room, ts)).ev)
 
   const instantOf = async (room: Room, eventId: string): Promise<number> => {
     const local = room.findEventById(eventId)
@@ -296,7 +306,7 @@ export function writeHelpers(deps: WriteDeps) {
     return out
   }
 
-  return { me, joined, fetched, loadEvent, loadWithRaw, messageAt, threadRoot, instantOf, acceptedTs, run, owned, ownReaction, tsOfRelation, enqueue }
+  return { me, joined, fetched, loadEvent, loadWithRaw, messageAt, messageById, threadRoot, threadOf, instantOf, acceptedTs, run, owned, ownReaction, tsOfRelation, enqueue }
 }
 
 export function createWriteFacade(deps: WriteDeps): WriteFacade {
@@ -350,11 +360,12 @@ export function createWriteFacade(deps: WriteDeps): WriteFacade {
 
     async edit(conversation, ts, text, rich) {
       const room = joined(conversation)
-      const { eventId, ev, raw } = await messageAt(room, ts)
+      const { eventId, ev } = await messageAt(room, ts)
       owned(ev)
+      if (ev.getOriginalContent().msgtype === CARD_MSGTYPE) throw new WriteError('not_editable')
       // ADR-091 (A3-3): the agent's own approval card — only the request changes (core/approvals.ts).
       if (!ev.isDecryptionFailure() && ev.getContent().msgtype === APPROVAL_MSGTYPE && deps.editCard !== undefined) {
-        return deps.editCard(room, eventId, ev, text, rich, raw)
+        return deps.editCard(room, eventId, text, rich)
       }
       // An attachment (or what cannot be read) is not edited: the client edits text only.
       if (ev.isDecryptionFailure() || !EDITABLE.has(ev.getContent().msgtype)) throw new WriteError('not_editable')
@@ -378,6 +389,7 @@ export function createWriteFacade(deps: WriteDeps): WriteFacade {
       const { eventId, ev } = await messageAt(room, ts)
       owned(ev)
       await run({ kind: 'redact', channel: room.roomId, target: eventId }, 'remove')
+      deps.onRemoved?.(room.roomId, eventId)
     },
 
     async react(conversation, ts, emoji) {

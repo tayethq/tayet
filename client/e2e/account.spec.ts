@@ -16,7 +16,8 @@ import { conversations, dmWith, orgChannel, row, send, startDm, threadPanel, unr
 // own Dex pair (fixtures/users.ts, one pair per spec).
 // - Profile (2.4): deb's nickname, pronouns and note reach cid's "Perfil" of her without a reload; her
 //   photo shows there and the server holds an avatar; removed, the monogram is back and the server holds
-//   none. The profile persists across local runs, so the test restores what it found.
+//   none. The profile persists across local runs: the test restores the pronouns and the note and leaves
+//   the nickname, whose next change the server refuses for a minute.
 // - Organization's fields (2.7): the harness writes deb's directory line the way the `up` does (its
 //   account is born after the `up`); cid's "Perfil" of her shows Nome and Cargo. Production's writer
 //   stays the `up` (ADR-054).
@@ -79,7 +80,7 @@ test.beforeEach(async () => {
 })
 
 test('account: profile round-trip — nickname, pronouns, note and photo reach the other side', async ({ browser }) => {
-  test.setTimeout(180_000)
+  test.setTimeout(270_000)
   const ts = Date.now()
   const hello = `oi ${ts}`
   const nick = `Deb ${ts}`
@@ -91,7 +92,7 @@ test('account: profile round-trip — nickname, pronouns, note and photo reach t
   // Boots: one login per page, no reload.
   const consoleA = new ConsoleLedger('cid', [...FIRST_LOGIN_404, ...recognizedSet404(1)])
   const consoleB = new ConsoleLedger('deb', [...FIRST_LOGIN_404, ...recognizedSet404(1)])
-  let original: { nick: string; pronouns: string; note: string } | undefined
+  let original: { pronouns: string; note: string } | undefined
   const pageA = await ctxA.newPage()
   const pageB = await ctxB.newPage()
   try {
@@ -113,7 +114,6 @@ test('account: profile round-trip — nickname, pronouns, note and photo reach t
     await test.step('2. deb edits nickname, pronouns and note: cid sees the three on her profile, without a reload', async () => {
       const editor = await openProfileEditor(pageB)
       original = {
-        nick: await editor.getByLabel(PROFILE_EDITOR.nickname, { exact: true }).inputValue(),
         pronouns: await editor.getByLabel(PROFILE_EDITOR.pronouns, { exact: true }).inputValue(),
         note: await editor.getByLabel(PROFILE_EDITOR.note, { exact: true }).inputValue(),
       }
@@ -162,28 +162,29 @@ test('account: profile round-trip — nickname, pronouns, note and photo reach t
       }).toPass({ timeout: 30_000 })
       await expectNoProtocolLeak(pageA, pageB)
     })
-
-    console.log(`[e2e] console A: ${JSON.stringify(consoleA.observed())}`)
-    console.log(`[e2e] console B: ${JSON.stringify(consoleB.observed())}`)
-    consoleA.expectClean()
-    consoleB.expectClean()
   } finally {
-    // The profile persists across local runs: put back what was found, and no photo.
-    if (original && !pageB.isClosed()) {
-      const editor = await openProfileEditor(pageB)
-      const remove = editor.getByRole('button', { name: PROFILE_EDITOR.removePhoto, exact: true })
-      if (await remove.isVisible()) await removePhoto(pageB)
-      const fields = { nick: original.nick, pronouns: original.pronouns, note: original.note }
-      const current = {
-        nick: await editor.getByLabel(PROFILE_EDITOR.nickname, { exact: true }).inputValue(),
-        pronouns: await editor.getByLabel(PROFILE_EDITOR.pronouns, { exact: true }).inputValue(),
-        note: await editor.getByLabel(PROFILE_EDITOR.note, { exact: true }).inputValue(),
+    try {
+      // The profile persists across local runs: put back the pronouns and the note found, and no photo.
+      if (original && !pageB.isClosed()) {
+        const editor = await openProfileEditor(pageB)
+        const remove = editor.getByRole('button', { name: PROFILE_EDITOR.removePhoto, exact: true })
+        if (await remove.isVisible()) await removePhoto(pageB)
+        const fields = { pronouns: original.pronouns, note: original.note }
+        const current = {
+          pronouns: await editor.getByLabel(PROFILE_EDITOR.pronouns, { exact: true }).inputValue(),
+          note: await editor.getByLabel(PROFILE_EDITOR.note, { exact: true }).inputValue(),
+        }
+        if (JSON.stringify(current) !== JSON.stringify(fields)) await editProfile(pageB, fields)
+        await closeAccount(pageB)
       }
-      if (JSON.stringify(current) !== JSON.stringify(fields)) await editProfile(pageB, fields)
-      await closeAccount(pageB)
+
+      console.log(`[e2e] console A: ${JSON.stringify(consoleA.observed())}`)
+      console.log(`[e2e] console B: ${JSON.stringify(consoleB.observed())}`)
+      consoleA.expectClean()
+      consoleB.expectClean()
+    } finally {
+      await Promise.all([ctxA.close(), ctxB.close()])
     }
-    await ctxA.close()
-    await ctxB.close()
   }
 })
 

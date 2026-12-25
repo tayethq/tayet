@@ -1,9 +1,11 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { ALICE, DM, GENERAL, ME, TOKEN, call, createWorld, idLeaks, refusal, refusalData, startSlack, type SlackHarness } from '../support/slack-world'
+import { ALICE, DM, GENERAL, ME, TOKEN, call, createWorld, idLeaks, message, refusal, refusalData, startSlack, type SlackHarness } from '../support/slack-world'
 import { fakeApprovals } from '../support/slack-approvals'
+import { fakeStructured } from '../support/slack-structured'
+import { approvalCoreWorld, contentOf } from '../support/approval-core'
 
 // chat.postMessage / update / delete through the real @slack/web-api (PLANO-AGENTES §0.3.12 items 4, 7, 11).
 
@@ -245,5 +247,161 @@ describe('the markdown block on an approval card', () => {
         ],
       },
     ])
+  })
+})
+
+// The real approval core under the layer: chat.update on a request created with blocks by the native API
+// edits the text and closes the request, and both writes keep the blocks; a text over the fallback limit is
+// msg_too_long, with nothing written.
+describe('chat.update on a request with blocks', () => {
+  it('the text edit and the close keep the blocks; an over-long fallback → msg_too_long', async () => {
+    const core = await approvalCoreWorld({ conversation: GENERAL.id, meToken: ME.id })
+    const world = createWorld()
+    world.write = core.write
+    await h.close()
+    h = await startSlack({ world, approvals: core.core.facade })
+    const create = async (): Promise<string> => {
+      const res = await fetch(`${h.url}/v1/conversations/${GENERAL.id}/approvals`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ text: 'Publicar?', blocks: [{ type: 'header', text: 'Deploy 42' }], options: [{ id: 'yes', label: 'Yes' }] }),
+      })
+      expect(res.status).toBe(200)
+      const id = ((await res.json()) as { id: string }).id
+      // What the read side would show of the agent's own request.
+      world.messages.set(GENERAL.id, [message({ id, author: ME.id, text: 'Publicar?', approval: { options: [{ id: 'yes', label: 'Yes' }], state: 'open' } }), ...(world.messages.get(GENERAL.id) ?? [])])
+      return id
+    }
+    const [ts, long] = [await create(), await create()]
+    const blocks = [{ type: 'header', text: 'Deploy 42' }]
+    const res = await ok('chat.update', { channel: GENERAL.id, ts, text: 'Publicado *por outra via*' })
+    expect(res).toMatchObject({ channel: GENERAL.id, ts })
+    const edit = { msgtype: 'io.tayet.approval', body: 'Publicado por outra via', 'io.tayet.approval': { options: [{ id: 'yes', label: 'Yes' }], blocks } }
+    expect(contentOf(core.jobs[2])).toEqual(edit)
+    expect(contentOf(core.jobs[3])).toEqual({ ...edit, 'io.tayet.approval': { ...edit['io.tayet.approval'], closed: true } })
+    expect(await refusal(h.client(), 'chat.update', { channel: GENERAL.id, ts: long, text: 'x'.repeat(5 * 1024) })).toBe('msg_too_long')
+    expect(core.jobs).toHaveLength(4)
+    expect(h.logs.some((l) => l.evt === 'api-error')).toBe(false)
+    await core.cleanup()
+  })
+
+  it('with the cards facade: a plain update takes the blocks out in the one edit, with the format back; a new card goes in the same thread', async () => {
+    const options = [{ id: 'yes', label: 'Yes' }]
+    const wire = [{ type: 'header', text: 'Deploy 42' }]
+    const request = (id: string, thread?: string) => ({ id, original: { msgtype: 'io.tayet.approval', body: 'Publicar?', 'io.tayet.approval': { options, blocks: wire } }, ...(thread !== undefined && { thread }) })
+    const core = await approvalCoreWorld({ conversation: GENERAL.id, meToken: ME.id, events: [{ id: '$root', original: { msgtype: 'm.text', body: 'raiz' } }, request('$a'), request('$b', '$root'), request('$c', '$gone')] })
+    const world = createWorld()
+    world.write = core.write
+    const shown = (id: string) => message({ id: core.tsOf(id), author: ME.id, text: 'Publicar?', blocks: [{ type: 'header', text: 'Deploy 42' }], approval: { options, state: 'open' } })
+    world.messages.set(GENERAL.id, ['$a', '$b', '$c'].map(shown))
+    await h.close()
+    h = await startSlack({ world, approvals: core.core.facade, cards: fakeStructured(world) })
+    // The text over the fallback limit is no problem once there are no blocks.
+    const res = await ok('chat.update', { channel: GENERAL.id, ts: core.tsOf('$a'), text: `*Publicado* ${'x'.repeat(5 * 1024)}` })
+    expect(res.message).not.toHaveProperty('blocks')
+    expect(core.jobs).toHaveLength(2)
+    expect(contentOf(core.jobs[0])).toMatchObject({ body: `Publicado ${'x'.repeat(5 * 1024)}`, formatted_body: expect.stringContaining('<strong>Publicado</strong>') as unknown, 'io.tayet.approval': { options } })
+    for (const job of core.jobs) expect(contentOf(job)['io.tayet.approval']).not.toHaveProperty('blocks')
+    expect(contentOf(core.jobs[1])['io.tayet.approval']).toEqual({ options, closed: true })
+    // Other buttons, in a thread.
+    const blocks = [{ type: 'alert', text: { type: 'plain_text', text: 'Novo' } }, { type: 'actions', elements: [{ type: 'button', text: { type: 'plain_text', text: 'Ok' }, action_id: 'ok' }] }]
+    core.jobs.length = 0
+    expect((await ok('chat.update', { channel: GENERAL.id, ts: core.tsOf('$b'), blocks })).message).toMatchObject({ thread_ts: core.tsOf('$root'), blocks: [{ type: 'alert', text: { type: 'plain_text', text: 'Novo' }, level: 'default' }] })
+    expect(core.jobs.map((job) => (job as { thread?: string }).thread)).toEqual([undefined, '$root'])
+    // Its thread cannot be found: nothing is closed or sent.
+    core.jobs.length = 0
+    expect(await refusal(h.client(), 'chat.update', { channel: GENERAL.id, ts: core.tsOf('$c'), blocks })).toBe('thread_not_found')
+    expect(core.jobs).toEqual([])
+    await core.cleanup()
+  })
+})
+
+// The real approval core under the layer, with the cards facade and the layer's file of cards on disk.
+describe('chat.update on a request with blocks: the order of the effects and the refusals', () => {
+  const OPTIONS = [{ id: 'yes', label: 'Yes' }]
+  const PERSON = '@alice:test.local'
+  const ID = '@u-abcdefghijkl:chat.example.com'
+  const buttons = (id: string, label: string) => ({ type: 'actions', block_id: 'b', elements: [{ type: 'button', text: { type: 'plain_text', text: label }, action_id: id }] })
+  const ALERT = { type: 'alert', text: { type: 'plain_text', text: 'Novo' } }
+  let dir: string
+  let core: Awaited<ReturnType<typeof approvalCoreWorld>>
+  let accepted: (n: number) => void
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'slack-chat-core-'))
+    accepted = () => {}
+    const request = (id: string, thread?: string) => ({
+      id,
+      original: { msgtype: 'io.tayet.approval', body: 'Publicar?', 'io.tayet.approval': { options: OPTIONS, blocks: [{ type: 'header', text: 'Deploy 42' }] } },
+      ...(thread !== undefined && { thread }),
+    })
+    core = await approvalCoreWorld({
+      conversation: GENERAL.id,
+      meToken: ME.id,
+      joined: [PERSON],
+      tokenOf: (u) => (u === PERSON ? ALICE.id : ME.id),
+      events: [{ id: '$root', original: { msgtype: 'm.text', body: 'raiz' } }, request('$a'), request('$b', '$root'), request('$c', '$gone')],
+      beforeAccept: (n) => Promise.resolve(accepted(n)),
+    })
+    const world = createWorld()
+    world.write = core.write
+    // The read shows neither the blocks nor the thread: what the update does is decided by the core.
+    world.messages.set(GENERAL.id, ['$a', '$b', '$c'].map((id) => message({ id: core.tsOf(id), author: ME.id, text: 'Publicar?', approval: { options: OPTIONS, state: 'open' } })))
+    await h.close()
+    h = await startSlack({ world, approvals: core.core.facade, cards: fakeStructured(world), cardsFile: join(dir, 'slack-cards.json') })
+  })
+  afterEach(async () => {
+    await core.cleanup()
+    await rm(dir, { recursive: true, force: true })
+  })
+  const update = (id: string, args: Record<string, unknown>) => ({ channel: GENERAL.id, ts: core.tsOf(id), ...args })
+  const file = () => readFile(join(dir, 'slack-cards.json'), 'utf8')
+  const approvalIn = (n: number) => contentOf(core.jobs[n])['io.tayet.approval']
+
+  it.each<[string, Record<string, unknown>]>([
+    ['a text', { text: 'Feito *já*' }],
+    ['a plain section', { blocks: [{ type: 'section', text: { type: 'mrkdwn', text: 'Feito *já*' } }] }],
+  ])('%s takes the blocks out in one edit, with the format back; with the same buttons the request stays open', async (_what, args) => {
+    const formatted = { body: 'Feito já', formatted_body: expect.stringContaining('<strong>já</strong>') as unknown }
+    await ok('chat.update', update('$a', args))
+    expect(core.jobs).toHaveLength(2)
+    expect(contentOf(core.jobs[0])).toMatchObject(formatted)
+    expect([approvalIn(0), approvalIn(1)]).toEqual([{ options: OPTIONS }, { options: OPTIONS, closed: true }])
+    core.jobs.length = 0
+    await ok('chat.update', update('$b', { ...args, blocks: [...((args.blocks as unknown[] | undefined) ?? []), buttons('yes', 'Yes')] }))
+    expect(core.jobs).toHaveLength(1)
+    expect(contentOf(core.jobs[0])).toMatchObject(formatted)
+    expect(approvalIn(0)).toEqual({ options: OPTIONS })
+  })
+
+  it('the new request is the one checked before the close: its people and its thread are not looked up again', async () => {
+    // Once the close is accepted, a second look at either would refuse.
+    accepted = (n) => {
+      if (n !== 1) return
+      core.events.delete('$root')
+      core.joined.splice(1)
+    }
+    const res = await ok('chat.update', update('$b', { blocks: [ALERT, buttons('ok', 'Ok')], metadata: { event_type: 'approval', event_payload: { approvers: [ALICE.id] } } }))
+    expect(res.message).toMatchObject({ thread_ts: core.tsOf('$root'), blocks: [{ ...ALERT, level: 'default' }] })
+    expect(core.jobs).toHaveLength(2)
+    expect(approvalIn(0)).toMatchObject({ options: OPTIONS, closed: true })
+    expect(core.jobs[1]).toMatchObject({ thread: '$root' })
+    expect(approvalIn(1)).toMatchObject({ options: [{ id: 'ok', label: 'Ok' }], answerers: [PERSON] })
+  })
+
+  it('refused, the request stays open and the layer’s file as it was: a thread that is gone, a person who is not there, an id only in the formatted text', async () => {
+    // An entry in the file first, by an edit in place.
+    for (const id of ['$a', '$c']) await ok('chat.update', update(id, { text: 'Agora?', blocks: [buttons('yes', 'Yes')] }))
+    const before = await file()
+    expect((JSON.parse(before) as { cards: unknown[] }).cards).toHaveLength(2)
+    core.jobs.length = 0
+    const next = [ALERT, buttons('ok', 'Ok')]
+    expect(await refusal(h.client(), 'chat.update', update('$c', { blocks: next }))).toBe('thread_not_found')
+    expect(await refusal(h.client(), 'chat.update', update('$a', { blocks: next, metadata: { event_type: 'approval', event_payload: { approvers: ['UBOBAAAAAAA'] } } }))).toBe('invalid_arguments')
+    const text = `<https://ex.com/${ID}|aqui>`
+    for (const blocks of [undefined, [buttons('yes', 'Yes')], [buttons('ok', 'Ok')]]) {
+      expect(await refusal(h.client(), 'chat.update', update('$a', { text, ...(blocks !== undefined && { blocks }) }))).toBe('invalid_arguments')
+    }
+    expect(core.jobs).toEqual([])
+    expect(await file()).toBe(before)
   })
 })

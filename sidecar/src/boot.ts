@@ -99,6 +99,7 @@ import { writeCheckpoint } from './checkpoint'
 import { markClientStopping } from './process-guard'
 import { backfillDirect, createJoinLoop, createJoinPorts } from './core/join'
 import { ApprovalWatch, createApprovalCore, createCardReader, locateWith } from './core/approvals'
+import { createCardCore } from './core/cards'
 import { createPanelCore } from './core/panels'
 import { createAnchoredScheduler } from './core/anchored'
 import { createCommandsCore } from './core/commands'
@@ -621,12 +622,12 @@ async function run(cli: CliOptions, manifest?: SlackManifest): Promise<Core> {
   // the watch of the agent's open cards (kept in the store) and the facade of the routes.
   const infra = infraAccounts(identity.userId)
   const [custodian, systemAccount] = [...infra]
-  const cards = createCardReader(client, () => ({ custodian, systemAccount }), () => identity.userId, undefined, fetched)
+  const approvalReader = createCardReader(client, () => ({ custodian, systemAccount }), () => identity.userId, undefined, fetched)
   let sealCard: (roomId: string, eventId: string) => Promise<void> = () => Promise.reject(new Error('not ready'))
   let cardAnswerers: (roomId: string, eventId: string) => Promise<string[]> = () => Promise.reject(new Error('not ready'))
   const watch = new ApprovalWatch({
     file: join(storeDir, FILES.approvals),
-    reader: cards,
+    reader: approvalReader,
     locate: locateWith(resolver),
     seal: (roomId, eventId) => sealCard(roomId, eventId),
     answerers: (roomId, eventId) => cardAnswerers(roomId, eventId),
@@ -636,19 +637,17 @@ async function run(cli: CliOptions, manifest?: SlackManifest): Promise<Core> {
   })
   await watch.load()
   const writeDeps = { client, fetched, resolver, enqueue: (job: Parameters<typeof queue.enqueue>[0]) => queue.enqueue(job), onRevoked: () => void revoke(), log }
-  const approvals = createApprovalCore({ ...writeDeps, reader: cards, watch })
+  const approvals = createApprovalCore({ ...writeDeps, reader: approvalReader, watch })
   sealCard = approvals.seal
   cardAnswerers = approvals.answerersOf
   bindApprovals(approvals.approvalOf)
   // An agent's forms: written from a click on its own card or a command for it; a valid live submission goes
   // to one in-memory listener, outside the bus (nothing binds it here).
-  const forms = createFormCore({ ...writeDeps, reader: cards, commandAt })
+  const forms = createFormCore({ ...writeDeps, reader: approvalReader, commandAt })
+  const anchored = createAnchoredScheduler(['panel', 'commands', 'card'], { queueIdle: () => queue.size === 0, log })
+  const cards = createCardCore({ ...writeDeps, read, scheduler: anchored })
   // ADR-087 dec. 8: an unknown token on an upload/download (outside the queue) revokes as the queue does.
-  const write = createWriteFacade({ ...writeDeps, editCard: approvals.editCard })
-  // ADR-091 dec. 13 (A3-6) and ADR-093 (A4-2a): the agent's pinned panel and its commands manifest share ONE
-  // scheduler (core/anchored.ts) above the write queue — it takes its turn only when the queue is empty
-  // (messages first), and with both kinds pending it alternates, the panel first.
-  const anchored = createAnchoredScheduler(['panel', 'commands'], { queueIdle: () => queue.size === 0, log })
+  const write = createWriteFacade({ ...writeDeps, editCard: approvals.editCard, onRemoved: cards.dropFor })
   const panels = createPanelCore({
     client,
     fetched,
@@ -758,6 +757,7 @@ async function run(cli: CliOptions, manifest?: SlackManifest): Promise<Core> {
     approvals: approvals.facade,
     forms: forms.facade,
     panels: panels.facade,
+    cards: cards.facade,
     commands: commands.facade,
     storeDir,
     productUrl: cli.server,

@@ -34,7 +34,7 @@ describe.skipIf(!SYNAPSE)('exportMyData (integration)', () => {
   const tag = `exp${process.pid}${Math.floor(Math.random() * 1e5)}`
 
   beforeAll(async () => {
-    const [meUser, otherUser] = await freshUsers(['exm', 'exo'])
+    const [meUser, otherUser] = await freshUsers(['exm', 'exo'], { oidc: ['exm'] })
     meToken = meUser.token
     otherToken = otherUser.token
     meMxid = await whoami(meToken)

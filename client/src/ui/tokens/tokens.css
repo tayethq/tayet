@@ -20,6 +20,8 @@
   --color-highlight-wash: #DCE0F2; /** Realce de "está aqui" — linha-alvo de um salto da busca e o termo em <mark> (workspace.md §6.1). Mesma rampa do acento, um degrau acima do wash: difere de "selecionado" em intensidade, não em matiz. */
   --color-danger: #9C4A3A; /** Funcional (falhou) — autorado, sem rampa. Calmo, sem alarme. */
   --color-danger-wash: #F3E3DF; /** Fundo lavado de falha — autorado. */
+  --color-success: #3C6B4A; /** Ícone do alerta de sucesso e barra do plano (MO7). */
+  --color-success-wash: #E5EEE6; /** Fundo lavado do alerta de sucesso (MO7). */
   --color-warning: #765A1C; /** Atenção (não é falha) — autorado, sem rampa (organization-admin.md §5 item 1). Primeiro uso: a marca "Sem acesso válido" de Pessoas da Admin. */
   --color-warning-wash: #F5EEDC; /** Fundo lavado de atenção — autorado. */
   --color-presence-online: #4D7B5A; /** Presença online (sálvia) — autorado, não é acento. */
@@ -97,6 +99,7 @@
   --density-gestao-row-height: 30px;
   --density-gestao-avatar: 22px;
   --density-estreito-row-height: 56px;
+  --density-header-height: 56px;
   --density-touch-floor: 44px; /** Piso de toque (mobile): área de clique mínima de elementos interativos, independente da densidade visual — gestão lê 30px mas o alvo estica pra 44. */
 }
 
@@ -115,6 +118,8 @@
   --color-highlight-wash: #2D3960; /** Realce de "está aqui" (workspace.md §6.1) — autorado no degrau índigo 700, um passo mais forte que o accent-wash no chão petróleo. */
   --color-danger: #D08473; /** Autorado — falha calma no chão noturno. */
   --color-danger-wash: #2C211D; /** Autorado. */
+  --color-success: #8FBF99; /** Ícone do alerta de sucesso e barra do plano (MO7). */
+  --color-success-wash: #1D2C22; /** Fundo lavado do alerta de sucesso (MO7). */
   --color-warning: #DCC79A; /** Autorado — atenção no chão noturno (organization-admin.md §5 item 1). */
   --color-warning-wash: #2F2919; /** Autorado. */
   --color-presence-online: #7FB089; /** Autorado — sálvia clareada. */
@@ -168,6 +173,8 @@
   --color-highlight-wash: #DCE0F2; /** Realce de "está aqui" — linha-alvo de um salto da busca e o termo em <mark> (workspace.md §6.1). Mesma rampa do acento, um degrau acima do wash: difere de "selecionado" em intensidade, não em matiz. */
   --color-danger: #9C4A3A; /** Funcional (falhou) — autorado, sem rampa. Calmo, sem alarme. */
   --color-danger-wash: #F3E3DF; /** Fundo lavado de falha — autorado. */
+  --color-success: #3C6B4A; /** Ícone do alerta de sucesso e barra do plano (MO7). */
+  --color-success-wash: #E5EEE6; /** Fundo lavado do alerta de sucesso (MO7). */
   --color-warning: #765A1C; /** Atenção (não é falha) — autorado, sem rampa (organization-admin.md §5 item 1). Primeiro uso: a marca "Sem acesso válido" de Pessoas da Admin. */
   --color-warning-wash: #F5EEDC; /** Fundo lavado de atenção — autorado. */
   --color-presence-online: #4D7B5A; /** Presença online (sálvia) — autorado, não é acento. */

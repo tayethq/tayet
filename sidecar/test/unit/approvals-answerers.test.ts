@@ -686,11 +686,22 @@ describe('approval facade with a list of who may answer', () => {
     await g.cleanup()
   })
 
-  it('checkAnswerers: the same check as the request, against the server, and nothing is sent', async () => {
+  it('prepare: every check of the request, against the server, and nothing is sent; the send looks at nobody again', async () => {
     const f = await facadeWorld({ joined: [ME, A, B, D, OTHER_AGENT, CUSTODY, SYSTEM] })
+    const prepare = (g: typeof f, answerers: string[], over: Record<string, unknown> = {}, conversation = CONV) =>
+      g.core.facade.prepare(conversation, { text: 'x', options: OPTIONS, answerers, ...over })
     // Accepted: people joined now, the local table knowing them or not.
-    expect(await code(f.core.facade.checkAnswerers(CONV, [t(A), t(D)]))).toBe('ok')
+    const ready = await prepare(f, [t(A), t(D)])
     expect(f.getJoinedRoomMembers).toHaveBeenCalledTimes(1)
+    expect(f.jobs).toEqual([])
+    // What was checked is what goes, also when the members can no longer be read.
+    f.getJoinedRoomMembers.mockImplementation(() => Promise.reject(new Error('down')))
+    const sent = await ready.send()
+    expect(f.getJoinedRoomMembers).toHaveBeenCalledTimes(1)
+    expect(sent.approval?.answerers).toEqual([t(A), t(D)])
+    expect(block(f.jobs[0])).toEqual({ options: OPTIONS, answerers: [A, D] })
+    f.jobs.length = 0
+    f.getJoinedRoomMembers.mockImplementation(() => Promise.resolve({ joined: Object.fromEntries([ME, A, B, D, OTHER_AGENT, CUSTODY, SYSTEM].map((u) => [u, { display_name: 'x' }])) }))
     const refused: Array<[string, string[]]> = [
       ['empty', []],
       ['repeated', [t(B), t(B)]],
@@ -702,12 +713,18 @@ describe('approval facade with a list of who may answer', () => {
       ['the agent itself', [t(ME)]],
       ['a person who left', [t(C)]],
     ]
-    for (const [label, answerers] of refused) expect(await code(f.core.facade.checkAnswerers(CONV, answerers)), label).toBe('invalid_argument')
-    expect(await code(f.core.facade.checkAnswerers('CNOPEAAAAAA', [t(A)]))).not.toBe('ok')
+    for (const [label, answerers] of refused) expect(await code(prepare(f, answerers)), label).toBe('invalid_argument')
+    // The options, the mentions, the size and the thread are checked too.
+    expect(await code(prepare(f, [t(A)], { options: [] }))).toBe('invalid_argument')
+    expect(await code(prepare(f, [t(A)], { mentions: [t(A), t(A)] }))).toBe('invalid_argument')
+    expect(await code(prepare(f, [t(A)], { mentions: [t(B)] }))).toBe('user_not_found')
+    await expect(prepare(f, [t(A)], { blocks: [{ kind: 'section', text: { text: 'x'.repeat(3001) } }] })).rejects.toMatchObject({ problem: { code: 'invalid' } })
+    expect(await code(prepare(f, [t(A)], { thread: 'nope' }))).toBe('message_not_found')
+    expect(await code(prepare(f, [t(A)], {}, 'CNOPEAAAAAA'))).toBe('conversation_not_found')
     expect(f.jobs).toEqual([])
-    expect(f.watch.size).toBe(0)
+    expect(f.watch.size).toBe(1)
     const g = await facadeWorld({ membersFail: true })
-    expect(await code(g.core.facade.checkAnswerers(CONV, [t(A)]))).toBe('upstream_failed')
+    expect(await code(prepare(g, [t(A)]))).toBe('upstream_failed')
     expect(g.jobs).toEqual([])
     await f.cleanup()
     await g.cleanup()

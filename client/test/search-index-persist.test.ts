@@ -115,3 +115,39 @@ describe('SearchIndex writes (addendum 2026-10-28)', () => {
     expect(heard.at(-1)).toEqual({ persisting: false, degraded: true })
   })
 })
+
+it('reopens with the revised cursor and without text removed during the previous session', async () => {
+  const store = createMemorySearchStore(`reopen-${seq++}`)
+  const first = new SearchIndex(store)
+  await first.ready
+  const removed = entry('old text')
+  first.upsert([removed])
+  first.setCursor({ roomId: '!r', token: 'next', done: false })
+  first.remove(removed.eventId)
+  first.upsertFromPage([{ entry: removed, weak: false }])
+  first.upsert([removed])
+  first.close()
+
+  const second = new SearchIndex(store)
+  await second.ready
+  expect(second.get(removed.eventId)).toBeUndefined()
+  expect((await store.load()).entries).toEqual([])
+  expect(second.cursor('!r')).toEqual({ roomId: '!r', token: 'next', done: false, rev: 1 })
+})
+
+it('reports a failed page write through the existing persistence signals', async () => {
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+  const { store, settle } = gatedStore()
+  const heard: SearchWrites[] = []
+  const index = new SearchIndex(store, (state) => heard.push(state))
+  await index.ready
+  const page = entry('page fallback')
+  index.upsertFromPage([{ entry: page, weak: true }])
+  await settle('fail')
+  expect(heard).toEqual([
+    { persisting: true, degraded: false },
+    { persisting: false, degraded: true },
+  ])
+  expect(index.get(page.eventId)).toEqual(page)
+  expect(error).toHaveBeenCalledTimes(1)
+})

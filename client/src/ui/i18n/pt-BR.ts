@@ -132,6 +132,9 @@ export const ptBR = {
     row: 'Instalar na Tela de Início',
     rowHint: 'Para receber avisos de mensagens e de pedidos de aprovação',
   },
+  names: {
+    inUse: 'Esse nome já está em uso. Escolha outro.',
+  },
   profile: {
     editTitle: 'Editar perfil',
     save: 'Salvar',
@@ -142,6 +145,7 @@ export const ptBR = {
     loadOwnFailed: 'Não foi possível carregar seu perfil.',
     nickname: 'Apelido',
     nicknamePlaceholder: 'Como você quer ser chamado',
+    nicknameTooSoon: 'Você acabou de trocar o apelido. Tente de novo em {n} s.',
     nicknameHint: 'É assim que as pessoas te veem nas conversas. Sem isto, mostramos seu nome.',
     pronouns: 'Pronomes',
     pronounsPlaceholder: 'ex.: ela/dela, ele/dele, elu/delu',
@@ -226,6 +230,8 @@ export const ptBR = {
     voiceFailed: 'Não foi possível tocar o áudio.',
     downloadFailed: 'Não foi possível baixar',
     downloading: 'Baixando…',
+    fileDownload: 'Baixar {name}',
+    fileFallback: 'Arquivo',
     repliedMessage: 'Mensagem respondida',
     earlierMessage: 'Mensagem anterior',
     edited: '(editado)',
@@ -281,10 +287,29 @@ export const ptBR = {
   },
   // ADR-091 (Proposto): o cartão de aprovação (workspace.md §17.4 e §18). "Enviando…", "Não enviado",
   // "Tentar de novo" e "Você" são as chaves de `timeline`.
+  card: {
+    noticeFrom: 'Aviso de {agent}',
+    from: 'Cartão de {agent}',
+    info: 'Informação:',
+    success: 'Sucesso:',
+    warning: 'Aviso:',
+    error: 'Erro:',
+    // C3b (workspace.md §58.6; PLANO-CARTAO.md §8.15 TP2, TP3 e TP7).
+    stepDone: 'Concluída:',
+    stepRunning: 'Em andamento:',
+    stepError: 'Com erro:',
+    stepPending: 'Pendente:',
+    planCount: '{done} de {total}',
+    planCountSpoken: '{done} de {total} concluídas',
+    planAll: 'Ver as {n} etapas',
+    planLess: 'Ver menos',
+  },
   approval: {
     title: 'Pedido de aprovação',
+    titled: 'Pedido de aprovação: {title}',
     answered: '{name} às {time}',
     answeredNoOption: '{name} respondeu às {time}',
+    changed: 'Pedido alterado às {time}',
     closed: 'Pedido encerrado',
     // The counter of a card that asks for several answers, while it still takes answers.
     needs: 'Pede {n} respostas',
@@ -586,7 +611,7 @@ export const ptBR = {
     operatorNotMember: 'Esta pessoa não pode operar agentes. Escolha outra.',
     fieldName: 'Nome',
     fieldColor: 'Cor',
-    nameInUse: 'Já existe alguém com esse nome no workspace. Escolha outro.',
+    nameInUse: 'Esse nome já está em uso. Escolha outro.',
     // PLANO-ADMIN §8.15 B2, §8.17 S4: a política desligou a criação com o diálogo aberto.
     policyOff: 'A organização desligou a criação de agentes.',
     // criado / reemitido: o comando inteiro (§11.5).
@@ -823,7 +848,7 @@ export const ptBR = {
     groupChosen: { one: '{n} membro escolhido', other: '{n} membros escolhidos' },
     groupRemoveMember: 'Remover',
     groupRemoveMemberLabel: 'Remover {name}',
-    groupHandleTaken: 'Já existe um grupo com esse @.',
+    groupHandleTaken: 'Esse @ já está em uso.',
     groupNameTooLong: 'Use no máximo 40 caracteres.',
     groupDescriptionTooLong: 'Use no máximo 120 caracteres.',
     groupSaveFailed: 'Não foi possível salvar. Tente de novo.',

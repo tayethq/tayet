@@ -1,7 +1,8 @@
 import { describe, it, expect, afterEach } from 'vitest'
 import { ErrorCode, type WebAPIPlatformError } from '@slack/web-api'
+import { CardWriteError } from '../../src/core/cards'
 import { WriteError } from '../../src/core/write'
-import { SlackError, type SlackMethods } from '../../src/api/slack/router'
+import { slackCodeOf, SlackError, type SlackMethods } from '../../src/api/slack/router'
 import { ALICE, GENERAL, ME, message, startSlack, type SlackHarness } from '../support/slack-world'
 
 // The Slack layer's router (PLANO-AGENTES §0.3.12): the order (revoked → Bearer → method), the bodies
@@ -117,6 +118,17 @@ describe('Slack layer — limit', () => {
     const s = await start()
     s.world.failNext.push(new WriteError('rate_limited', 2500))
     await expect(s.client({ rejectRateLimitedCalls: true }).apiCall('test.limit')).rejects.toMatchObject({ code: ErrorCode.RateLimitedError, retryAfter: 3 })
+  })
+})
+
+describe('slackCodeOf — the refusals of a card', () => {
+  it.each([
+    [new CardWriteError({ code: 'invalid', path: 'blocks[0]' }), 'invalid_blocks'],
+    [new CardWriteError({ code: 'too_large', bytes: 2, max: 1 }), 'msg_blocks_too_long'],
+    [new CardWriteError({ code: 'fallback_too_large', bytes: 2, max: 1 }), 'msg_too_long'],
+    [new WriteError('not_card'), 'cant_update_message'],
+  ])('%s → %s', (err, code) => {
+    expect(slackCodeOf(err)?.code).toBe(code)
   })
 })
 
