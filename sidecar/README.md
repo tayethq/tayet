@@ -209,6 +209,8 @@ content and the seal are never refused for size, and both keep the blocks. MCP's
 the blocks with those of the call, or removes them when the call has none
 ([Slack layer](#slack-layer-web-api)).
 
+A request with `blocks` needs `tayet-agent` 0.8.0 and a Tayet server at v0.1.9 or later.
+
 #### Cards that ask for several answers
 
 Add `needed` (an integer from 2 to 10) to the POST and the card asks for that many answers, one per person:
@@ -368,6 +370,8 @@ that interval when it is the only pending update, the message queue is idle and 
 Pending updates take turns, newer versions replace waiting versions of the same card, and ordinary messages
 take priority. A server rate limit keeps the edit pending. After three failures the edit is discarded. A
 restart loses pending edits. Cards already accepted by the server stay available for editing after a restart.
+
+Structured cards need `tayet-agent` 0.8.0 and a Tayet server at v0.1.9 or later.
 
 ### Commands
 
